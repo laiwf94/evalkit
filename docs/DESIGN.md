@@ -307,7 +307,9 @@ place.
 **Choosing k.** With no `k`, every k from 2 to `max_k` (10) is fitted on an
 evenly spaced sample of at most 2,000 cases, and the one with the highest
 mean silhouette wins (cosine distance; a case alone in its cluster scores 0,
-as Rousseeuw defines it). The sample bounds the n² silhouette to a 16 MB
+as Rousseeuw defines it). Cosine distances below 1e-5 count as 0: that is
+float32 rounding, not distance, and the silhouette is scale-free, so near-identical
+embeddings would otherwise get a score made of noise. The sample bounds the n² silhouette to a 16 MB
 distance matrix; the chosen k is then fitted on every case. When no k reaches
 a silhouette of 0.1 the failures show no structure worth splitting (points
 spread evenly over the sphere score 0.03 at 64 dimensions and 0.002 at 1536),

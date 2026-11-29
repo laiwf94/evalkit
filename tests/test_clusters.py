@@ -17,7 +17,7 @@ from typing import Any
 import httpx2
 import numpy as np
 import pytest
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 from pydantic import SecretStr, ValidationError
 from sqlalchemy.orm import Session, sessionmaker
@@ -26,11 +26,13 @@ from evalkit import cli
 from evalkit import clusters as clusters_module
 from evalkit.cache import VerdictStore
 from evalkit.clusters import (
+    DISTANCE_FLOOR,
     MIN_SILHOUETTE,
     ClusterSpec,
     Namer,
     NamerSpec,
     _change,
+    _distances,
     case_text,
     choose_k,
     cluster_failures,
@@ -131,7 +133,9 @@ def brute_silhouette(x: Any, labels: list[int]) -> float:
         own = [j for j in range(n) if labels[j] == labels[i] and j != i]
         if not own:
             continue
-        d = [1 - float(np.dot(x[i], x[j])) for j in range(n)]
+        # In float64, with distances under the floor counted as 0 like the real one.
+        d = [1 - float(np.dot(x[i].astype(np.float64), x[j])) for j in range(n)]
+        d = [0.0 if v < DISTANCE_FLOOR else v for v in d]
         a = sum(d[j] for j in own) / len(own)
         b = min(
             sum(d[j] for j in range(n) if labels[j] == c) / labels.count(c)
@@ -158,11 +162,37 @@ def brute_silhouette(x: Any, labels: list[int]) -> float:
 def test_silhouette_matches_brute_force(data: tuple[list[list[float]], list[int]]) -> None:
     raw, labels = data
     x = normalize(np.asarray(raw, dtype=np.float32) + np.array([0.01, 0, 0], np.float32))
+    # Pairs whose float32 and float64 distances straddle the floor would be decided
+    # by rounding: every pair is either identical to float32 precision or clearly
+    # apart.
+    exact = 1 - x.astype(np.float64) @ x.astype(np.float64).T
+    assume(np.all((exact < 1e-6) | (exact > 1e-4)))
     got = silhouette(x, np.asarray(labels, dtype=np.intp))
     if len(set(labels)) < 2 or len(set(labels)) >= len(labels):
         assert got == 0.0
     else:
         assert got == pytest.approx(brute_silhouette(x, labels), abs=1e-4)
+
+
+def test_near_identical_cases_are_one_point() -> None:
+    """Cosine distances under the float32 floor are rounding: near-identical
+    embeddings score a silhouette of exactly 0 however they are split, and form
+    one cluster (#89). The Hypothesis example that found it: rows within 1e-3
+    radians of each other gave -0.513 against -0.5 by brute force."""
+    x = normalize(
+        np.asarray([[0.01, 0, 0], [0.01, 0, 0], [0.01, 0, 1e-5], [0.01, 0, 0]], np.float32)
+    )
+    assert silhouette(x, np.asarray([0, 0, 0, 1], dtype=np.intp)) == 0.0
+    rng = np.random.default_rng(0)
+    base = rng.normal(size=(1, 256))
+    for jitter in (1e-7, 1e-6, 1e-5):
+        near = normalize(base + rng.normal(scale=jitter, size=(200, 256)))
+        assert float(_distances(near, near).max()) == 0.0
+        assert silhouette(near, np.arange(200, dtype=np.intp) % 3) == 0.0
+        assert choose_k(near, 10).k == 1
+    # Real distances are untouched.
+    apart = normalize(np.asarray([[1, 0], [1, 0.01]], np.float32))
+    assert float(_distances(apart, apart)[0, 1]) == pytest.approx(5e-5, rel=1e-2)
 
 
 def test_choose_k() -> None:

@@ -85,6 +85,11 @@ MAX_ITER = 100
 # Cases the silhouette is measured on when k is chosen.
 SAMPLE = 2_000
 MIN_SILHOUETTE = 0.1
+# Cosine distances below this are float32 rounding, not distance: 1 - x.y for
+# unit rows in float32 is off by a few 1e-7 at 1536 dimensions. Near-identical
+# embeddings (within about 0.26 degrees) count as the same point, so the
+# scale-free silhouette never turns rounding into a score.
+DISTANCE_FLOOR = 1e-5
 PART_CHARS = 2_000
 DETAIL_CHARS = 500
 TERMS = 5
@@ -219,7 +224,9 @@ class KMeans:
 
 
 def _distances(x: Matrix, centers: Matrix) -> npt.NDArray[np.float32]:
+    """Cosine distances, with those below ``DISTANCE_FLOOR`` set to 0."""
     out: npt.NDArray[np.float32] = np.clip(1.0 - x @ centers.T, 0.0, 2.0)
+    out[out < DISTANCE_FLOOR] = 0.0
     return out
 
 
