@@ -1,7 +1,8 @@
 """Slices: grouping cases by tag, split or metadata, per-slice paired comparisons
 with Holm's correction over every slice test, minimum slice sizes, the gate's
 slice rules, and the CLI and API that expose them. The end-to-end runs plant a
-regression in one slice that the whole-dataset comparison cannot see."""
+regression in one slice that the whole-dataset comparison cannot see, and
+pass/fail runs measure how often a planted drop in one of 20 regions is found."""
 
 import asyncio
 import io
@@ -596,3 +597,61 @@ async def test_api_compare_with_slices(
         )
         assert bad.status_code == 400, bad.text
         assert message in bad.json()["error"]["message"]
+
+
+# Pass/fail scores -------------------------------------------------------------------
+
+
+def pass_fail_runs(seed: int, drop: float) -> tuple[Membership, dict[str, Any]]:
+    """1,000 pass/fail cases in 20 regions of 50, at 80% accuracy. Between the
+    runs 5% of cases flip either way at random; in region ``r07`` a further
+    ``drop`` of the passing cases now fail."""
+    rng = np.random.default_rng(seed)
+    n = 1000
+    base = (rng.uniform(size=n) < 0.8).astype(np.float64)
+    cand = base.copy()
+    flip = rng.uniform(size=n) < 0.05
+    cand[flip] = 1 - cand[flip]
+    planted_idx = np.arange(350, 400)
+    lost = planted_idx[(base[planted_idx] == 1) & (rng.uniform(size=50) < drop)]
+    cand[lost] = 0.0
+    regions = {f"r{i:02d}": idx(*range(i * 50, i * 50 + 50)) for i in range(20)}
+    return Membership(regions, 0), {"pass": (base, cand)}
+
+
+@pytest.mark.parametrize(("drop", "at_least"), [(0.6, 19), (0.4, 12)])
+def test_a_planted_drop_in_one_region_of_pass_fail_cases_is_found(
+    drop: float, at_least: int
+) -> None:
+    """One region of 50 pass/fail cases among 20 loses ``drop`` of its passing
+    cases (about 48 or 32 points). After Holm's correction over the 20 regions
+    the region is found worse in at least ``at_least`` of 20 trials (measured: 20
+    and 15; a 32-point drop in 50 cases is near the edge of what 20 tests at
+    alpha 0.05 can see), the gate requiring it fails exactly when it is found,
+    and the other 19 regions are reported worse in at most one trial."""
+    found = false_reports = 0
+    rules = GateRules.model_validate({"by": "metadata.region", "require": ["r07"]})
+    for trial in range(20):
+        member, scores = pass_fail_runs(200 + trial, drop=drop)
+        report = compare_slices(member, scores, by="metadata.region", min_size=20, seed=trial)
+        assert report.tests == 20
+        by_name = {s.name: s for s in report.slices}
+        hit = by_name["r07"].regressions == ["pass"]
+        found += hit
+        failures = gate_failures(report, rules, ["pass"])
+        assert bool(failures) == hit
+        false_reports += any(s.regressions for n, s in by_name.items() if n != "r07")
+    assert found >= at_least
+    assert false_reports <= 1
+
+
+def test_without_a_planted_drop_pass_fail_regions_rarely_fail_the_gate() -> None:
+    """The same runs with nothing planted: ``any_slice`` fails the gate in at most
+    2 of 20 trials, so Holm keeps the whole family near its alpha."""
+    rules = GateRules(by="metadata.region", any_slice=True)
+    failed = 0
+    for trial in range(20):
+        member, scores = pass_fail_runs(300 + trial, drop=0.0)
+        report = compare_slices(member, scores, by="metadata.region", min_size=20, seed=trial)
+        failed += bool(gate_failures(report, rules, ["pass"]))
+    assert failed <= 2

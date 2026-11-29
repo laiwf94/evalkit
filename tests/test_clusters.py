@@ -3,7 +3,9 @@ silhouette, choosing k, distinctive words and tag names, cluster naming
 replies, and runs whose failures are planted in three topics. One topic only
 fails in the candidate, one fails in both, and one fails less in the
 candidate, and the report must find exactly that, name the clusters, reuse
-its caches on a rerun, and save the clusters as dataset tags."""
+its caches on a rerun, and save the clusters as dataset tags. Planted groups
+of very unequal sizes, with growing noise, or in another order are recovered
+exactly."""
 
 import asyncio
 import functools
@@ -219,6 +221,54 @@ def test_large_runs_choose_k_on_a_sample() -> None:
     assert same_partition(fit.labels, truth)
     given_k = fit_clusters(list(x), ClusterSpec(k=3))
     assert given_k.choice.silhouette == pytest.approx(fit.choice.silhouette, abs=1e-6)
+
+
+def planted_sizes(sizes: list[int], d: int, seed: int, spread: float = 0.3) -> tuple[Any, Any]:
+    """Groups of the given sizes, in order, around random unit centres."""
+    rng = np.random.default_rng(seed)
+    centers = normalize(rng.normal(size=(len(sizes), d)))
+    labels = np.repeat(np.arange(len(sizes)), sizes)
+    noise = rng.normal(scale=spread / math.sqrt(d), size=(labels.size, d))
+    return normalize(centers[labels] + noise), labels
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_unequal_planted_groups_are_recovered_with_their_sizes(seed: int) -> None:
+    """A large group, a middling one and a group of 12 (3% of the cases): k is
+    chosen as 3 and the partition is exactly the planted one, the largest
+    cluster first."""
+    x, truth = planted_sizes([300, 40, 12], 64, seed)
+    fit = fit_clusters(list(x), ClusterSpec())
+    assert (fit.choice.k, fit.choice.by) == (3, "silhouette")
+    assert same_partition(fit.labels, truth)
+    assert np.bincount(fit.labels).tolist() == [300, 40, 12]
+
+
+@pytest.mark.parametrize("spread", [0.5, 0.8, 1.2])
+def test_planted_groups_are_recovered_as_noise_grows(spread: float) -> None:
+    """Four groups of 100 with noise up to 1.2 times the distance scale of the
+    centres (silhouette falls to about 0.37): k and the partition stay exact."""
+    x, truth = planted_sizes([100] * 4, 64, 1, spread)
+    fit = fit_clusters(list(x), ClusterSpec())
+    assert fit.choice.k == 4
+    assert same_partition(fit.labels, truth)
+    assert fit.choice.silhouette is not None
+    assert fit.choice.silhouette > MIN_SILHOUETTE
+
+
+def test_the_partition_does_not_depend_on_case_order() -> None:
+    """The same cases in another order fall into the same groups: the seeding is
+    random, but restarts and convergence make the result order-free here."""
+    x, truth = planted_sizes([120, 60, 30, 15], 48, 5, spread=0.6)
+    fit = fit_clusters(list(x), ClusterSpec())
+    order = np.random.default_rng(9).permutation(len(truth))
+    shuffled = fit_clusters(list(x[order]), ClusterSpec())
+    assert same_partition(fit.labels, truth)
+    back = np.empty_like(np.asarray(shuffled.labels))
+    back[order] = shuffled.labels
+    assert same_partition(back, fit.labels)
+    # Numbered by size in both: the labels themselves agree, not just the groups.
+    assert back.tolist() == list(fit.labels)
 
 
 def test_lloyd_stops_at_max_iter_and_changes_are_named() -> None:

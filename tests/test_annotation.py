@@ -2,8 +2,10 @@
 
 The alpha values are checked against the worked examples Krippendorff publishes
 ("Computing Krippendorff's Alpha-Reliability", 2011): the two-coder binary
-table (alpha 0.095) and the four-coder table with missing data (0.743 nominal,
-0.815 ordinal, 0.849 interval, 0.797 ratio). The four-coder table is also
+table (alpha 0.095), the two-coder nominal table with five values (0.692), and
+the four-coder table with missing data (0.743 nominal, 0.815 ordinal, 0.849
+interval, 0.797 ratio). A third published example, three coders over fifteen
+units with most values missing, gives 0.691 nominal and 0.811 interval. The four-coder table is also
 labelled through a queue, annotator by annotator, skipping where the table has
 no value, and the queue's alpha matches. A brute-force computation from the
 definition (every ordered pair within a unit, weighted 1/(m-1)) checks the
@@ -21,6 +23,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -86,6 +89,43 @@ def test_alpha_matches_the_published_binary_example() -> None:
     # The paper's 0.095 is 1 - 19 * 4 / (14 * 6) = 2/21 exactly.
     assert r.alpha == pytest.approx(2 / 21)
     assert r.observed == pytest.approx(8 / 20)
+
+
+def test_alpha_matches_the_published_two_coder_nominal_example() -> None:
+    # Krippendorff (2011), section B: two observers, twelve units, values a-e.
+    a = ["a", "a", "b", "b", "d", "c", "c", "c", "e", "d", "d", "a"]
+    b = ["b", "a", "b", "b", "b", "c", "c", "c", "e", "d", "d", "d"]
+    r = krippendorff_alpha(list(zip(a, b, strict=True)))
+    assert r.alpha is not None
+    assert round(r.alpha, 3) == 0.692
+    # By hand: units 1, 5 and 12 disagree, 6 of the 24 pairable values sit off
+    # the diagonal, and the value totals are a 4, b 6, c 6, d 6, e 2, so
+    # alpha = 1 - (24 - 1) * 6 / (24**2 - (16 + 36 + 36 + 36 + 4)) = 155/224.
+    assert r.alpha == pytest.approx(155 / 224)
+    assert (r.units, r.pairable_units, r.pairable_values) == (12, 12, 24)
+    o, _, _ = coincidences(list(zip(a, b, strict=True)), ["a", "b", "c", "d", "e"])
+    assert o.sum(axis=1).tolist() == [4.0, 6.0, 6.0, 6.0, 2.0]
+    assert float(o.sum() - np.trace(o)) == 6.0
+
+
+# Three coders, fifteen units, most values missing: the example in the
+# Krippendorff's alpha literature with published alphas 0.691 (nominal) and
+# 0.811 (interval). Units 1, 2 and 14 have fewer than two values.
+THREE_CODERS = {
+    "A": [N, N, N, N, N, 3, 4, 1, 2, 1, 1, 3, 3, N, 3],
+    "B": [1, N, 2, 1, 3, 3, 4, 3, N, N, N, N, N, N, N],
+    "C": [N, N, 2, 1, 3, 4, 4, N, 2, 1, 1, 3, 3, N, 4],
+}
+
+
+@pytest.mark.parametrize(("level", "published"), [("nominal", 0.691), ("interval", 0.811)])
+def test_alpha_matches_the_published_three_coder_example(level: Any, published: float) -> None:
+    units = [[v for v in col if v is not None] for col in zip(*THREE_CODERS.values(), strict=True)]
+    r = krippendorff_alpha(units, level)
+    assert r.alpha is not None
+    assert round(r.alpha, 3) == published
+    # 27 values: unit 1 has one, units 2 and 14 none: 13 labelled, 12 pairable, 26 values.
+    assert (r.units, r.pairable_units, r.pairable_values) == (13, 12, 26)
 
 
 def test_coincidence_matrix_of_the_binary_example() -> None:
@@ -824,3 +864,29 @@ def test_a_claim_that_finds_the_annotator_already_on_the_task(
         # What a second, concurrent claim by the same annotator would find.
         found = annotation._take_slot(s, q, task_id, "a", now=now, ttl=timedelta(minutes=5))
         assert found is None
+
+
+@pytest.mark.parametrize(("level", "published"), [("nominal", 0.691), ("interval", 0.811)])
+def test_queue_alpha_reproduces_the_published_three_coder_example(
+    sessions: sessionmaker[Session], level: str, published: float
+) -> None:
+    """Three annotators label the 15 units of the second published table through
+    a queue with overlap 3, skipping the blanks. Two units nobody labels stay
+    open, and the queue's alpha is the table's."""
+    with sessions() as s:
+        dataset(s, 15)
+        create_queue(s, spec(labels=[1, 2, 3, 4], level=level, overlap=3))
+        for who, row in THREE_CODERS.items():
+            for _ in range(15):
+                claim = claim_next(s, "q", who)
+                assert claim is not None
+                value = row[int(claim.case_id[1:]) - 1]
+                if value is None:
+                    skip(s, "q", who, claim.case_id)
+                else:
+                    submit(s, "q", who, claim.case_id, str(value))
+            assert claim_next(s, "q", who) is None
+        found = agreement(s, "q")
+    assert found.alpha.alpha is not None
+    assert round(found.alpha.alpha, 3) == published
+    assert (found.labelled_items, found.labels, found.alpha.pairable_units) == (13, 27, 12)

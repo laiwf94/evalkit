@@ -4,7 +4,9 @@ Many threads, each with its own connection, edit the same version at once,
 released together by a barrier. Exactly one edit becomes the next version; every
 other writer is told the dataset moved on, unless its edit is the one that won
 (then it gets that version back). Writers that chain their edits, each retrying
-on the newest version after a conflict, lose none of them.
+on the newest version after a conflict, lose none of them. Every kind of
+writer at once (people editing, drafts being approved, cluster tags being saved
+and a delete) loses nothing either, the scenario of tests/test_dataset_writers.py.
 """
 
 import threading
@@ -19,6 +21,7 @@ from evalkit.dataset_edits import DatasetEdit, apply_edit, dataset_log, lineage
 from evalkit.datasets import Case, get_dataset, import_dataset, load_cases
 from evalkit.db import make_engine, make_session_factory
 from evalkit.errors import ConflictError
+from tests.test_dataset_writers import check_nothing_was_lost, race_every_writer
 
 pytestmark = pytest.mark.e2e
 WRITERS = 12
@@ -108,3 +111,12 @@ def test_writers_that_retry_on_conflict_lose_no_edit(sessions: sessionmaker[Sess
         chain = lineage(s, name)
         assert [v.version for v in chain] == list(range(WRITERS + 1, 0, -1))
         assert all(v.changed == 1 for v in chain[:-1])
+
+
+@pytest.mark.parametrize("round_", range(3))
+def test_every_kind_of_writer_at_once_loses_nothing(
+    sessions: sessionmaker[Session], round_: int
+) -> None:
+    out = race_every_writer(sessions)
+    assert out.conflicts > 0
+    check_nothing_was_lost(sessions, out)

@@ -1,6 +1,9 @@
 """MinHash and LSH near-duplicate detection: shingles, exact and estimated Jaccard
 similarity on sets of known overlap, batched signatures, the band layout and
-planted near-duplicates among random texts."""
+planted near-duplicates among random texts. On real texts with random word
+edits, estimates (and the similarity the deduper reports) stay within four
+standard errors of the exact Jaccard similarity, and the share of pairs that
+become LSH candidates follows the band layout's S-curve."""
 
 import random
 
@@ -249,3 +252,98 @@ def test_deduper_settings() -> None:
     word = Deduper(threshold=0.5, unit="word", n=1)
     result = word.find_duplicates([("a", "red green blue"), ("b", "blue green red")])
     assert [d.id for d in result.duplicates] == ["b"]
+
+
+# Estimates against exact values on real texts -------------------------------------
+
+
+def _mutated(text: str, edits: int, rng: random.Random) -> str:
+    """``text`` with ``edits`` words replaced, inserted or deleted at random."""
+    words = text.split()
+    for _ in range(edits):
+        op = rng.choice("rid")
+        at = rng.randrange(len(words))
+        if op == "r":
+            words[at] = "".join(rng.choice("qrstuvwxyz") for _ in range(5))
+        elif op == "i":
+            words.insert(at, "".join(rng.choice("qrstuvwxyz") for _ in range(4)))
+        elif len(words) > 2:
+            del words[at]
+    return " ".join(words)
+
+
+@settings(max_examples=150, deadline=None, derandomize=True)
+@given(
+    st.integers(min_value=0, max_value=10**6),
+    st.integers(min_value=0, max_value=25),
+    st.sampled_from([("char", 5), ("char", 3), ("word", 2), ("word", 1)]),
+)
+def test_text_estimates_are_within_four_standard_errors_of_exact(
+    seed: int, edits: int, shingling: tuple[str, int]
+) -> None:
+    """A text and an edited copy, through the same normalising and shingling the
+    deduper uses: the MinHash estimate stays within four standard errors of the
+    exact Jaccard similarity of the two shingle sets."""
+    unit, n = shingling
+    rng = random.Random(seed)
+    base = _random_texts(1, seed)[0]
+    other = _mutated(base, edits, rng)
+    a = shingles(base, unit=unit, n=n)  # type: ignore[arg-type]
+    b = shingles(other, unit=unit, n=n)  # type: ignore[arg-type]
+    exact = jaccard(a, b)
+    hasher = MinHasher(256, seed=seed % 97 + 1)
+    got = estimate(hasher.signature(a), hasher.signature(b))
+    assert abs(got - exact) <= 4 * np.sqrt(exact * (1 - exact) / 256) + 1e-12
+
+
+def test_reported_similarity_is_the_estimate_of_the_exact_value() -> None:
+    """Edited copies across the whole range around the threshold: every reported
+    duplicate's similarity is within four standard errors of the exact Jaccard,
+    pairs far above the threshold are always caught, and pairs far below never."""
+    rng = random.Random(21)
+    originals = _random_texts(240, seed=21)
+    items = [(f"o{i}", t) for i, t in enumerate(originals)]
+    exact: dict[str, float] = {}
+    for i, text in enumerate(originals):
+        copy = _mutated(text, rng.randint(1, 20), rng)
+        items.append((f"e{i}", copy))
+        exact[f"e{i}"] = jaccard(shingles(text), shingles(copy))
+    result = Deduper(threshold=0.7).find_duplicates(items)
+    found = {d.id: d for d in result.duplicates}
+    se = np.sqrt(0.7 * 0.3 / 128)
+    for key, d in found.items():
+        assert key.startswith("e")
+        assert d.of == "o" + key[1:]
+        j = exact[key]
+        assert abs(d.similarity - j) <= 4 * np.sqrt(j * (1 - j) / 128) + 1e-12
+    far_above = {k for k, j in exact.items() if j >= 0.7 + 4 * se}
+    far_below = {k for k, j in exact.items() if j <= 0.7 - 4 * se}
+    # The edits cover both sides of the threshold.
+    assert len(far_above) >= 20
+    assert len(far_below) >= 20
+    assert far_above <= set(found)
+    assert not far_below & set(found)
+
+
+def test_lsh_candidate_rate_follows_the_s_curve() -> None:
+    """For pairs of known Jaccard similarity s, the share that become LSH
+    candidates matches 1 - (1 - s^r)^b for the chosen layout within binomial
+    error: the hash family behaves like random permutations band by band."""
+    hasher = MinHasher(128)
+    bands, rows = lsh_params(0.8, 128)
+    rng = np.random.default_rng(0)
+    trials, n = 300, 300
+    for s in (0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9):
+        shared = round(2 * n * s / (1 + s))
+        hits = 0
+        for _ in range(trials):
+            pool = rng.choice(2**40, size=2 * n - shared, replace=False).astype(np.uint64)
+            a, b = np.sort(pool[:n]), np.sort(pool[n - shared :])
+            index = LSHIndex(bands, rows)
+            index.add(hasher.signature(a))
+            hits += bool(index.candidates(hasher.signature(b)))
+        j = shared / (2 * n - shared)
+        expected = 1 - (1 - j**rows) ** bands
+        assert (
+            abs(hits / trials - expected) <= 4 * np.sqrt(expected * (1 - expected) / trials) + 0.01
+        )
