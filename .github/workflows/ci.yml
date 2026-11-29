@@ -32,6 +32,8 @@ jobs:
         run: ./examples/demo.sh
       - name: RAG demo
         run: ./examples/rag/demo.sh
+      - name: Datasets demo
+        run: ./examples/datasets/demo.sh
 
   docker:
     runs-on: ubuntu-latest

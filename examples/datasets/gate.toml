@@ -1,0 +1,7 @@
+# Gate rules for evalkit gate --rules: compare inside each topic tag as well as
+# over the whole dataset, and fail when shipping answers get worse. The topics
+# have ten cases each, so the minimum slice size is lowered to 8.
+[gate]
+by = "tag"
+min_slice_size = 8
+require = ["shipping"]

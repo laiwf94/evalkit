@@ -361,6 +361,42 @@ a 4-core container with 1536-dimension vectors and k chosen from 2 to 10
 | 20,000 | 8 | 1.16 s | 161 MiB |
 | 50,000 | 10 | 3.9 s | 336 MiB |
 
+### The datasets demo
+
+`examples/datasets/demo.sh` takes a dataset through every step of this
+section: generation, approval, labelling, calibration, a slice gate and a
+cluster report. Like the RAG demo it reaches its models the way real ones are
+reached, as an `openai_compat` provider in `EVALKIT_PROVIDERS_FILE` pointing at
+`examples/datasets/server.py`, so generation, the judge, the namer and the
+embedder go through the provider client, the limiters and the caches, with
+evalkit's real prompts and schemas. The fake tells the requests apart by the
+first sentence of evalkit's system prompts (a test pins those) and then by
+model; its writer copies one help-centre entry per case, its grader scores by
+number agreement and word coverage, and its embeddings hash words into 256
+signed dimensions. None of that is a model, and none of it has to be: each
+step's output follows from the documents, so the test can check every number
+the demo prints.
+
+The annotators label through the HTTP API rather than the library, three
+threads claiming and submitting at once, because the queue's guarantees (one
+slot per annotator per item, an item settled when its last label lands) are
+about concurrent clients, and a demo that labelled in one loop would not show
+them. Their disagreements are scripted habits on top of one careful grade,
+fixed by a hash of the annotator and the case, so alpha, the disputed items
+and the calibration are the same on every run, and the adjudicator settles
+each dispute with that careful grade. The annotators grade the production
+build's answers, not the build under review's: those are mostly right or
+entirely wrong, and a kappa on labels with almost no middle says little about
+the grades in between.
+
+The two builds are built to be level over all 50 cases while the shipping
+topic regresses, which is the situation slices exist for: the whole-dataset
+test sees no change, and only the rule in `examples/datasets/gate.toml` that
+names the shipping slice fails the gate. Topics have ten cases, so the rule
+lowers the minimum slice size to 8; with nine of ten shipping cases lost, the
+sign-flip test gives p 0.004 in the slice, 0.023 after Holm's correction over
+the six slices.
+
 ### How a target is identified
 
 The target hash covers every field that can change an

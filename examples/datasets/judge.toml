@@ -1,0 +1,8 @@
+# The grader of support.toml, for evalkit calibrate: the labels the annotators
+# agreed on (evalkit annotate export) say how far its 1-5 scores can be trusted.
+#
+#   evalkit calibrate --judge examples/datasets/judge.toml labels.jsonl
+[judge]
+provider = "ds-fake"
+model = "grader-1"
+rubric = "The response answers the customer's question with the facts in the reference answer: every number (prices, days, hours, limits) must match, and nothing the reference says may be left out."

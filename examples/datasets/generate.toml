@@ -1,0 +1,21 @@
+# Draft test cases from the ten help-centre documents in docs/: up to six per
+# document, each tagged with its topic. Nothing reaches the dataset until the
+# drafts are approved (evalkit drafts approve GENERATION --all).
+#
+#   python examples/datasets/server.py &
+#   export EVALKIT_PROVIDERS_FILE=examples/datasets/providers.toml
+#   export EVALKIT_PRICES_FILE=examples/datasets/prices.toml
+#   evalkit generate examples/datasets/generate.toml
+[generate]
+dataset = "help-centre"
+provider = "ds-fake"
+model = "writer-1"
+max_tokens = 4096
+documents = "docs/*.md"
+per_document = 6
+input_key = "question"
+tags = ["synthetic"]
+allowed_tags = ["account", "billing", "orders", "returns", "shipping"]
+instructions = """Write questions a customer would ask the shop's support assistant,
+one for each question the document answers, with the document's answer as the
+expected answer. Tag each case with the topic of the document."""

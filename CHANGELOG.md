@@ -8,7 +8,8 @@ and the API.
 
 The first version: an evaluation and regression-testing harness, the
 scale-out work of week 1 of the roadmap (#22), providers and prompts from
-week 2 (#23), and agents and conversations from week 3 (#24).
+week 2 (#23), agents and conversations from week 3 (#24), and datasets as a
+product from week 5 (#26).
 
 ### Evaluating and gating
 
@@ -262,7 +263,7 @@ week 2 (#23), and agents and conversations from week 3 (#24).
   on every push, and `tests/test_rag_demo.py` checks every case's stages,
   scores and cause.
 
-### Datasets as a product (#26, in progress)
+### Datasets as a product (#26)
 
 - **Case-level edits.** `PATCH /v1/datasets/{name}` and `evalkit dataset edit`
   apply an edit (`upsert` whole cases, `update` some fields of a case,
@@ -339,3 +340,14 @@ week 2 (#23), and agents and conversations from week 3 (#24).
   replacing an earlier clustering's, so `--by tag` slices and
   `--require-slice` follow them. 20,000 vectors of 1536 dimensions cluster in
   1.2 s on four cores (`benchmarks/clusters.py`).
+- **The datasets demo.** `examples/datasets/demo.sh`, run in CI, drafts 52
+  cases from ten help-centre documents, drops the two near-duplicates and
+  approves 50, runs a support assistant on them, has three simulated
+  annotators grade its answers through the API at once (ordinal alpha 0.935,
+  disputes adjudicated), calibrates the grader on their labels (weighted
+  kappa 0.986), then gates a build that is level over all cases but fails the
+  shipping slice, and clusters its failures against production's: one new
+  cluster of wrong delivery figures, one resolved of cut-short answers. Every
+  model is a fake in `examples/datasets/server.py`, so it needs no key.
+  `tests/test_datasets_demo.py` checks each step against values worked out
+  from the documents.

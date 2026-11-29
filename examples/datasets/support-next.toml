@@ -1,0 +1,26 @@
+# The build under review (assistant-2): whole answers instead of one sentence,
+# on a knowledge base rebuilt from a new index. Same cases and grader as
+# support.toml, so the gate compares the two builds case by case.
+#
+#   evalkit run examples/datasets/support-next.toml
+label = "support-next"
+
+[dataset]
+name = "help-centre"
+
+[target]
+type = "prompt"
+provider = "ds-fake"
+model = "assistant-2"
+system = "You answer customer questions from the help centre."
+template = "{{ question }}"
+max_tokens = 512
+
+[[scorers]]
+type = "judge"
+provider = "ds-fake"
+model = "grader-1"
+rubric = "The response answers the customer's question with the facts in the reference answer: every number (prices, days, hours, limits) must match, and nothing the reference says may be left out."
+
+[options]
+concurrency = 8

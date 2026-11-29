@@ -27,13 +27,17 @@ $ echo $?
 $ uv sync
 $ ./examples/demo.sh                 # no API key needed: fake targets, throwaway SQLite
 $ ./examples/rag/demo.sh             # a RAG pipeline against local fakes
+$ ./examples/datasets/demo.sh        # generated cases, annotators, a slice gate and clusters
 ```
 
 The demo runs a baseline and two candidates on a bundled 120-case dataset. The
 candidate of similar quality passes the gate; the broken one fails it with exit
 code 1. The RAG demo runs a retrieval-then-generation pipeline on two
 retrievers, prints the RAG report for each and fails the second at the gate
-([A RAG pipeline end to end](#a-rag-pipeline-end-to-end)).
+([A RAG pipeline end to end](#a-rag-pipeline-end-to-end)). The datasets demo
+makes a dataset from documents, has three annotators grade answers through
+the API to calibrate the grader, and fails a change on the one topic it broke
+([Datasets end to end](#datasets-end-to-end)).
 
 With a key, the same comparison on Claude, scored by a judge:
 
@@ -369,6 +373,86 @@ distinctive words and makes no model call, and `--k` fixes the number of
 clusters. A rerun is served from the embedding and naming caches. At most
 `max_cases` cases (5,000 by default) are clustered, the same ones from both
 runs, picked by a hash of their ids.
+
+### Datasets end to end
+
+[examples/datasets/demo.sh](examples/datasets/demo.sh) runs the whole loop on
+ten help-centre documents for an online shop, with every model a fake in
+[server.py](examples/datasets/server.py) (standard library only) behind an
+`openai_compat` provider, so it needs no key:
+
+1. `evalkit generate` drafts one case per question the documents answer, 52 in
+   all; the two questions that appear on two pages are marked near-duplicates,
+   and `evalkit drafts approve --all` makes the other 50 version 1 of
+   `help-centre`, each tagged with its topic.
+2. The support assistant in production answers them in one sentence, so 15
+   answers are cut short.
+3. [annotators.py](examples/datasets/annotators.py) creates a queue over those
+   answers through the API, and three annotators with different habits claim
+   and grade them 1 to 5 at the same time; an adjudicator settles the disputed
+   ones. `evalkit annotate agreement` reports their alpha, and the exported
+   labels calibrate the grader both runs use.
+4. The build under review answers in full but was indexed from the old
+   shipping pages. It is level with production over all 50 cases, and
+   [gate.toml](examples/datasets/gate.toml) fails it on the shipping slice.
+5. `evalkit report clusters` against production shows one new kind of failure
+   and one resolved.
+
+```console
+$ ./examples/datasets/demo.sh
+== Draft cases from the ten help-centre documents
+generation c4fc...  for help-centre: 52 drafts of 60 asked (50 pending, 2 near-duplicates, 0 invalid)
+...
+[duplicate] gen-e0163f2fd8d1~2 from docs/billing-payments.md
+    input:    {"question": "How do I contact support?"}
+    repeats gen-e0163f2fd8d1 (similarity 1.00)
+...
+== Approve every pending draft: the first version of help-centre
+approved 50 drafts: help-centre now at version 1 (4cb5537b1079)
+...
+== Three annotators grade the same answers through the API
+queue support-review: 50 answers, 3 labels each
+labels given: ana 50, ben 50, cleo 50
+dee settled 8 disputed answers
+
+== How far the annotators agree
+support-review: Krippendorff's alpha (ordinal) 0.935 over 150 labels on 50 items (50 with two or more labels)
+...
+== Calibrate the grader against the final labels
+labelled 50  judged 50  agreement 96.0%
+Cohen's kappa 0.914  quadratic-weighted 0.986
+...
+== Gate it: no change over all 50 cases, but the shipping answers got worse
+metric              base    cand     diff                95% CI   p (adj)    d_z  verdict
+judge              80.5%   82.0%    +1.5%        [-14.0, +16.5]    0.9004  +0.03  no detectable change
+
+slices by tag: 6 slice(s), 6 test(s), p adjusted by Holm across them; tested from 8 paired cases
+slice               metric               n    base    cand     diff   p (adj)  verdict
+account             judge               10   70.0%  100.0%   +30.0%    0.6250  no detectable change
+...
+shipping            judge               10  100.0%   10.0%   -90.0%    0.0234  worse
+...
+FAIL: slice rules
+  slice shipping: judge regressed
+
+== What the failures have in common, against the build in production
+9 of 50 cases failing (baseline 9)
+2 clusters (k by silhouette, silhouette 0.310)
+
+1. wrong delivery figures  [cluster:wrong-delivery-figures]  9 failing, baseline 0, new
+   Answers give numbers that differ from the reference.
+...
+2. cut-short answers  [cluster:cut-short-answers]  0 failing, baseline 9, resolved
+   Answers stop before the part that matters.
+```
+
+Labelling the production build first is deliberate: the grader is trusted
+with the gate only after it agrees with people on answers whose grades vary
+(a build that is mostly right or wrong would give a kappa that says little).
+CI runs this script on every push, and `tests/test_datasets_demo.py` drives
+the same configs and the real API and checks every step against values worked
+out from the documents. [examples/datasets/README.md](examples/datasets/README.md)
+explains the files and the annotators' habits.
 
 ## Model matrices
 
@@ -1242,6 +1326,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Annotation and agreement | `tests/test_annotation.py` checks Krippendorff's alpha against his published worked examples (the two-coder binary table, 2/21 ≈ 0.095, and the four-coder table with missing data: 0.743 nominal, 0.815 ordinal, 0.849 interval, 0.797 ratio), against a brute-force pair-by-pair computation on random data (Hypothesis, all four levels) and against Scott's pi for two coders. It also matches his two-coder nominal table with five values (155/224 ≈ 0.692, worked out by hand) and the published three-coder example over fifteen units with most values missing (0.691 nominal, 0.811 interval). Four annotators then label the four-coder table, and three the fifteen-unit one, through a queue, skipping where it has no value, and the queue reports the same alphas. Claims respect overlap and order, lapsed claims are taken over, skips are remembered, and twelve threads labelling at once on SQLite leave every item with exactly three labels from different people and the right status; on PostgreSQL (`tests/e2e/test_annotation_races.py`) twenty items take sixty labels from twelve threads, ten last labels submitted at once settle the item exactly once, and six concurrent creates make one queue. Exported labels load in `evalkit calibrate`. |
 | Failure clusters | `tests/test_clusters.py` checks spherical k-means against planted groups (every group recovered, the same labels from the same seed), the reseeding of an emptied cluster, the silhouette against a brute-force computation (Hypothesis), and the choice of k (4 planted groups give k = 4; points spread evenly over the sphere give one cluster). Two fake runs plant failures in three topics: one fails only in the candidate, one in both, one less in the candidate. The report finds exactly those three clusters with the right members, names them from a scripted model, marks them new, same and shrank with the newly failing and fixed cases, and a rerun makes no embedding or naming request. Saved tags replace an earlier clustering's, keep other tags in order, skip cases already at the tag limit, retry a conflicting writer, and give slices `evalkit compare --by tag` finds worse. |
 | Every dataset writer at once | `tests/test_dataset_writers.py` releases six people editing cases, a generation's approval, a clustering's saved tags and a delete from the same version together, three times over, each retrying on a conflict as a client would (17 to 29 conflicts per round). Nothing is lost: an edited expected answer and a cluster tag on the same case both survive, the versions form one chain of ten with each parent the version before, each version records exactly one writer's change and its diff agrees, and the approved drafts point at the version that added them. The same scenario runs on PostgreSQL in `tests/e2e/test_dataset_edit_races.py`. |
+| Datasets end to end | `tests/test_datasets_demo.py` serves `examples/datasets/server.py` and the real API on local sockets and drives the CLI and `examples/datasets/annotators.py` through `examples/datasets` unchanged. The generation drafts one case per help-centre entry (52), marks exactly the two repeated questions duplicate, and approval makes version 1 with 50 cases, each with its document's answer, source and topic tag, ten per topic. The production build scores 35 complete, 6 at 3 and 9 at 2; three annotators label all 50 through the queue at once, every item from three different people, the reported alpha equals Krippendorff's alpha over the labels they were scripted to give, exactly the disputed items are adjudicated, and the exported labels are the careful grades. Calibration's kappa equals Cohen's kappa between those labels and the run's scores, with the same disagreements. The build under review scores 0 on exactly the nine stale shipping answers, the gate shows no whole-dataset change and fails only the shipping slice, and the clusters are exactly those nine (new) and production's nine failures (resolved). A rerun of the generation, both runs and the clusters sends nothing to the fakes. |
 | API and CLI | Every endpoint, error code and exit code, over ASGI and over the wire. |
 
 ```console
@@ -1322,7 +1407,7 @@ src/evalkit/redaction.py   PII redaction
 src/evalkit/api.py         HTTP API
 src/evalkit/cli.py         command line
 src/evalkit/db/            SQLAlchemy models and Alembic migrations
-examples/                  demos, bundled datasets, live, three-provider, agent and RAG configs, CI workflow
+examples/                  demos, bundled datasets, live, three-provider, agent, RAG and dataset-building configs, CI workflow
 benchmarks/                harness benchmarks
 ```
 

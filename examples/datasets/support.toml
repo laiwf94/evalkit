@@ -1,0 +1,26 @@
+# The support assistant in production (assistant-1) on the approved cases,
+# graded against each case's reference answer. support-next.toml is the build
+# under review; demo.sh gates it against this run.
+#
+#   evalkit run examples/datasets/support.toml
+label = "support"
+
+[dataset]
+name = "help-centre"
+
+[target]
+type = "prompt"
+provider = "ds-fake"
+model = "assistant-1"
+system = "You answer customer questions from the help centre."
+template = "{{ question }}"
+max_tokens = 512
+
+[[scorers]]
+type = "judge"
+provider = "ds-fake"
+model = "grader-1"
+rubric = "The response answers the customer's question with the facts in the reference answer: every number (prices, days, hours, limits) must match, and nothing the reference says may be left out."
+
+[options]
+concurrency = 8

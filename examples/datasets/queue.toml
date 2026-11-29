@@ -1,0 +1,11 @@
+# The annotation queue annotators.py creates through the API: the production
+# build's 50 answers, each graded 1-5 by three annotators against the
+# reference. The run is filled in when the queue is created.
+[annotate]
+name = "support-review"
+labels = [1, 2, 3, 4, 5]
+level = "ordinal"
+overlap = 3
+claim_timeout = "10m"
+instructions = """Grade the answer against the reference: 5 when it says everything
+the reference does, 1 when it gives a wrong number or no answer."""

@@ -1,0 +1,7 @@
+# EVALKIT_PROVIDERS_FILE for the datasets demo: every model is the fake server in
+# server.py. demo.sh writes the same table with the port it picked; this file is
+# for running server.py on its default port by hand.
+[providers.ds-fake]
+kind = "openai_compat"
+base_url = "http://127.0.0.1:8767/v1"
+output_limit_field = "max_tokens"

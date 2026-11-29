@@ -1,0 +1,12 @@
+# evalkit report clusters --config: embed the failing cases on the fake
+# embedding model and name each cluster with the fake namer.
+[clusters]
+seed = 0
+
+[clusters.embed]
+provider = "ds-fake"
+model = "embed-1"
+
+[clusters.namer]
+provider = "ds-fake"
+model = "namer-1"

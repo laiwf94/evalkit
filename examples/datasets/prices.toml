@@ -1,0 +1,25 @@
+# EVALKIT_PRICES_FILE for the datasets demo. The fake server has no published
+# prices; these make the cost columns show something.
+[prices.ds-fake.writer-1]
+input = 1.00
+output = 4.00
+
+[prices.ds-fake.assistant-1]
+input = 0.20
+output = 0.80
+
+[prices.ds-fake.assistant-2]
+input = 0.20
+output = 0.80
+
+[prices.ds-fake.grader-1]
+input = 0.10
+output = 0.40
+
+[prices.ds-fake.namer-1]
+input = 0.05
+output = 0.20
+
+[prices.ds-fake.embed-1]
+input = 0.02
+output = 0.00
