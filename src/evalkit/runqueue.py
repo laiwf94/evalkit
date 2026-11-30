@@ -57,7 +57,8 @@ from evalkit.errors import ConflictError, NotFoundError
 
 CHANNEL = "evalkit_runs"
 JOINABLE = ("queued", "running")
-FINAL = ("completed", "cancelled")
+# A run stopped early by a sequential gate is decided: it is never resumed.
+FINAL = ("completed", "cancelled", "stopped_early")
 # Statuses a resume puts back in the queue.
 REQUEUEABLE = ("pending", "interrupted", "failed")
 CANDIDATES = 8
@@ -81,11 +82,12 @@ def notify(session: Session, event: str, run_id: str) -> None:
 def enqueue(session: Session, run_id: str, now: datetime) -> str:
     """Put a run (back) in the queue and return its status. A run that is queued or
     running stays as it is but becomes visible to workers; a completed run is left
-    alone; a cancelled one cannot come back. The caller commits."""
+    alone; a cancelled run, or one a sequential gate stopped early, cannot come
+    back. The caller commits."""
     run = session.get(Run, run_id)
     if run is None:
         raise NotFoundError(f"run {run_id} not found")
-    if run.status in ("cancelling", "cancelled"):
+    if run.status in ("cancelling", "cancelled", "stopped_early"):
         raise ConflictError(f"run {run_id} is {run.status}")
     if run.status == "completed":
         return run.status

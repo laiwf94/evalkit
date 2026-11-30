@@ -38,7 +38,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
 from typing import Any
 
@@ -91,6 +91,7 @@ from evalkit.scorers import Scorer, ScoreResult, ScorerSpec, build_scorers
 from evalkit.scorers.judge import LLMJudge, identity_changes
 from evalkit.scorers.similarity import SemanticSimilarity
 from evalkit.scorers.trajectory import TrajectoryJudge
+from evalkit.sequential import random_order
 from evalkit.simuser import LLMSimulator
 from evalkit.targets import (
     Generation,
@@ -344,6 +345,11 @@ class _Control:
     exclusive: bool = False
     # Set to drain: stop claiming, give back unstarted cases, finish the rest.
     draining: asyncio.Event = field(default_factory=asyncio.Event)
+    # The status a drain ends in: None for "interrupted", or "stopped_early" when
+    # a sequential gate decided the run before its last case.
+    stop_as: str | None = None
+    # Called on the event loop with the results of each write that were saved.
+    on_written: Callable[[list[CaseResult]], None] | None = None
 
 
 class Runner:
@@ -613,12 +619,34 @@ class Runner:
             control.task.cancel()
         return True
 
+    def request_stop_early(self, run_id: str) -> bool:
+        """Stop executing ``run_id`` because its verdict is already decided: drain
+        it (no new cases; those in flight are finished and saved) and record it
+        as ``stopped_early``, a final status. Returns whether this process was
+        executing it."""
+        control = self._active.get(run_id)
+        if control is None or control.exclusive:
+            # A batch-mode run is one paid request; there is nothing to save by stopping.
+            return False
+        control.stop_as = "stopped_early"
+        control.draining.set()
+        return True
+
     async def execute(self, run_id: str) -> ExecutionReport:
+        """Execute ``run_id`` until it completes, is cancelled or drained."""
+        return await self.execute_watched(run_id, None)
+
+    async def execute_watched(
+        self, run_id: str, on_written: Callable[[list[CaseResult]], None] | None
+    ) -> ExecutionReport:
+        """``execute``, calling ``on_written`` on the event loop after each write
+        with the results this process saved, in the order written. A sequential
+        gate reads them to decide when to call ``request_stop_early``."""
         # The lease lets its owner re-claim a run, which is how a process resumes
         # its own failed run; this set stops it from executing one run twice at once.
         if run_id in self._active:
             raise ConflictError(f"run {run_id} is already executing in this process")
-        control = _Control(asyncio.current_task())
+        control = _Control(asyncio.current_task(), on_written=on_written)
         self._active[run_id] = control
         try:
             return await self._execute(run_id, control)
@@ -634,13 +662,18 @@ class Runner:
             if run.status in STOPPED:
                 final = await asyncio.to_thread(self._finish, run_id, "cancelled", "", exclusive)
                 return ExecutionReport(run_id, final, 0, 0, 0, 0)
+            if run.status == "stopped_early":
+                # Decided by a sequential gate; the cases it skipped stay unrun.
+                return ExecutionReport(run_id, run.status, 0, 0, 0, 0)
             metrics.RUNS_ACTIVE.inc()
             status = "failed"
             try:
                 report = await self._execute_claimed(run, exclusive, control)
                 status = report.status
                 if status != "completed":
-                    await asyncio.to_thread(self._finish, run_id, "interrupted", "", exclusive)
+                    stop_as = control.stop_as or "interrupted"
+                    status = await asyncio.to_thread(self._finish, run_id, stop_as, "", exclusive)
+                    report = replace(report, status=status)
             except LeaseLostError:
                 status = "lease_lost"
                 log.warning("lease lost; another process now owns the run")
@@ -679,7 +712,9 @@ class Runner:
         unsaved: list[CaseResult] = []
         try:
             async with asyncio.TaskGroup() as group:
-                writer = group.create_task(self._writer(ctx, results, unsaved))
+                writer = group.create_task(
+                    self._writer(ctx, results, unsaved, on_written=control.on_written)
+                )
                 heartbeat = group.create_task(self._heartbeat(run.id, exclusive))
                 feeder = group.create_task(
                     self._feed(ctx, run, exclusive, work, results, stop=control.draining)
@@ -1177,7 +1212,12 @@ class Runner:
             result.judge_cost_usd += outcome.cost_usd
 
     async def _writer(
-        self, ctx: _Context, queue: asyncio.Queue[CaseResult | None], batch: list[CaseResult]
+        self,
+        ctx: _Context,
+        queue: asyncio.Queue[CaseResult | None],
+        batch: list[CaseResult],
+        *,
+        on_written: Callable[[list[CaseResult]], None] | None = None,
     ) -> None:
         """Write results in batches. ``batch`` is shared so an interrupted run can
         save what the writer had collected but not yet written."""
@@ -1206,8 +1246,11 @@ class Runner:
                 # still holds what it saved, and the interrupt path
                 # (``_save_unwritten``) writes it a second time, where every
                 # case is refused as taken over.
+                saved: list[CaseResult] = []
                 write = asyncio.ensure_future(
                     asyncio.to_thread(self._write, ctx.run_id, list(batch))
+                    if on_written is None
+                    else asyncio.to_thread(self._write_saved, ctx.run_id, list(batch), saved)
                 )
                 try:
                     refused = await asyncio.shield(write)
@@ -1220,6 +1263,8 @@ class Runner:
                 ctx.counts["refused"] += refused
                 batch.clear()
                 ctx.written.set()
+                if on_written is not None and saved:
+                    on_written(saved)
 
     async def _heartbeat(self, run_id: str, exclusive: bool) -> None:
         while True:
@@ -1408,7 +1453,10 @@ class Runner:
                 .values(
                     status=case((cancelling, "cancelled"), else_=status),
                     error=case((cancelling, ""), else_=error),
-                    finished_at=case((cancelling, now), else_=Run.finished_at),
+                    finished_at=case(
+                        (cancelling, now),
+                        else_=now if status in runqueue.FINAL else Run.finished_at,
+                    ),
                     lease_owner=None,
                     lease_expires_at=None,
                 )
@@ -1422,7 +1470,11 @@ class Runner:
             dataset = session.get_one(Dataset, run.dataset_id)
             cases = load_cases(session, dataset, config.filter.split, config.filter.tags)
             done = set(session.scalars(select(Result.case_id).where(Result.run_id == run.id)))
-            if leases.seed(session, run.id, [c.id for c in cases if c.id not in done]):
+            todo = [c.id for c in cases if c.id not in done]
+            if config.options.order == "random":
+                # Leases are claimed by position, so this is the execution order.
+                todo = random_order(todo, run.seed)
+            if leases.seed(session, run.id, todo):
                 session.commit()
             return cases, done
 
@@ -1437,6 +1489,12 @@ class Runner:
         that marks those leases done and adds them to the run's aggregates. Returns
         how many were refused because the case had been taken over by another
         process."""
+        return self._write_saved(run_id, batch, None)
+
+    def _write_saved(
+        self, run_id: str, batch: list[CaseResult], into: list[CaseResult] | None
+    ) -> int:
+        """``_write``, appending the results it saved to ``into``."""
         names = self._metric_names(run_id)
         entries = cache.offload(
             (r.cache_entry for r in batch if r.cache_entry is not None),
@@ -1469,6 +1527,8 @@ class Runner:
             log.warning(
                 "results refused: another process took the cases over", extra={"refused": refused}
             )
+        if into is not None:
+            into.extend(r for r in batch if r.case_id in accepted)
         return refused
 
     def _metric_names(self, run_id: str) -> list[str]:

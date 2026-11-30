@@ -1106,6 +1106,40 @@ change the pilot's size can see, and `MDE@N` the same at `--cases N`. Give
 numbers. Two pilots that score every case the same show no noise to plan
 with, and the plan says so: pilot with two runs that differ.
 
+### Stopping a broken candidate early
+
+`evalkit gate-run` executes a candidate config against a completed baseline
+and stops as soon as the verdict is clear, instead of paying for every case:
+
+```console
+$ evalkit gate-run label:baseline candidate.toml
+baseline 7d2bbaaf...  candidate 349eabf3...  stopped_early
+alpha 0.05  min_effect 0.0  checked every 20 cases in random order (3 checks)
+
+metric                n     diff                  95% CS  verdict
+exact                40   -52.5%          [-94.2, -10.2]  worse
+
+decided after 40 of 400 cases
+executed 76 of 400 cases, $0.0000; 324 not run, about $0.0000 saved
+
+FAIL: exact
+```
+
+The cases run in an order drawn from the run's seed, and every `--batch`
+cases (20 by default) the gate updates an empirical-Bernstein confidence
+sequence for each gated metric's mean paired difference. Unlike a p-value,
+that interval holds at every sample size at once, so looking after every
+batch does not raise the false alarm rate: over 1,000 simulated candidates
+equal to their baseline it stays at or below alpha (the tests measure 0.1%),
+where a 5% test checked at the same 20 looks fails 26%. The run fails, and
+stops, when a metric's interval lies below zero; it passes early when no
+regression larger than `--min-effect` is still possible; otherwise it runs to
+the end and passes with no detectable change. Cases in flight at the stop are
+finished and saved, the run is recorded as `stopped_early`, and `evalkit show`
+reports the decision, the cases not run and the cost they would have had. On
+a simulated 20-point drop over 400 pass/fail cases it stops after 147 cases
+on average. Exit codes are those of `evalkit gate`.
+
 ## Prompt registry
 
 Prompts can live in evalkit instead of in each config. Every push of a prompt
@@ -1216,6 +1250,7 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit compare BASE CAND [--by tag\|split\|metadata.KEY]` | Paired comparison per metric, and per slice with `--by`. |
 | `evalkit plan BASE CAND [--effect [NAME=]E]... [--power P] [--cases N]` | From two pilot runs: the cases needed to detect a change with the given power, analytically and by simulation, and the minimum detectable effect. |
 | `evalkit gate BASE CAND [--allow-judge-change] [--by KEY] [--require-slice NAME]... [--any-slice] [--rules FILE]` | Same, and exit 1 if any gated metric is worse or a slice rule fails; exit 3 if a metric's judge changed, unless allowed. |
+| `evalkit gate-run BASE CONFIG [--batch N] [--alpha A] [--min-effect E] [--metric M]...` | Run the candidate config in random order against a completed baseline and stop as soon as a confidence sequence decides; exit 1 on a regression. |
 | `evalkit report matrix MATRIX [--metric M] [--latency p50\|p95]` | A matrix's variants, their cost/quality/latency frontier and paired steps along it. |
 | `evalkit report rag RUN [--threshold [NAME=]V]... [--limit N]` | Each failing case of a RAG run attributed to a retrieval miss, an unsupported answer or ignored context. |
 | `evalkit report clusters RUN [--baseline RUN] [--config FILE] [--k N] [--metric M]... [--threshold [NAME=]V]... [--no-names] [--save-tags] [--limit N]` | The run's failing cases clustered by embedding and named by a model, with each cluster's change against the baseline; `--save-tags` tags the cases with their clusters; exit 3 if the embedding calls fail. |
@@ -1342,6 +1377,7 @@ tests compare the bodies they received with the exact bodies expected.
 |---|---|
 | Statistics | Monte Carlo on synthetic data with a known answer: 95% intervals cover the true mean 93.5% (normal) and 95.3% (Bernoulli) of 1,000 trials; the permutation test rejects 4.2% of true nulls at alpha 0.05; a 0.5 SD drop on 100 pairs is caught in at least 95% of trials. Hypothesis tests for invariants (shift equivariance, sign symmetry, Holm monotonicity). Breaking the methods on purpose (one-sided test, unpaired differences, wrong interval tails) makes these tests fail. |
 | Power analysis | `tests/test_power.py` checks sizes and minimum detectable effects against values worked out by hand (289 cases for a 5-point drop at SD 0.3, 638 when `--min-effect 0.04` binds), the MDE as the exact inverse of the size (Hypothesis), and the simulated gate against the real one: identical decisions up to 16 pairs, ties included, and at least 98% agreement above. At the planned size 1,000 fresh comparisons decided by the real permutation test detect the planted drop 79.6% (smooth scores), 79.5% (pass/fail, 253 cases) and 79.4% (`--min-effect` binding) of the time, and the MDE at 150 pairs is detected 79.9% of the time, all within 3 points of 80%. Without the tie correction the pass/fail plan says 234 cases, which the real gate detects 76.6% of the time. |
+| Sequential gates | `tests/test_sequential.py` checks the confidence sequence against a value worked out by hand (all-zero differences: half-width 4 log(40) / t, 0.1476 at 100 cases) and against a from-scratch implementation of the formula (Hypothesis). Over 1,000 simulated null runs of 400 pass/fail cases, looked at every 20, the gate fails 0.1% (the bound is 5%); continuous scores and three metrics sharing alpha stay within it too, while a 5% z-test checked at the same looks fails 26.2%. A 20-point drop is caught in all of 200 runs, after 147 cases on average. Arrival order never changes the verdict (Hypothesis). Through the runner, a broken candidate stops early as `stopped_early` with its savings recorded, at the same checkpoint and intervals that its full results give offline; an equal candidate runs every case and passes; a refused gate leaves only a cancelled, unexecuted run. |
 | Hashing and redaction | Hypothesis: the dataset hash ignores key order, whitespace and line order but changes with any field; generated emails and Luhn-valid card numbers are always removed; redaction is idempotent. A catastrophic regex is stopped by its time limit. |
 | Worker daemons | On PostgreSQL, an API that only queues and four `evalkit worker` processes share an 800-case run; one is SIGKILLed and the others finish it with every case recorded once. A cancel reaches workers by notification in well under the 20 s their heartbeat would take, a SIGTERMed worker exits 0 after handing its cases to the other, and eight threads taking slots at once on a run capped at three get exactly three. In-process tests cover priority order, caps, drains that finish in-flight cases and drains that time out. |
 | Crash safety | A CLI run on PostgreSQL is killed with SIGKILL mid-run; a resume joins at once and takes the dead process's cases over when their leases expire, with every case recorded exactly once. Four processes share one run on PostgreSQL and one is SIGKILLed: the other three finish it, each case recorded and paid for once. Eight threads claiming at once get disjoint batches. In-process tests interrupt runs, take cases over from under a running process (its late results are refused) and check that finished work is saved and not repeated. |
@@ -1425,6 +1461,8 @@ src/evalkit/runqueue.py    the run queue: states, priorities, worker slots and c
 src/evalkit/worker.py      the worker daemon: LISTEN/NOTIFY wake-up, heartbeats, SIGTERM drain
 src/evalkit/stats.py       bootstrap, permutation test, effect size, Holm, MDE per comparison
 src/evalkit/power.py       pilot noise, sizes and minimum detectable effects, the simulated gate
+src/evalkit/sequential.py  empirical-Bernstein confidence sequences, checkpoints, random case order
+src/evalkit/gate_run.py    evalkit gate-run: execute a candidate and stop it when the gate decides
 src/evalkit/aggregates.py  per-run aggregates, latency histograms, score arrays, run verify
 src/evalkit/report.py      run summaries and comparisons
 src/evalkit/slices.py      per-slice comparisons (tag, split, metadata), Holm over slices, slice gate rules

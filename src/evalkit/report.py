@@ -91,6 +91,8 @@ class RunSummary:
     prompt: dict[str, Any] | None = None
     # The prices it is costed at: {provider: {"version", "models"}} (None: older runs).
     prices: dict[str, Any] | None = None
+    # What a sequential gate decided, for a run executed by one (``evalkit.sequential``).
+    sequential: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -295,6 +297,7 @@ def summarize(session: Session, run_id: str, *, resamples: int = DEFAULT_RESAMPL
         variant=str(run.variant["name"]) if run.variant else None,
         prompt=dict(run.prompt) if run.prompt else None,
         prices=dict(run.prices) if run.prices is not None else None,
+        sequential=dict(run.sequential) if run.sequential is not None else None,
     )
 
 

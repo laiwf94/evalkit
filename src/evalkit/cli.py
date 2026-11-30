@@ -3,8 +3,9 @@
 Exit codes are part of the interface, so CI can tell a regression from a
 broken job:
 
-    0  success; for ``gate``, no regression
-    1  ``gate`` found a regression; ``agent conformance`` found a failing check
+    0  success; for ``gate`` and ``gate-run``, no regression
+    1  ``gate`` or ``gate-run`` found a regression; ``agent conformance`` found a
+       failing check
     2  bad input: config, arguments, unknown dataset or run
     3  the run cannot be used: it failed, is incomplete, is being executed by
        another process, or cannot be paired; also any unexpected error
@@ -94,6 +95,7 @@ from evalkit.embeddings import EmbeddingStore
 from evalkit.errors import ConflictError, EvalkitError, NotFoundError, PreconditionError
 from evalkit.estimate import MatrixEstimate, estimate, estimate_matrix
 from evalkit.frontier import MatrixReport, matrix_report
+from evalkit.gate_run import GateRunReport, gate_run
 from evalkit.generate import (
     ApprovalResult,
     GenerateSpec,
@@ -151,6 +153,7 @@ from evalkit.scorers.registry import (
     judge_from_spec,
     similarity_from_spec,
 )
+from evalkit.sequential import DEFAULT_BATCH
 from evalkit.slices import SliceReport
 from evalkit.targets.base import TargetError
 from evalkit.targets.http import HttpTarget
@@ -599,6 +602,35 @@ async def cmd_gate(args: argparse.Namespace, app: App) -> int:
             _err(failure)
         return EXIT_REGRESSION
     return EXIT_OK
+
+
+async def cmd_gate_run(args: argparse.Namespace, app: App) -> int:
+    """``evalkit gate-run BASELINE CONFIG``: run the candidate in random order and
+    stop as soon as a confidence sequence decides; exit 1 on a regression."""
+    config = load_run_config(Path(args.config), app)
+    if args.label is not None:
+        config = config.model_copy(update={"label": args.label})
+    with app.sessions() as session:
+        baseline = resolve_run(session, args.baseline)
+    try:
+        report = await gate_run(
+            app.runner(),
+            baseline,
+            config,
+            alpha=args.alpha,
+            min_effect=args.min_effect,
+            metrics=args.metric or None,
+            batch=args.batch,
+            allow_judge_change=args.allow_judge_change,
+        )
+    except asyncio.CancelledError:
+        _err("interrupted; the run's verdict was not reached")
+        return EXIT_INTERRUPTED
+    _emit(app.out, report, args.json, _format_gate_run)
+    if report.decision == "fail":
+        _err(f"regression in: {', '.join(report.regressions)}")
+        return EXIT_REGRESSION
+    return EXIT_OK if report.decision == "pass" else EXIT_UNUSABLE
 
 
 def _compare(args: argparse.Namespace, app: App) -> CompareReport:
@@ -1278,6 +1310,33 @@ def _add_compare_commands(
         p.add_argument("--rules", metavar="FILE", help="TOML file with a [gate] table")
         p.set_defaults(handler=handler)
 
+    seq = with_json(
+        sub.add_parser(
+            "gate-run",
+            help="run a candidate config in random order and stop as soon as the gate decides",
+        )
+    )
+    seq.add_argument("baseline", help="completed baseline run: id or label:NAME")
+    seq.add_argument("config", help="the candidate's run config (TOML)")
+    seq.add_argument("--alpha", type=float, default=0.05, help="false alarm rate over all looks")
+    seq.add_argument(
+        "--min-effect", type=float, default=0.0, help="ignore differences smaller than this"
+    )
+    seq.add_argument("--metric", action="append", help="metric to gate (repeatable)")
+    seq.add_argument(
+        "--batch",
+        type=int,
+        default=DEFAULT_BATCH,
+        help=f"check the gate every this many cases (default {DEFAULT_BATCH})",
+    )
+    seq.add_argument("--label", help="label the candidate run")
+    seq.add_argument(
+        "--allow-judge-change",
+        action="store_true",
+        help="gate even if a metric's judge changed since the baseline",
+    )
+    seq.set_defaults(handler=cmd_gate_run)
+
     plan = with_json(
         sub.add_parser(
             "plan", help="cases a gate needs and the smallest change it detects, from a pilot"
@@ -1732,6 +1791,13 @@ def _format_summary(s: RunSummary) -> str:
         lines.append(f"prices {provider} {entry['version']}: {models} (USD per 1M tokens)")
     if s.latency_p50_ms is not None:
         lines.append(f"latency p50 {s.latency_p50_ms:.0f} ms  p95 {s.latency_p95_ms:.0f} ms")
+    if s.sequential is not None:
+        q = s.sequential
+        lines.append(
+            f"sequential gate against {q['baseline']}: {q['decision'] or 'undecided'} after "
+            f"{q['decided_at']} of {q['cases_total']} cases; {q['skipped']} not run, about "
+            f"${q['saved_cost_usd']:.4f} saved"
+        )
     if s.error:
         lines.append(f"error: {s.error}")
     return "\n".join(lines) + "\n"
@@ -1783,6 +1849,36 @@ def _format_compare(r: CompareReport) -> str:
     else:
         lines += ["", f"FAIL: {', '.join(r.regressions) or 'slice rules'}"]
         lines += [f"  {f}" for f in (r.slices.failures if r.slices else [])]
+    return "\n".join(lines) + "\n"
+
+
+def _format_gate_run(r: GateRunReport) -> str:
+    level = f"{r.confidence * 100:.4g}% CS"
+    lines = [
+        f"baseline {r.baseline}  candidate {r.candidate}  {r.status}",
+        f"alpha {r.alpha}  min_effect {r.min_effect}  checked every {r.batch} cases "
+        f"in random order ({r.looks} checks)",
+        "",
+        f"{'metric':<16}{'n':>7}{'diff':>9}{level:>24}  verdict",
+    ]
+    for m in r.metrics:
+        diff = "-" if m.mean is None else f"{m.mean * 100:+.1f}%"
+        ci = f"[{m.low * 100:+.1f}, {m.high * 100:+.1f}]"
+        lines.append(f"{m.metric:<16}{m.n:>7}{diff:>9}{ci:>24}  {m.verdict}")
+    lines.append("")
+    if r.decided_at is not None and r.decided_at < r.cases_total:
+        lines.append(f"decided after {r.decided_at} of {r.cases_total} cases")
+    lines.append(
+        f"executed {r.executed} of {r.cases_total} cases, ${r.cost_usd:.4f}; "
+        f"{r.skipped} not run, about ${r.saved_cost_usd:.4f} saved"
+    )
+    if r.decision == "fail":
+        lines += ["", f"FAIL: {', '.join(r.regressions)}"]
+    elif r.decision == "pass":
+        decided = any(m.verdict != "no detectable change" for m in r.metrics)
+        lines += ["", "PASS: no regression" + ("" if decided else " (no detectable change)")]
+    else:
+        lines += ["", "UNDECIDED: the run stopped before a verdict"]
     return "\n".join(lines) + "\n"
 
 

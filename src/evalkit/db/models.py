@@ -160,6 +160,10 @@ class Run(Base):
     # The prices the run is costed at, by provider: the table version and each
     # model's price (``evalkit.pricing.price_record``); None for older runs.
     prices: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    # Set on a run executed by a sequential gate (``evalkit.sequential``): the
+    # baseline, the settings, the decision and where it was taken, and the cases
+    # and cost the early stop saved.
+    sequential: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
     dataset: Mapped[Dataset] = relationship()
 

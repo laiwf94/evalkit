@@ -32,6 +32,15 @@ product from week 5 (#26).
   continuity correction for pass/fail and graded scores, `--min-effect`, and
   alpha split across gated metrics. Every comparison now reports its minimum
   detectable effect (`mde`, the `MDE` column).
+- Sequential gates (week 6, #27): `evalkit gate-run BASE CONFIG` executes the
+  candidate in an order drawn from its seed (`options.order = "random"`) and,
+  every `--batch` cases of the finished prefix, updates an empirical-Bernstein
+  confidence sequence per gated metric (alpha split across metrics). It stops
+  the run as soon as a metric is worse, or when no regression above
+  `--min-effect` is still possible; cases in flight are finished and saved and
+  the run ends `stopped_early`, a final status. The decision, the intervals and
+  the cases and cost saved are stored in `runs.sequential` (migration 0019) and
+  shown by `evalkit show` and the run summary in the API.
 - Cost estimates from token counts, per-provider rate limits and retries that
   honour Retry-After.
 - The CLI, an HTTP API with bearer tokens, Prometheus metrics, JSON logs with

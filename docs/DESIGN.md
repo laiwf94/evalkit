@@ -33,7 +33,8 @@ runs            target spec + target hash, scorer specs, options, filter, seed,
                 matrix_id and variant (for the child runs of a matrix),
                 prompt (the registry reference and the version it resolved to),
                 prices (per provider: the price table version and the price of
-                each model the run uses)
+                each model the run uses), sequential (for a run a sequential
+                gate executed: its baseline, settings, decision and savings)
 matrices        a group of child runs from one [matrix] config: label, dataset,
                 the axes as given and the base config
 case_leases     (run_id, case_id) key; position, owner, expires_at, fence, done
@@ -502,6 +503,7 @@ running --(every process stops, cases left)-------> interrupted --(queued run)--
 running --(cancel)--> cancelling --(last process stops)--> cancelled
 queued, pending, interrupted, failed --(cancel)--> cancelled
 interrupted, failed --(resume)--> queued
+running --(a sequential gate decides)-------------> stopped_early
 ```
 
 A worker has a number of run slots. When one is free it asks for the best
@@ -1681,6 +1683,94 @@ standard error is about 1 / sqrt(2(n - 1)), 13% at 30 pairs, so the size is
 uncertain by about twice that), and a pilot on the same prompt twice at
 temperature 0 shows no noise at all. The plan notes both, and notes when the
 dataset is smaller than the size it asks for.
+
+### Sequential gates
+
+A fixed-size gate pays for every case even when the first hundred already
+show a 20-point regression. `evalkit gate-run BASELINE CONFIG`
+(`evalkit.sequential`, `evalkit.gate_run`) executes the candidate and stops
+it as soon as the verdict is clear.
+
+Why not just look early. Checking the ordinary test after every batch and
+stopping at the first p < 0.05 gives the null as many chances as there are
+looks. On 1,000 simulated candidates equal to their baseline (400 pass/fail
+cases, a look every 20), a 5% z-test at every look fails 26.2% of them. The
+test suite keeps that simulation as the reason for what follows.
+
+The interval. A confidence sequence is a sequence of intervals that holds at
+every sample size at once: with probability 1 - alpha, the true mean is
+inside every one of them. It can be checked after every case and the run
+stopped the first time it excludes zero, and the false alarm rate stays at
+alpha. evalkit uses the predictable plug-in empirical-Bernstein sequence of
+Waudby-Smith and Ramdas (*Estimating means of bounded random variables by
+betting*, JRSS B 2024). For x in [0, 1] it is
+
+    sum(lam_i x_i) / sum(lam_i)  +-  (log(2 / alpha) + sum(v_i psi(lam_i))) / sum(lam_i)
+
+with v_i = 4 (x_i - mu_{i-1})^2, psi(lam) = (-log(1 - lam) - lam) / 4 and the
+bet lam_i = min(sqrt(2 log(2 / alpha) / (sigma2_{i-1} i log(1 + i))), 1/2),
+where mu and sigma2 are running estimates that use only earlier values, and
+the running intersection of the intervals is kept. A paired difference d of
+scores in [0, 1] enters as x = (d + 1) / 2. It was chosen over a Hoeffding
+sequence because its width follows the variance of the differences, which
+pairing makes small: correlated runs give mostly zero differences and the
+interval narrows quickly. Updating it is O(1) per case. Scores outside
+[0, 1] are refused, since the bound needs them.
+
+Why the null holds. The gate's null is the sign-flip test's: each case's
+difference is as likely to be positive as negative. Then the next difference
+has conditional mean zero whatever came before, which is all the sequence
+needs. With m gated metrics each sequence uses alpha / m (Bonferroni; Holm
+has no simple sequential form), so the chance that any metric ever fails a
+candidate equal to the baseline is at most alpha. Measured on 1,000 null runs
+of 400 pass/fail cases looked at every 20: 1 false alarm (0.1%). The
+sequence is conservative; the price is that a gate-run that reaches the end
+undecided has less power than the fixed gate on the same cases.
+
+Why the order is random. Under a real difference the mean being estimated is
+the dataset's, and datasets in file order are grouped (all billing questions
+first). A run with `order = "random"` seeds its case leases in a permutation
+drawn from the run's seed (PCG64), and claims follow positions, so the cases
+are executed in that order. The gate reads differences in the same order,
+and only the longest finished prefix of it: a case that finishes ahead of an
+earlier slow one waits. A prefix of a random order is a random sample of the
+dataset, so stopping after 140 cases means stopping on a random 140.
+
+When it decides. At checkpoints: every `--batch` cases of that prefix (20 by
+default) and at the end. Taking decisions at fixed prefix lengths rather than
+whenever results happen to be written makes the verdict and the stopping
+point a function of the data and the seed only. The test suite replays a
+stopped run's candidate in full through a gate offline and gets the same
+checkpoint and the same intervals. At a checkpoint:
+
+* a metric is `worse` when its interval lies below zero and its mean
+  difference is below `-min_effect` (the fixed gate's own rule), and `better`
+  in the mirror case;
+* any worse metric fails the gate and stops the run;
+* the run also stops, passing, once every metric's interval lies above
+  `-min_effect`: no regression the team cares about is still possible. With
+  `--min-effect 0` that needs every metric to be better;
+* a run that reaches its last case undecided passes with "no detectable
+  change". Running `evalkit gate` on the same pair afterwards is a second
+  test with its own alpha.
+
+Stopping. The gate runs in the process executing the run and reads each
+write's saved results through a callback, so it adds no queries. When it
+decides it drains the run, as a SIGTERM does: no new case is started, those
+in flight finish and are saved (they are paid for already), unstarted leases
+are released, and the run is recorded as `stopped_early`, a final status that
+is never resumed or queued again. The run row's `sequential` column keeps the
+baseline, alpha, min_effect and batch, the decision and its checkpoint, each
+metric's interval there, and the savings: cases executed (including those in
+flight at the stop), cases never run, the cost spent and the skipped cases'
+cost at the executed cases' mean cost. A batch-mode config is refused: a
+batch is one request for every case, so there is nothing to stop.
+
+What it costs. On 200 simulated candidates with a 20-point drop on 400
+pass/fail cases, every one fails, after 147 cases on average (median 140),
+so about 63% of the run is not paid for. The candidate is executed by the
+`gate-run` process only; a fleet of workers would need the gate to read
+results from the database instead, which a later week can add.
 
 ### Slices
 
