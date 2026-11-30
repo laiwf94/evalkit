@@ -23,6 +23,15 @@ product from week 5 (#26).
   calibration against labels, and plugin scorers.
 - Bootstrap intervals and a paired sign-flip permutation test with Holm
   correction; `evalkit gate` exits 1 only for a regression.
+- Power analysis (week 6, #27): `evalkit plan BASE CAND` (and `POST /v1/plan`)
+  takes two pilot runs and gives, per metric, the SD of paired differences,
+  the cases needed to detect `--effect` with `--power`, analytically and by
+  replaying the gate on resamples of the pilot, a Monte Carlo check of the
+  analytic size, and the minimum detectable effect at the pilot's size and at
+  `--cases`. The sizing follows the gate's own rule: the sign-flip test with a
+  continuity correction for pass/fail and graded scores, `--min-effect`, and
+  alpha split across gated metrics. Every comparison now reports its minimum
+  detectable effect (`mde`, the `MDE` column).
 - Cost estimates from token counts, per-provider rate limits and retries that
   honour Retry-After.
 - The CLI, an HTTP API with bearer tokens, Prometheus metrics, JSON logs with

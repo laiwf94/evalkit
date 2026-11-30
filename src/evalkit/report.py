@@ -19,14 +19,16 @@ from sqlalchemy.orm import Session
 
 from evalkit import aggregates, runqueue
 from evalkit.config import GateRules
-from evalkit.dataset_edits import VersionPairing, pair_versions
+from evalkit.dataset_edits import IndexArray, VersionPairing, pair_versions
 from evalkit.db.models import Dataset, Result, Run, as_utc, utcnow
 from evalkit.errors import InvalidInputError, NotFoundError, PreconditionError
+from evalkit.power import DEFAULT_POWER, DEFAULT_SIMULATIONS, MetricPlan, plan_metric
 from evalkit.scorers.judge import identity_changes, judge_identity
 from evalkit.slices import SliceReport, slice_compare
 from evalkit.stats import (
     DEFAULT_RESAMPLES,
     Comparison,
+    FloatArray,
     compare_aligned,
     mean_interval,
     normal_ci,
@@ -296,29 +298,52 @@ def summarize(session: Session, run_id: str, *, resamples: int = DEFAULT_RESAMPL
     )
 
 
-def compare_runs(
+@dataclass(frozen=True)
+class PlanReport:
+    """``evalkit plan``: sizes for a comparison, from two pilot runs."""
+
+    baseline: str
+    candidate: str
+    alpha: float
+    # Metrics gated together: each is planned at alpha / tests (see evalkit.power).
+    tests: int
+    power: float
+    min_effect: float
+    dataset: str
+    dataset_version: int
+    dataset_cases: int
+    plans: list[MetricPlan]
+    judge_changes: list[JudgeChange] = field(default_factory=list)
+    dataset_change: VersionPairing | None = None
+
+
+@dataclass(frozen=True)
+class PairedScores:
+    """Two completed runs' scores, lined up case by case for the metrics asked
+    for (or every gated metric both have)."""
+
+    baseline: Run
+    candidate: Run
+    candidate_dataset: Dataset
+    # Positions of the compared cases in the candidate version's case order, when
+    # the runs used two versions of one dataset; None when they used the same one.
+    candidate_index: IndexArray | None
+    scores: dict[str, tuple[FloatArray, FloatArray]]
+    dataset_change: VersionPairing | None
+    judge_changes: list[JudgeChange]
+
+
+def paired_scores(
     session: Session,
     baseline_id: str,
     candidate_id: str,
     *,
-    alpha: float = 0.05,
-    min_effect: float = 0.0,
     metrics: list[str] | None = None,
-    resamples: int = DEFAULT_RESAMPLES,
     allow_judge_change: bool = False,
-    slices: GateRules | None = None,
-) -> CompareReport:
-    """Paired comparison of two completed runs over the same dataset content, or
-    over the cases that two versions of one dataset have unchanged.
-
-    With ``slices`` (and ``slices.by``), every metric is also compared inside each
-    slice of the compared cases, and the slice rules decide whether the gate fails
-    on a slice (``evalkit.slices``).
-
-    A metric whose judge differs between the runs (provider, endpoint, model,
-    mode, effort or rubric) measures the judge as much as the system under test,
-    so the comparison is refused unless ``allow_judge_change``; when allowed, the
-    report lists what changed."""
+) -> PairedScores:
+    """The pairing ``compare_runs`` and ``plan_runs`` share: both runs completed,
+    the same dataset content (or the unchanged cases of two versions), the
+    metrics in both, and the same judge unless ``allow_judge_change``."""
     base = get_run(session, baseline_id)
     cand = get_run(session, candidate_id)
     for run in (base, cand):
@@ -368,6 +393,54 @@ def compare_runs(
     missing = [n for n in selected if n not in usable]
     if missing:
         raise PreconditionError(f"no case was scored in both runs for: {', '.join(missing)}")
+    return PairedScores(
+        baseline=base,
+        candidate=cand,
+        candidate_dataset=cand_ds,
+        candidate_index=cand_index,
+        scores=usable,
+        dataset_change=None if paired is None else paired[0],
+        judge_changes=changed,
+    )
+
+
+def compare_runs(
+    session: Session,
+    baseline_id: str,
+    candidate_id: str,
+    *,
+    alpha: float = 0.05,
+    min_effect: float = 0.0,
+    metrics: list[str] | None = None,
+    resamples: int = DEFAULT_RESAMPLES,
+    allow_judge_change: bool = False,
+    slices: GateRules | None = None,
+) -> CompareReport:
+    """Paired comparison of two completed runs over the same dataset content, or
+    over the cases that two versions of one dataset have unchanged.
+
+    With ``slices`` (and ``slices.by``), every metric is also compared inside each
+    slice of the compared cases, and the slice rules decide whether the gate fails
+    on a slice (``evalkit.slices``).
+
+    A metric whose judge differs between the runs (provider, endpoint, model,
+    mode, effort or rubric) measures the judge as much as the system under test,
+    so the comparison is refused unless ``allow_judge_change``; when allowed, the
+    report lists what changed."""
+    pairs = paired_scores(
+        session,
+        baseline_id,
+        candidate_id,
+        metrics=metrics,
+        allow_judge_change=allow_judge_change,
+    )
+    base, cand, usable = pairs.baseline, pairs.candidate, pairs.scores
+    cand_ds, cand_index, paired, changed = (
+        pairs.candidate_dataset,
+        pairs.candidate_index,
+        pairs.dataset_change,
+        pairs.judge_changes,
+    )
     comparisons = compare_aligned(
         usable, alpha=alpha, min_effect=min_effect, resamples=resamples, seed=cand.seed
     )
@@ -394,6 +467,83 @@ def compare_runs(
         comparisons=comparisons,
         regressions=[c.metric for c in comparisons if c.verdict == "worse"],
         judge_changes=changed,
-        dataset_change=None if paired is None else paired[0],
+        dataset_change=paired,
         slices=sliced,
+    )
+
+
+def plan_runs(
+    session: Session,
+    baseline_id: str,
+    candidate_id: str,
+    *,
+    effect: float | None = None,
+    effects: dict[str, float] | None = None,
+    alpha: float = 0.05,
+    power: float = DEFAULT_POWER,
+    min_effect: float = 0.0,
+    metrics: list[str] | None = None,
+    cases: int | None = None,
+    simulations: int = DEFAULT_SIMULATIONS,
+    allow_judge_change: bool = False,
+) -> PlanReport:
+    """How many cases a gate between runs like these needs, and what it can see.
+
+    The two runs are a pilot: their paired differences give the noise. For each
+    metric (the gated ones both runs have, or ``metrics``) the report gives the
+    minimum detectable effect at the pilot's size and at ``cases``, and, for an
+    ``effect`` (or a per-metric one in ``effects``), the cases needed for
+    ``power``, analytically and by resampling the pilot."""
+    effects = effects or {}
+    pairs = paired_scores(
+        session,
+        baseline_id,
+        candidate_id,
+        metrics=metrics,
+        allow_judge_change=allow_judge_change,
+    )
+    unknown = [m for m in effects if m not in pairs.scores]
+    if unknown:
+        raise InvalidInputError(
+            f"effect given for metric(s) {', '.join(unknown)} not planned; "
+            f"planned: {', '.join(pairs.scores)}"
+        )
+    if simulations < 100:
+        raise InvalidInputError("use at least 100 simulations")
+    if cases is not None and cases < 1:
+        raise InvalidInputError("cases must be at least 1")
+    try:
+        plans = [
+            plan_metric(
+                name,
+                base,
+                cand,
+                effect=effects.get(name, effect),
+                alpha=alpha,
+                tests=len(pairs.scores),
+                power=power,
+                min_effect=min_effect,
+                cases=cases,
+                dataset_cases=pairs.candidate_dataset.case_count,
+                simulations=simulations,
+                seed=pairs.candidate.seed,
+            )
+            for name, (base, cand) in pairs.scores.items()
+        ]
+    except ValueError as exc:
+        raise InvalidInputError(str(exc)) from None
+    ds = pairs.candidate_dataset
+    return PlanReport(
+        baseline=pairs.baseline.id,
+        candidate=pairs.candidate.id,
+        alpha=alpha,
+        tests=len(plans),
+        power=power,
+        min_effect=min_effect,
+        dataset=ds.name,
+        dataset_version=ds.version,
+        dataset_cases=ds.case_count,
+        plans=plans,
+        judge_changes=pairs.judge_changes,
+        dataset_change=pairs.dataset_change,
     )

@@ -100,6 +100,7 @@ from evalkit.generate import (
     reject,
 )
 from evalkit.logs import configure_logging, log_context, scrubber
+from evalkit.power import DEFAULT_POWER, DEFAULT_SIMULATIONS
 from evalkit.prompts import (
     Resolved,
     diff,
@@ -114,7 +115,7 @@ from evalkit.prompts import (
 )
 from evalkit.providers.anthropic import ClaudeClient
 from evalkit.providers.registry import ANTHROPIC, ProviderRegistry
-from evalkit.report import compare_runs, summarize
+from evalkit.report import compare_runs, plan_runs, summarize
 from evalkit.runner import Runner
 from evalkit.runspec import RunConfig
 from evalkit.worker import Worker, listen_url
@@ -209,6 +210,28 @@ class CompareRequest(BaseModel):
     allow_judge_change: bool = False
     # Also compare inside each slice, and gate on the slice rules (``evalkit.slices``).
     slices: GateRules | None = None
+
+
+class PlanRequest(BaseModel):
+    """``POST /v1/plan``: sizes for a gate, from two pilot runs (``evalkit.power``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    baseline: str = Field(min_length=1, max_length=64)
+    candidate: str = Field(min_length=1, max_length=64)
+    # The true change to detect for every metric, and per metric, in score units.
+    effect: float | None = Field(default=None, gt=0, le=1)
+    effects: dict[str, Annotated[float, Field(gt=0, le=1)]] = Field(
+        default_factory=dict, max_length=32
+    )
+    alpha: float = Field(default=0.05, gt=0, lt=1)
+    power: float = Field(default=DEFAULT_POWER, ge=0.5, lt=1)
+    min_effect: float = Field(default=0.0, ge=0, le=1)
+    metrics: list[str] | None = Field(default=None, max_length=32)
+    cases: int | None = Field(default=None, ge=1, le=100_000_000)
+    # Bounded so one request costs at most a few seconds of CPU.
+    simulations: int = Field(default=DEFAULT_SIMULATIONS, ge=100, le=10_000)
+    allow_judge_change: bool = False
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -898,6 +921,28 @@ async def compare(body: CompareRequest, svc: Svc) -> dict[str, Any]:
             slices=body.slices,
         )
         return {**asdict(report), "passed": report.passed, "failures": report.failures}
+
+    return await _in_session(svc, run)
+
+
+@router.post("/plan")
+async def plan(body: PlanRequest, svc: Svc) -> dict[str, Any]:
+    def run(session: Session) -> dict[str, Any]:
+        report = plan_runs(
+            session,
+            body.baseline,
+            body.candidate,
+            effect=body.effect,
+            effects=body.effects,
+            alpha=body.alpha,
+            power=body.power,
+            min_effect=body.min_effect,
+            metrics=body.metrics,
+            cases=body.cases,
+            simulations=body.simulations,
+            allow_judge_change=body.allow_judge_change,
+        )
+        return asdict(report)
 
     return await _in_session(svc, run)
 

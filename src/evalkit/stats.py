@@ -13,7 +13,9 @@ Methods, all seeded so a report can be reproduced exactly:
 * paired sign-flip permutation test for "is there any difference", exact for
   up to 16 pairs and Monte Carlo above that (Good, 2005);
 * Cohen's d_z (mean difference over the SD of differences) as effect size;
-* Holm's step-down correction when several metrics are gated together.
+* Holm's step-down correction when several metrics are gated together;
+* the minimum detectable effect of every comparison: the smallest true change
+  its pairs would call with 80% power (``evalkit.power``).
 """
 
 from __future__ import annotations
@@ -27,6 +29,8 @@ from typing import Literal
 
 import numpy as np
 import numpy.typing as npt
+
+from evalkit.power import DEFAULT_POWER, lattice_step, minimum_detectable_effect
 
 Verdict = Literal["better", "worse", "no detectable change"]
 
@@ -66,6 +70,12 @@ class Comparison:
     p_adjusted: float
     effect_size: float | None
     verdict: Verdict
+    # The smallest true change these pairs detect with 80% power at this alpha,
+    # this family size and min_effect, taking the SD of the observed differences
+    # as the noise. None with fewer pairs than any verdict needs, or no noise.
+    # A "no detectable change" with an MDE of 10 points says little about a
+    # 3-point drop.
+    mde: float | None = None
 
 
 def _as_array(values: Sequence[float] | FloatArray) -> FloatArray:
@@ -303,10 +313,14 @@ def compare_aligned(
         ci = bootstrap_ci(d, confidence=confidence, resamples=resamples, seed=seed)
         p = permutation_test(d, resamples=resamples, seed=seed)
         unpaired = int(np.count_nonzero(has_b ^ has_c))
-        rows.append((name, int(b.size), unpaired, b, c, ci, p, cohens_dz(d)))
+        noise = (float(d.std(ddof=1)) if d.size > 1 else 0.0, lattice_step(d))
+        rows.append((name, int(b.size), unpaired, b, c, ci, p, cohens_dz(d), noise))
     adjusted = holm([r[6] for r in rows])
+    # Holm never multiplies a p-value by more than the family size, so a metric
+    # planned at alpha / m has at least the power reported.
+    level = alpha / len(rows) if rows else alpha
     out = []
-    for (name, n, unpaired, b, c, ci, p, dz), p_adj in zip(rows, adjusted, strict=True):
+    for (name, n, unpaired, b, c, ci, p, dz, (sd, step)), p_adj in zip(rows, adjusted, strict=True):
         verdict: Verdict = "no detectable change"
         if p_adj < alpha and abs(ci.mean) > min_effect:
             verdict = "better" if ci.mean > 0 else "worse"
@@ -324,6 +338,9 @@ def compare_aligned(
                 p_adjusted=p_adj,
                 effect_size=dz,
                 verdict=verdict,
+                mde=minimum_detectable_effect(
+                    n, sd, alpha=level, power=DEFAULT_POWER, min_effect=min_effect, step=step
+                ),
             )
         )
     return out

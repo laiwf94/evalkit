@@ -110,6 +110,7 @@ from evalkit.generate import (
 )
 from evalkit.logs import configure_logging, scrubber
 from evalkit.matrix import child_runs, resolve_matrix
+from evalkit.power import DEFAULT_POWER, DEFAULT_SIMULATIONS, MetricPlan, parse_effects
 from evalkit.prompts import (
     LabelMove,
     diff,
@@ -124,7 +125,14 @@ from evalkit.prompts import (
 from evalkit.providers.anthropic import ClaudeClient
 from evalkit.providers.registry import ANTHROPIC, ProviderRegistry
 from evalkit.rag_report import RagReport, format_rag, parse_thresholds, rag_report
-from evalkit.report import CompareReport, RunSummary, compare_runs, summarize
+from evalkit.report import (
+    CompareReport,
+    PlanReport,
+    RunSummary,
+    compare_runs,
+    plan_runs,
+    summarize,
+)
 from evalkit.runner import Runner
 from evalkit.runspec import RunConfig
 from evalkit.scorers.calibration import (
@@ -606,6 +614,29 @@ def _compare(args: argparse.Namespace, app: App) -> CompareReport:
             allow_judge_change=args.allow_judge_change,
             slices=rules,
         )
+
+
+async def cmd_plan(args: argparse.Namespace, app: App) -> int:
+    """``evalkit plan BASE CAND``: cases needed and minimum detectable effects,
+    from two pilot runs."""
+    default, per_metric = parse_effects(args.effect or [])
+    with app.sessions() as session:
+        report = plan_runs(
+            session,
+            resolve_run(session, args.baseline),
+            resolve_run(session, args.candidate),
+            effect=default,
+            effects=per_metric,
+            alpha=args.alpha,
+            power=args.power,
+            min_effect=args.min_effect,
+            metrics=args.metric or None,
+            cases=args.cases,
+            simulations=args.simulations,
+            allow_judge_change=args.allow_judge_change,
+        )
+    _emit(app.out, report, args.json, _format_plan)
+    return EXIT_OK
 
 
 def _gate_rules(args: argparse.Namespace) -> GateRules | None:
@@ -1247,6 +1278,44 @@ def _add_compare_commands(
         p.add_argument("--rules", metavar="FILE", help="TOML file with a [gate] table")
         p.set_defaults(handler=handler)
 
+    plan = with_json(
+        sub.add_parser(
+            "plan", help="cases a gate needs and the smallest change it detects, from a pilot"
+        )
+    )
+    plan.add_argument("baseline", help="pilot baseline run: id or label:NAME")
+    plan.add_argument("candidate", help="pilot candidate run: id or label:NAME")
+    plan.add_argument(
+        "--effect",
+        action="append",
+        metavar="[NAME=]E",
+        help="true change to detect, in score units (0.05 is 5 points); repeatable",
+    )
+    plan.add_argument(
+        "--power",
+        type=float,
+        default=DEFAULT_POWER,
+        help="chance of detecting the effect (default 0.8)",
+    )
+    plan.add_argument("--alpha", type=float, default=0.05, help="the gate's significance level")
+    plan.add_argument("--min-effect", type=float, default=0.0, help="the gate's --min-effect")
+    plan.add_argument("--metric", action="append", help="metric to plan (repeatable)")
+    plan.add_argument(
+        "--cases", type=int, help="also give the minimum detectable effect at this many cases"
+    )
+    plan.add_argument(
+        "--simulations",
+        type=int,
+        default=DEFAULT_SIMULATIONS,
+        help="resampled comparisons per step of the simulated sizing",
+    )
+    plan.add_argument(
+        "--allow-judge-change",
+        action="store_true",
+        help="plan even if a metric's judge changed between the pilot runs",
+    )
+    plan.set_defaults(handler=cmd_plan)
+
 
 def _add_report_commands(sub: Any) -> None:
     report = sub.add_parser("report", help="reports over groups of runs")
@@ -1686,14 +1755,15 @@ def _format_compare(r: CompareReport) -> str:
         f"baseline {r.baseline}  candidate {r.candidate}  alpha {r.alpha}",
         "",
         f"{'metric':<16}{'base':>8}{'cand':>8}{'diff':>9}{'95% CI':>22}{'p (adj)':>10}"
-        f"{'d_z':>7}  verdict",
+        f"{'d_z':>7}{'MDE':>8}  verdict",
     ]
     for c in r.comparisons:
         ci = f"[{c.ci_low * 100:+.1f}, {c.ci_high * 100:+.1f}]"
         dz = "-" if c.effect_size is None else f"{c.effect_size:+.2f}"
         lines.append(
             f"{c.metric:<16}{_pct(c.baseline_mean):>8}{_pct(c.candidate_mean):>8}"
-            f"{c.difference * 100:>+8.1f}%{ci:>22}{c.p_adjusted:>10.4f}{dz:>7}  {c.verdict}"
+            f"{c.difference * 100:>+8.1f}%{ci:>22}{c.p_adjusted:>10.4f}{dz:>7}"
+            f"{_pct(c.mde):>8}  {c.verdict}"
         )
     for change in r.judge_changes:
         lines.append(f"warning: judge changed for {change.metric}: {', '.join(change.changes)}")
@@ -1714,6 +1784,60 @@ def _format_compare(r: CompareReport) -> str:
         lines += ["", f"FAIL: {', '.join(r.regressions) or 'slice rules'}"]
         lines += [f"  {f}" for f in (r.slices.failures if r.slices else [])]
     return "\n".join(lines) + "\n"
+
+
+def _cases(n: int | None) -> str:
+    return "-" if n is None else f"{n:,}"
+
+
+def _format_plan(r: PlanReport) -> str:
+    family = (
+        f"alpha {r.alpha:g}"
+        if r.tests == 1
+        else f"alpha {r.alpha:g} over {r.tests} metrics ({r.alpha / r.tests:.4g} each)"
+    )
+    planned = next((p.planned_cases for p in r.plans if p.planned_cases is not None), None)
+    at = "" if planned is None else f"{'MDE@' + _cases(planned):>11}"
+    lines = [
+        f"pilot baseline {r.baseline}  candidate {r.candidate}",
+        f"{family}  power {r.power * 100:g}%"
+        + (f"  min effect {r.min_effect:g}" if r.min_effect else ""),
+        f"dataset {r.dataset} v{r.dataset_version}: {r.dataset_cases:,} cases",
+        "",
+        f"{'metric':<16}{'pairs':>7}{'diff':>8}{'SD diff':>9}{'corr':>6}{'MDE':>8}{at}"
+        f"{'effect':>8}{'cases':>9}{'simulated':>11}{'MC power':>10}",
+    ]
+    for p in r.plans:
+        corr = "-" if p.pilot.correlation is None else f"{p.pilot.correlation:.2f}"
+        mde_at = "" if planned is None else f"{_pct(p.mde_planned):>11}"
+        mc = "-" if p.simulated_power is None else f"{p.simulated_power * 100:.1f}%"
+        lines.append(
+            f"{p.metric:<16}{p.pilot.n_pairs:>7}{p.pilot.mean_difference * 100:>+7.1f}%"
+            f"{_pct(p.pilot.sd_difference):>9}{corr:>6}{_pct(p.mde_pilot):>8}{mde_at}"
+            f"{_pct(p.effect):>8}{_cases(p.cases):>9}{_cases(p.simulated_cases):>11}{mc:>10}"
+        )
+    lines += _plan_notes(r.plans)
+    for change in r.judge_changes:
+        lines.append(f"warning: judge changed for {change.metric}: {', '.join(change.changes)}")
+    lines += [
+        "",
+        "MDE: the smallest true change detected with this power at the pilot's size",
+        "cases: needed for the effect; simulated: the same by resampling the pilot",
+        "MC power: the simulated power at the analytic size",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _plan_notes(plans: list[MetricPlan]) -> list[str]:
+    lines = []
+    for p in plans:
+        if p.power_planned is not None and p.planned_cases is not None:
+            lines.append(
+                f"{p.metric}: {p.power_planned * 100:.1f}% power for {_pct(p.effect)} at "
+                f"{p.planned_cases:,} cases"
+            )
+        lines += [f"note: {p.metric}: {n}" for n in p.notes]
+    return lines
 
 
 def _format_slices(r: SliceReport) -> list[str]:

@@ -1618,6 +1618,70 @@ The property tests check the methods, not one lucky draw: 1,000 simulated
 datasets with a known answer per test, checked against a binomial tolerance
 band.
 
+### Power and the minimum detectable effect
+
+A gate that says "no detectable change" is only as good as the change it could
+have detected. `evalkit.power` answers that for the gate's own decision rule
+(the sign-flip test, `--min-effect`, Holm), not for a textbook t-test.
+
+The noise. Everything depends on the standard deviation of the per-case
+differences, which a pilot (two runs over the same cases) measures. Case
+difficulty cancels in a difference, so this is usually far below either run's
+SD; with two independent 80%-accurate runs it is sqrt(2 x 0.8 x 0.2) = 0.57,
+and correlated runs bring it down.
+
+The formula. Under sign flips the sum of n differences has variance
+sum(d^2), so for large n the test rejects when |mean| exceeds
+z * sqrt(E[d^2] / n), and E[d^2] = sd^2 + effect^2 when there is an effect.
+The verdict also needs |mean| > min_effect. The chance of a `worse` verdict
+for a true drop is then
+
+    power = 1 - Phi((max(z * sqrt((sd^2 + effect^2) / n) + h / n, min_effect) - effect) * sqrt(n) / sd)
+
+Solving it for n gives the size; solving for the effect gives the MDE, in
+closed form when h = 0 (the larger root of a quadratic) and by bisection
+otherwise. The effect^2 term matters: without it a 5-point drop at SD 0.3 is
+planned at 283 cases instead of 289.
+
+Ties. The gate counts sign patterns at least as extreme as the observed sum,
+ties included. Pass/fail differences are -1, 0 or 1, so the flipped sums lie on
+a lattice and the tie at the observed sum has real probability. The h / n term
+is the continuity correction for a lattice of step h, read from the pilot's
+differences (1 for pass/fail, 0.25 for a 1-5 grade scaled to [0, 1], 0 for
+continuous scores). Without it, 234 pass/fail pairs planned for 80% are
+detected 76.6% of the time by the real gate; with it the plan says 253, which
+the real gate detects 79.5% of the time.
+
+Several metrics. Holm never multiplies a p-value by more than the family size
+m, so each metric is planned at alpha / m. That bounds its power from below:
+the plan can be pessimistic, never optimistic. The MDE in a comparison uses
+the same rule with that comparison's family, so slice MDEs are larger.
+
+Simulation. The formula assumes the mean is close to normal, which fails for
+pass/fail scores at small n and for skewed differences. The simulation
+resamples the pilot's own differences, replays the gate's decision on each
+resample and searches for the smallest n that reaches the power (doubling,
+then bisection, with one seed for every step so the search is reproducible).
+Up to 16 pairs it enumerates every sign pattern, as the gate does; above that
+it uses the corrected normal limit, which agrees with the gate's 10,000 random
+flips on at least 98% of samples in the tests (the rest sit at alpha, where
+the gate's own Monte Carlo noise decides). To plant the effect, the resampling
+weights are tilted exponentially until the mean difference is the effect,
+rather than shifting the values: a shift turns pass/fail differences into
+values no pass/fail run can produce, and for normal differences tilting is the
+same as a shift. Above 16 pairs the test needs only each resample's sum and
+sum of squares, so when the pilot has fewer distinct differences than the
+sample size (three for pass/fail) the simulation draws multinomial counts of
+those values instead of n indices. At 2,000 simulations per step a plan over
+400 pass/fail pilot pairs takes about 20 ms, and over 400 continuous ones about
+0.6 s.
+
+What the pilot cannot tell. The pilot's SD is an estimate (its relative
+standard error is about 1 / sqrt(2(n - 1)), 13% at 30 pairs, so the size is
+uncertain by about twice that), and a pilot on the same prompt twice at
+temperature 0 shows no noise at all. The plan notes both, and notes when the
+dataset is smaller than the size it asks for.
+
 ### Slices
 
 A regression confined to one category is diluted by every other case: in the
