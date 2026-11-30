@@ -33,9 +33,11 @@ from evalkit.dataset_edits import (
     diff_versions,
     lineage,
     pair_versions,
+    same_json,
 )
 from evalkit.datasets import (
     Case,
+    canonical_json,
     case_hash,
     case_hashes,
     content_hash,
@@ -431,6 +433,31 @@ def test_applying_a_diff_reconstructs_the_new_value(before: Any, after: Any) -> 
     assert (diff_values("v", before, after) == []) == (
         json.dumps(before, sort_keys=True) == json.dumps(after, sort_keys=True)
     )
+
+
+def test_values_python_calls_equal_but_json_does_not_are_changes() -> None:
+    # False == 0 and 1 == 1.0 in Python, but the content hash (canonical JSON)
+    # tells them apart, so the diff must too, at any depth.
+    for before, after, path in (
+        ({"a": False, "e": False}, {"a": False, "e": 0}, "v.e"),
+        ({"n": 1}, {"n": 1.0}, "v.n"),
+        ({"x": {"y": [True]}}, {"x": {"y": [1]}}, "v.x.y"),
+        (False, 0, "v"),
+    ):
+        assert diff_values("v", before, after) == [
+            FieldChange(path, "changed", before=_at(before, path), after=_at(after, path))
+        ]
+        assert canonical_json(before) != canonical_json(after)
+    assert diff_values("v", {"a": [1, {"b": None}]}, {"a": [1, {"b": None}]}) == []
+    assert same_json([1, 2], [1, 2])
+    assert not same_json([1, 2], [1, 2, 3])
+    assert not same_json({"a": 1}, {"b": 1})
+
+
+def _at(value: Any, path: str) -> Any:
+    for key in path.split(".")[1:]:
+        value = value[key]
+    return value
 
 
 # Pairing runs on two versions -----------------------------------------------------

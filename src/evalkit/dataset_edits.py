@@ -351,10 +351,25 @@ def _path(prefix: str, key: str) -> str:
     return f'{prefix}["{escaped}"]'
 
 
+def same_json(a: Any, b: Any) -> bool:
+    """Whether two JSON values are the same value, as the content hash sees them.
+
+    Python's ``==`` says ``False == 0``, ``1 == 1.0`` and ``[True] == [1]``, but
+    their canonical JSON differs, so an edit between them is a new version and
+    its diff must show it. Types are compared at every level, not only the top."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(same_json(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same_json(x, y) for x, y in zip(a, b, strict=True))
+    return bool(a == b)
+
+
 def diff_values(path: str, before: Any, after: Any, depth: int = 0) -> list[FieldChange]:
     """Field changes between two JSON values: objects key by key (recursively),
     anything else whole."""
-    if before == after and type(before) is type(after):
+    if same_json(before, after):
         return []
     if isinstance(before, dict) and isinstance(after, dict) and depth < MAX_DIFF_DEPTH:
         out: list[FieldChange] = []
