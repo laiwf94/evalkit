@@ -9,6 +9,10 @@ Methods, all seeded so a report can be reproduced exactly:
 
 * percentile bootstrap for the mean of one run (Efron & Tibshirani, 1993),
   and above ``BOOTSTRAP_MAX_N`` values the normal interval it converges to;
+* a two-level bootstrap for a run that scored every case several times:
+  cases are resampled, then each drawn case's own samples, so the interval
+  carries the sampling noise as well as the choice of cases (Davison &
+  Hinkley, 1997, section 3.8), and its paired form for the difference;
 * paired bootstrap for the mean difference between two runs;
 * paired sign-flip permutation test for "is there any difference", exact for
   up to 16 pairs and Monte Carlo above that (Good, 2005);
@@ -163,6 +167,156 @@ def mean_interval(
         float(centred @ centred) + mean * mean * arr.size,
         confidence=confidence,
     )
+
+
+def sample_matrix(rows: Sequence[Sequence[float]] | FloatArray) -> FloatArray:
+    """Repeated scores as a cases x samples float64 matrix, NaN-padded on the
+    right, from ragged rows (one row per case, one value per sample) or from a
+    matrix that already has NaN for missing samples. Every given score must be
+    finite."""
+    if isinstance(rows, np.ndarray):
+        arr = np.asarray(rows, dtype=np.float64)
+        if arr.ndim != 2:
+            raise ValueError("a sample matrix must be two-dimensional (cases x samples)")
+        if np.isinf(arr).any():
+            raise ValueError("values must be finite")
+        return arr
+    width = max((len(r) for r in rows), default=0)
+    out = np.full((len(rows), width), np.nan, dtype=np.float64)
+    for i, row in enumerate(rows):
+        values = _as_array(list(row))
+        out[i, : values.size] = values
+    return out
+
+
+def _compact(matrix: FloatArray) -> tuple[FloatArray, npt.NDArray[np.int64]]:
+    """Each case's samples moved to the left, in their order, and how many each
+    case has; cases with no sample are dropped."""
+    present = ~np.isnan(matrix)
+    counts = present.sum(axis=1).astype(np.int64)
+    keep = counts > 0
+    matrix, present, counts = matrix[keep], present[keep], counts[keep]
+    # A stable sort on "missing" moves the present values left in order.
+    order = np.argsort(~present, axis=1, kind="stable")
+    return np.take_along_axis(matrix, order, axis=1), counts
+
+
+def _resampled_case_means(
+    values: FloatArray,
+    counts: npt.NDArray[np.int64],
+    drawn: npt.NDArray[np.int64],
+    rng: np.random.Generator,
+) -> FloatArray:
+    """For each row of ``drawn`` (case indices), the mean over those cases of a
+    resample of each case's own samples: as many as it has, with replacement."""
+    width = values.shape[1]
+    m = counts[drawn]
+    # Each slot picks one of its case's m samples; only the first m slots count,
+    # so a case keeps its own number of samples.
+    inner = rng.integers(0, m[..., None], size=(*drawn.shape, width))
+    picked = values[drawn[..., None], inner]
+    case_means = np.where(np.arange(width) < m[..., None], picked, 0.0).sum(axis=2) / m
+    return case_means.mean(axis=1)
+
+
+def _chunk_rows(n: int, width: int) -> int:
+    return max(1, _CHUNK_ELEMENTS // (n * width))
+
+
+def _check_bootstrap_args(confidence: float, resamples: int) -> None:
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be between 0 and 1")
+    if resamples < 100:
+        raise ValueError("use at least 100 resamples")
+
+
+def _percentile_interval(mean: float, draws: FloatArray, confidence: float, n: int) -> Interval:
+    tail = (1 - confidence) / 2 * 100
+    low, high = np.percentile(draws, [tail, 100 - tail])
+    return Interval(mean, float(low), float(high), n)
+
+
+def two_level_bootstrap_ci(
+    scores: Sequence[Sequence[float]] | FloatArray,
+    *,
+    confidence: float = 0.95,
+    resamples: int = DEFAULT_RESAMPLES,
+    seed: int = 0,
+) -> Interval:
+    """Percentile interval for the mean over cases of each case's mean score,
+    when every case was scored several times (``scores``: one row per case, see
+    ``sample_matrix``). Each resample draws n cases with replacement and then,
+    for each drawn case, as many of its samples as it has, with replacement.
+
+    Cases may have different numbers of samples; a case with none is left out,
+    and ``n`` in the result counts the cases used. With one sample per case it
+    is ``bootstrap_ci`` of the scores, draw for draw. Resampling the samples as
+    well as the cases counts the within-case noise a little more than once, so
+    the interval errs wide when samples disagree a lot and there are few of them
+    (see docs/DESIGN.md, "Repeated samples")."""
+    _check_bootstrap_args(confidence, resamples)
+    values, counts = _compact(sample_matrix(scores))
+    if counts.size == 0:
+        raise ValueError("cannot compute an interval for no values")
+    case_means = np.nansum(values, axis=1) / counts
+    mean = float(case_means.mean())
+    if int(counts.max()) == 1:
+        return bootstrap_ci(case_means, confidence=confidence, resamples=resamples, seed=seed)
+    present = values[~np.isnan(values)]
+    if np.all(present == present[0]):
+        return Interval(mean, mean, mean, int(counts.size))
+    rng = np.random.default_rng(seed)
+    n = int(counts.size)
+    draws = np.empty(resamples, dtype=np.float64)
+    rows = _chunk_rows(n, values.shape[1])
+    for start in range(0, resamples, rows):
+        stop = min(resamples, start + rows)
+        drawn = rng.integers(0, n, size=(stop - start, n))
+        draws[start:stop] = _resampled_case_means(values, counts, drawn, rng)
+    return _percentile_interval(mean, draws, confidence, int(counts.size))
+
+
+def paired_two_level_bootstrap_ci(
+    baseline: Sequence[Sequence[float]] | FloatArray,
+    candidate: Sequence[Sequence[float]] | FloatArray,
+    *,
+    confidence: float = 0.95,
+    resamples: int = DEFAULT_RESAMPLES,
+    seed: int = 0,
+) -> Interval:
+    """Interval for the mean over cases of (candidate case mean - baseline case
+    mean), with both runs scored several times per case. Row i of each input is
+    the same case. Each resample draws one set of cases for both runs, so case
+    difficulty cancels as in the paired bootstrap, then resamples each run's own
+    samples of those cases independently. Cases that either run has no sample
+    for are left out."""
+    _check_bootstrap_args(confidence, resamples)
+    base, cand = sample_matrix(baseline), sample_matrix(candidate)
+    if base.shape[0] != cand.shape[0]:
+        raise ValueError("the runs must have one row per case, in the same order")
+    both = (~np.isnan(base)).any(axis=1) & (~np.isnan(cand)).any(axis=1)
+    if not both.any():
+        raise ValueError("the runs share no scored cases")
+    b_values, b_counts = _compact(base[both])
+    c_values, c_counts = _compact(cand[both])
+    diffs = np.nansum(c_values, axis=1) / c_counts - np.nansum(b_values, axis=1) / b_counts
+    n = int(diffs.size)
+    mean = float(diffs.mean())
+    if int(b_counts.max()) == 1 and int(c_counts.max()) == 1:
+        return bootstrap_ci(diffs, confidence=confidence, resamples=resamples, seed=seed)
+    rng = np.random.default_rng(seed)
+    draws = np.empty(resamples, dtype=np.float64)
+    rows = _chunk_rows(n, max(b_values.shape[1], c_values.shape[1]))
+    for start in range(0, resamples, rows):
+        stop = min(resamples, start + rows)
+        # One draw of cases for both runs: the pairing.
+        drawn = rng.integers(0, n, size=(stop - start, n))
+        draws[start:stop] = _resampled_case_means(
+            c_values, c_counts, drawn, rng
+        ) - _resampled_case_means(b_values, b_counts, drawn, rng)
+    if np.all(draws == draws[0]):
+        return Interval(mean, mean, mean, n)
+    return _percentile_interval(mean, draws, confidence, n)
 
 
 def permutation_test(

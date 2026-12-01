@@ -1772,6 +1772,62 @@ so about 63% of the run is not paid for. The candidate is executed by the
 `gate-run` process only; a fleet of workers would need the gate to read
 results from the database instead, which a later week can add.
 
+### Repeated samples
+
+A model sampled above temperature 0 answers a case differently each time, and
+one sample per case decides some cases by luck. `evalkit.repeated` summarises
+a metric when every case was scored n times (runs that take `samples = N` are
+the next step of the plan; the statistics come first so that step only has to
+store and feed them).
+
+pass@k and pass^k. With c of a case's n samples passing, pass@k (at least one
+of k fresh samples passes: what best-of-k or a retry buys) is estimated by
+1 - C(n - c, k) / C(n, k) (Chen et al., *Evaluating Large Language Models
+Trained on Code*), and pass^k (all k pass: what a user who asks k times, or an
+agent that must get k steps right, sees) by C(c, k) / C(n, k) (Yao et al.,
+*tau-bench*). Both are unbiased for 1 - (1 - p)^k and p^k; plugging in c / n
+is not (it is low for pass@k and high for pass^k, and the tests check both
+facts with exact binomial sums in fractions). They are computed as products,
+so 1,000 samples cannot overflow a binomial coefficient. A run's value for k
+is the mean over the cases with at least k samples, with a percentile
+bootstrap over those cases; each case's estimate already carries its own
+sampling noise, so the cases are the only level to resample.
+
+Pass and fail. A sample passes when its score is at least a threshold, 0.5 by
+default: for 0/1 scorers that is the score, for a 1-5 rubric it is a 3 or
+better. Consistency and the mean use the scores themselves.
+
+Consistency is 1 minus Gini's mean difference: the mean |x_i - x_j| over all
+pairs of different samples, computed in O(n log n) from the sorted scores.
+For pass/fail scores it is the share of sample pairs that agree, so it reads
+the same way for a 0/1 scorer and a graded one. A case is unstable when some
+samples pass and some fail; the summary lists those least consistent first.
+
+The two-level bootstrap. A run's mean is the mean over cases of each case's
+mean score. Its interval resamples cases with replacement and then, for each
+drawn case, as many of that case's own samples as it has, with replacement
+(Davison & Hinkley, *Bootstrap Methods and their Application*, section 3.8).
+The samples are kept left-aligned in a cases x samples matrix padded with NaN,
+so cases may have different numbers of samples and one resample is a gather,
+chunked like the other bootstraps. With one sample per case it is the ordinary
+bootstrap, draw for draw; with one case it still has width, from that case's
+own samples. The paired form draws one set of cases for both runs, so case
+difficulty cancels, and resamples each run's samples independently.
+
+What it costs in width. A case mean already varies with its samples, so the
+case bootstrap of case means accounts for sampling noise once, and resampling
+the samples again counts the within-case part a second time (scaled by
+(m - 1) / m^2 for m samples). The interval therefore errs wide, most when
+samples disagree a lot and there are few of them. On 300 simulated runs of 60
+cases with pass rates drawn from Beta(0.5, 0.5) and 5 samples each, it covers
+the true mean 96.7% of the time for a nominal 95%; the case bootstrap of case
+means covers 95.3%; and a bootstrap that treats the 300 samples as
+independent cases, ignoring that samples of one case are alike, covers 78.7%.
+The tests keep that last number as the reason samples must not be pooled.
+The gate's verdict does not use this interval (it is decided by the paired
+permutation test), so a slightly wide interval costs a reader caution, not
+the gate power.
+
 ### Slices
 
 A regression confined to one category is diluted by every other case: in the

@@ -41,6 +41,12 @@ product from week 5 (#26).
   the run ends `stopped_early`, a final status. The decision, the intervals and
   the cases and cost saved are stored in `runs.sequential` (migration 0019) and
   shown by `evalkit show` and the run summary in the API.
+- Repeated-sample statistics (week 6, #27): `evalkit.repeated` gives, for a
+  metric scored several times per case, unbiased pass@k and pass^k with
+  bootstrap intervals, consistency (1 minus the mean pairwise difference;
+  the agreement rate for pass/fail) and the unstable cases, whose samples
+  disagree on pass/fail. `evalkit.stats` has a two-level bootstrap (cases,
+  then each case's own samples) for one run and a paired form for two.
 - Cost estimates from token counts, per-provider rate limits and retries that
   honour Retry-After.
 - The CLI, an HTTP API with bearer tokens, Prometheus metrics, JSON logs with
