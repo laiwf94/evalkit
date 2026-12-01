@@ -13,6 +13,10 @@ only for leases whose owner and token still match the claim, so the stalled
 worker's result is refused and the case is recorded once, by the new owner.
 The unique (run, case) constraint on results stays as a second line of defence.
 
+A run with repeated samples (``RunOptions.samples``) has one lease per case and
+sample: a unit of work is a (case id, sample) pair, which is what every
+function here takes and returns.
+
 Times come from the caller (the worker's clock, in UTC), so worker clocks must
 agree to well within one lease length.
 
@@ -34,14 +38,23 @@ from evalkit.db.models import CaseLease, Run
 SEED_CHUNK = 5000
 WRITE_CHUNK = 500
 
+# One unit of work: a case id and the index of its repeated sample (0 for a run
+# that executes each case once).
+Unit = tuple[str, int]
+
 
 @dataclass(frozen=True, order=True)
 class Claim:
-    """A case this worker may execute, and the token its result must carry."""
+    """A case (and sample) this worker may execute, and the token its result must carry."""
 
     position: int
     case_id: str
     fence: int
+    sample: int = 0
+
+    @property
+    def unit(self) -> Unit:
+        return (self.case_id, self.sample)
 
 
 @dataclass(frozen=True)
@@ -59,8 +72,9 @@ class Outstanding:
         return self.unowned + self.held
 
 
-def seed(session: Session, run_id: str, case_ids: Sequence[str]) -> bool:
-    """Create the run's leases, once. Returns whether this call created them.
+def seed(session: Session, run_id: str, units: Sequence[Unit]) -> bool:
+    """Create the run's leases, once, claimable in the order of ``units``.
+    Returns whether this call created them.
 
     The flag on the run is flipped by a conditional UPDATE in the same
     transaction as the inserts, so concurrent first joiners cannot both seed:
@@ -75,16 +89,17 @@ def seed(session: Session, run_id: str, case_ids: Sequence[str]) -> bool:
     )
     if not flipped.rowcount:  # type: ignore[attr-defined]
         return False
-    for start in range(0, len(case_ids), SEED_CHUNK):
+    for start in range(0, len(units), SEED_CHUNK):
         rows = [
             {
                 "run_id": run_id,
                 "case_id": case_id,
+                "sample": sample,
                 "position": start + offset,
                 "fence": 0,
                 "done": False,
             }
-            for offset, case_id in enumerate(case_ids[start : start + SEED_CHUNK])
+            for offset, (case_id, sample) in enumerate(units[start : start + SEED_CHUNK])
         ]
         session.execute(insert(CaseLease), rows)
     return True
@@ -109,11 +124,11 @@ def _claimable(owner: str, now: datetime) -> ColumnElement[bool]:
 def claim(
     session: Session, run_id: str, owner: str, limit: int, *, ttl: timedelta, now: datetime
 ) -> list[Claim]:
-    """Claim up to ``limit`` claimable cases in dataset order. The caller commits."""
+    """Claim up to ``limit`` claimable units in lease order. The caller commits."""
     if limit < 1:
         return []
     candidates = (
-        select(CaseLease.case_id)
+        select(CaseLease.case_id, CaseLease.sample)
         .where(CaseLease.run_id == run_id, _claimable(owner, now))
         .order_by(CaseLease.position)
         .limit(limit)
@@ -129,12 +144,17 @@ def claim(
         # statement, under SQLite's write lock or PostgreSQL's row locks (which
         # re-check the condition on the latest row version), and without one the
         # planner looks the rows up by primary key instead of scanning the run.
-        .where(CaseLease.run_id == run_id, CaseLease.case_id.in_(select(candidates.c.case_id)))
+        .where(
+            CaseLease.run_id == run_id,
+            tuple_(CaseLease.case_id, CaseLease.sample).in_(
+                select(candidates.c.case_id, candidates.c.sample)
+            ),
+        )
         .values(owner=owner, expires_at=now + ttl, fence=CaseLease.fence + 1)
-        .returning(CaseLease.position, CaseLease.case_id, CaseLease.fence)
+        .returning(CaseLease.position, CaseLease.case_id, CaseLease.fence, CaseLease.sample)
         .execution_options(synchronize_session=False)
     ).all()
-    return sorted(Claim(row.position, row.case_id, row.fence) for row in rows)
+    return sorted(Claim(row.position, row.case_id, row.fence, row.sample) for row in rows)
 
 
 def renew(session: Session, run_id: str, owner: str, *, ttl: timedelta, now: datetime) -> int:
@@ -152,22 +172,24 @@ def renew(session: Session, run_id: str, owner: str, *, ttl: timedelta, now: dat
     return int(result.rowcount)  # type: ignore[attr-defined]
 
 
-def release(
-    session: Session, run_id: str, owner: str, case_ids: Sequence[str] | None = None
-) -> int:
-    """Give back unfinished leases (all of them, or those of ``case_ids``) so other
+def release(session: Session, run_id: str, owner: str, units: Sequence[Unit] | None = None) -> int:
+    """Give back unfinished leases (all of them, or those of ``units``) so other
     workers can claim them at once. Returns how many."""
-    if case_ids is not None and not case_ids:
+    if units is not None and not units:
         return 0
     where = [CaseLease.run_id == run_id, CaseLease.owner == owner, _unfinished()]
     released = 0
     chunks = (
         [None]
-        if case_ids is None
-        else [case_ids[i : i + WRITE_CHUNK] for i in range(0, len(case_ids), WRITE_CHUNK)]
+        if units is None
+        else [list(units[i : i + WRITE_CHUNK]) for i in range(0, len(units), WRITE_CHUNK)]
     )
     for chunk in chunks:
-        condition = where if chunk is None else [*where, CaseLease.case_id.in_(chunk)]
+        condition = (
+            where
+            if chunk is None
+            else [*where, tuple_(CaseLease.case_id, CaseLease.sample).in_(chunk)]
+        )
         result = session.execute(
             update(CaseLease)
             .where(*condition)
@@ -179,32 +201,31 @@ def release(
 
 
 def finish(
-    session: Session, run_id: str, owner: str, claims: Iterable[tuple[str, int]]
-) -> set[str]:
-    """Mark leases done for (case id, fence) pairs that ``owner`` still holds.
+    session: Session, run_id: str, owner: str, claims: Iterable[tuple[str, int, int]]
+) -> set[Unit]:
+    """Mark leases done for (case id, sample, fence) triples that ``owner`` still holds.
 
-    Returns the case ids that were accepted. A pair whose lease has since been
+    Returns the units that were accepted. A triple whose lease has since been
     claimed by someone else (a higher fence) or finished is refused. Run this in
     the transaction that inserts the results, so a refused case gets no row.
     """
-    pairs = list(claims)
-    accepted: set[str] = set()
-    for start in range(0, len(pairs), WRITE_CHUNK):
-        chunk = pairs[start : start + WRITE_CHUNK]
-        accepted.update(
-            session.scalars(
-                update(CaseLease)
-                .where(
-                    CaseLease.run_id == run_id,
-                    CaseLease.owner == owner,
-                    _unfinished(),
-                    tuple_(CaseLease.case_id, CaseLease.fence).in_(chunk),
-                )
-                .values(done=True, owner=None, expires_at=None)
-                .returning(CaseLease.case_id)
-                .execution_options(synchronize_session=False)
+    triples = list(claims)
+    accepted: set[Unit] = set()
+    for start in range(0, len(triples), WRITE_CHUNK):
+        chunk = triples[start : start + WRITE_CHUNK]
+        rows = session.execute(
+            update(CaseLease)
+            .where(
+                CaseLease.run_id == run_id,
+                CaseLease.owner == owner,
+                _unfinished(),
+                tuple_(CaseLease.case_id, CaseLease.sample, CaseLease.fence).in_(chunk),
             )
+            .values(done=True, owner=None, expires_at=None)
+            .returning(CaseLease.case_id, CaseLease.sample)
+            .execution_options(synchronize_session=False)
         )
+        accepted.update((row.case_id, row.sample) for row in rows)
     return accepted
 
 
@@ -222,7 +243,7 @@ def outstanding(session: Session, run_id: str, owner: str) -> Outstanding:
 
 
 def remaining(session: Session, run_id: str) -> int:
-    """Cases of the run that have no result yet."""
+    """Units (cases, or cases times samples) of the run that have no result yet."""
     count = session.scalar(
         select(func.count()).select_from(CaseLease).where(CaseLease.run_id == run_id, _unfinished())
     )

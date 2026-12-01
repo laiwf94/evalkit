@@ -242,7 +242,11 @@ def _items(
     if run is not None:
         rows = session.execute(
             select(Result.case_id, Result.output).where(
-                Result.run_id == run.id, Result.status == "ok", Result.output.is_not(None)
+                Result.run_id == run.id,
+                # A case's first sample stands for it when the run repeats cases.
+                Result.sample == 0,
+                Result.status == "ok",
+                Result.output.is_not(None),
             )
         ).all()
         outputs = {str(c): str(o) for c, o in rows}

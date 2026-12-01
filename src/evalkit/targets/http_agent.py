@@ -57,7 +57,15 @@ from evalkit.providers.tools import (
 from evalkit.ratelimit import RateLimiter
 from evalkit.redaction import Redactor
 from evalkit.simuser import Simulator
-from evalkit.targets.base import Generation, Step, Target, TargetError, Turn, Usage
+from evalkit.targets.base import (
+    Generation,
+    Step,
+    Target,
+    TargetError,
+    Turn,
+    Usage,
+    sample_salt,
+)
 from evalkit.targets.conversation import (
     MAX_TURNS,
     NO_REPLY,
@@ -334,7 +342,10 @@ class HttpAgentTarget(Target):
 
     def session_id(self, case: Case) -> str:
         """Stable for a case and an agent: a retry or a resume continues the same session."""
-        return "s-" + sha256_hex(canonical_json(["session", self.agent_hash, case.id]))[:32]
+        return (
+            "s-"
+            + sha256_hex(canonical_json(sample_salt(["session", self.agent_hash, case.id])))[:32]
+        )
 
     async def generate(self, case: Case) -> Generation:
         # A fresh sandbox per attempt: a retried case sees the same answers and

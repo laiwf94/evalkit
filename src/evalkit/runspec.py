@@ -39,6 +39,10 @@ class RunOptions(_Model):
     # The order cases are executed in: the dataset's, or a permutation drawn from
     # ``seed`` (what a sequential gate needs, so any prefix is a random sample).
     order: Literal["dataset", "random"] = "dataset"
+    # How many times each case is executed. Every sample is its own call, result
+    # row and cache entry; scores are averaged per case before cases are compared,
+    # and the repeated-sample statistics (``evalkit.repeated``) read the samples.
+    samples: int = Field(default=1, ge=1, le=100)
     case_timeout_seconds: float = Field(default=600.0, gt=0, le=3600)
     batch_poll_seconds: float = Field(default=30.0, ge=0.01, le=3600)
     retry: RetryPolicy = RetryPolicy()

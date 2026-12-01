@@ -173,6 +173,10 @@ class FakeTargetSpec(_Spec):
     retry_after_s: float | None = Field(default=None, ge=0, le=60)
     seed: int = 0
     wrong_answer: str = Field(default="I don't know.", max_length=10_000)
+    # How often a repeated sample (``RunOptions.samples``) redraws whether it is
+    # right, at ``accuracy``, instead of answering like the case's first sample:
+    # 0 answers every sample alike, 1 makes the samples independent.
+    sample_noise: float = Field(default=0.0, ge=0, le=1)
 
 
 class LLMSimulatorSpec(_Spec):
@@ -359,4 +363,7 @@ def target_hash(spec: AnyTargetSpec, extra: Any = None) -> str:
         # inline, so the two share cache entries, and older hashes stay as they were.
         if spec.prompt is None:
             del dumped["prompt"]
+    if isinstance(spec, FakeTargetSpec) and spec.sample_noise == 0:
+        # A fake target without sample noise keeps the identity it always had.
+        del dumped["sample_noise"]
     return sha256_hex(canonical_json({"spec": dumped, "extra": extra}))

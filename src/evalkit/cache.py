@@ -46,8 +46,16 @@ class Hit:
     stop_reason: str | None
 
 
-def cache_key(target_hash: str, case_input: Any, redaction_fingerprint: str) -> str:
-    return sha256_hex(canonical_json([target_hash, case_input, redaction_fingerprint]))
+def cache_key(
+    target_hash: str, case_input: Any, redaction_fingerprint: str, sample: int = 0
+) -> str:
+    """The response cache key of one case's output. Each repeated sample of a case
+    (``RunOptions.samples``) has its own entry; sample 0 keeps the key a run
+    without samples has always used."""
+    parts: list[Any] = [target_hash, case_input, redaction_fingerprint]
+    if sample:
+        parts.append(["sample", sample])
+    return sha256_hex(canonical_json(parts))
 
 
 def existing(session: Session, keys: Sequence[str]) -> set[str]:

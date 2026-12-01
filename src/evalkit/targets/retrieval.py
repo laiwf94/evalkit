@@ -42,7 +42,7 @@ from evalkit.datasets import Case, canonical_json, sha256_hex
 from evalkit.errors import InvalidInputError
 from evalkit.ratelimit import RateLimiter
 from evalkit.redaction import Redactor
-from evalkit.targets.base import Generation, Target, TargetError, Usage
+from evalkit.targets.base import Generation, Target, TargetError, Usage, sample_salt
 from evalkit.targets.conversation import TurnStore, call_limited
 from evalkit.targets.http import HttpEndpoint, HttpTarget, Resolver, system_resolver
 from evalkit.targets.specs import HttpTargetSpec, RetrieverSpec
@@ -134,7 +134,9 @@ def parse_ranking(output: str) -> Ranking:
 
 def retrieval_key(retriever_hash: str, request: Any, fingerprint: str) -> str:
     """The cache key of one retrieval: which retriever, asked what, redacted how."""
-    return sha256_hex(canonical_json(["retrieval", retriever_hash, request, fingerprint]))
+    return sha256_hex(
+        canonical_json(sample_salt(["retrieval", retriever_hash, request, fingerprint]))
+    )
 
 
 class RetrievalTarget(Target):

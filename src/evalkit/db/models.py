@@ -170,11 +170,16 @@ class Run(Base):
 
 class Result(Base):
     __tablename__ = "results"
-    __table_args__ = (UniqueConstraint("run_id", "case_id", name="uq_results_run_case"),)
+    __table_args__ = (
+        UniqueConstraint("run_id", "case_id", "sample", name="uq_results_run_case_sample"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"))
     case_id: Mapped[str] = mapped_column(String(256))
+    # Which repeated sample of the case this is (``RunOptions.samples``); 0 for a
+    # run that executes each case once.
+    sample: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     status: Mapped[str] = mapped_column(String(16))
     output: Mapped[str | None] = mapped_column(Text, nullable=True)
     stop_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -204,6 +209,7 @@ class ResultTurn(Base):
 
     run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True)
     case_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    sample: Mapped[int] = mapped_column(Integer, primary_key=True, default=0, server_default="0")
     turn: Mapped[int] = mapped_column(Integer, primary_key=True)
     role: Mapped[str] = mapped_column(String(16))
     content: Mapped[str] = mapped_column(Text)
@@ -228,6 +234,7 @@ class ResultStep(Base):
 
     run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True)
     case_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    sample: Mapped[int] = mapped_column(Integer, primary_key=True, default=0, server_default="0")
     step: Mapped[int] = mapped_column(Integer, primary_key=True)
     kind: Mapped[str] = mapped_column(String(16))
     text: Mapped[str] = mapped_column(Text, default="")
@@ -258,6 +265,7 @@ class ResultStage(Base):
 
     run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True)
     case_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    sample: Mapped[int] = mapped_column(Integer, primary_key=True, default=0, server_default="0")
     position: Mapped[int] = mapped_column(Integer, primary_key=True)
     stage: Mapped[str] = mapped_column(String(16))
     output: Mapped[str] = mapped_column(Text, default="")
@@ -346,16 +354,18 @@ class RunScores(Base):
 
 
 class CaseLease(Base):
-    """One row per case of a run that still needed executing when the run was first
-    joined. A worker owns a case while ``owner`` is set and ``expires_at`` is in the
-    future; ``fence`` grows on every claim, so a result written under an older claim
-    can be recognised and refused."""
+    """One row per case (per repeated sample, when the run has several) of a run
+    that still needed executing when the run was first joined. A worker owns a
+    case while ``owner`` is set and ``expires_at`` is in the future; ``fence``
+    grows on every claim, so a result written under an older claim can be
+    recognised and refused."""
 
     __tablename__ = "case_leases"
     __table_args__ = (Index("ix_case_leases_claimable", "run_id", "done", "position"),)
 
     run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True)
     case_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    sample: Mapped[int] = mapped_column(Integer, primary_key=True, default=0, server_default="0")
     position: Mapped[int] = mapped_column(Integer)
     owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(nullable=True)

@@ -355,7 +355,10 @@ def build_arrays(session: Session, run: Run) -> Arrays:
     names = metric_names(run)
     order = case_order(session, run.dataset_id)
     index = {case_id: i for i, case_id in enumerate(order)}
-    scores = {name: np.full(len(order), np.nan, dtype=np.float64) for name in names}
+    # Sums and counts per case: a case's score is the mean of its scored samples
+    # when the run repeats cases, and NaN when none was scored.
+    sums = {name: np.zeros(len(order), dtype=np.float64) for name in names}
+    counts = {name: np.zeros(len(order), dtype=np.int64) for name in names}
     unscorable = dict.fromkeys(names, 0)
     latencies: list[float] = []
     rows = _result_rows(
@@ -369,9 +372,16 @@ def build_arrays(session: Session, run: Run) -> Arrays:
             if value is None:
                 unscorable[name] += 1
             else:
-                scores[name][i] = value
+                sums[name][i] += value
+                counts[name][i] += 1
         if status == "ok" and not cached:
             latencies.append(latency)
+    scores = {}
+    for name in names:
+        values = np.full(len(order), np.nan, dtype=np.float64)
+        scored = counts[name] > 0
+        values[scored] = sums[name][scored] / counts[name][scored]
+        scores[name] = values
     return Arrays(len(order), scores, unscorable, np.asarray(latencies, dtype=np.float64))
 
 

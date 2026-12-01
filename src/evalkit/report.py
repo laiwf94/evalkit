@@ -93,6 +93,10 @@ class RunSummary:
     prices: dict[str, Any] | None = None
     # What a sequential gate decided, for a run executed by one (``evalkit.sequential``).
     sequential: dict[str, Any] | None = None
+    # How many times each case is executed (``RunOptions.samples``). ``completed``,
+    # ``ok``, ``errors`` and ``cached`` count results, so a finished run has
+    # ``cases_total * samples`` of them; metric means are over per-case means.
+    samples: int = 1
 
 
 @dataclass(frozen=True)
@@ -173,10 +177,11 @@ def scorer_names(run: Run) -> list[tuple[str, bool]]:
 
 
 def metric_scores(session: Session, run: Run) -> tuple[dict[str, dict[str, float]], dict[str, int]]:
-    """Per metric, the score of every case that has one; and the unscorable counts.
+    """Per metric, the score of every case that has one (the mean of its scored
+    samples, when the run repeats cases); and the unscorable counts, of results.
     Reads every result: only for runs small enough to summarise exactly."""
     names = aggregates.metric_names(run)
-    scores: dict[str, dict[str, float]] = {n: {} for n in names}
+    sums: dict[str, dict[str, list[float]]] = {n: {} for n in names}
     unscorable = dict.fromkeys(names, 0)
     rows = session.execute(
         select(Result.case_id, Result.status, Result.scores).where(Result.run_id == run.id)
@@ -187,7 +192,13 @@ def metric_scores(session: Session, run: Run) -> tuple[dict[str, dict[str, float
             if value is None:
                 unscorable[name] += 1
             else:
-                scores[name][case_id] = value
+                total = sums[name].setdefault(case_id, [0.0, 0.0])
+                total[0] += value
+                total[1] += 1
+    scores = {
+        name: {case_id: total / count for case_id, (total, count) in by_case.items()}
+        for name, by_case in sums.items()
+    }
     return scores, unscorable
 
 
@@ -298,6 +309,7 @@ def summarize(session: Session, run_id: str, *, resamples: int = DEFAULT_RESAMPL
         prompt=dict(run.prompt) if run.prompt else None,
         prices=dict(run.prices) if run.prices is not None else None,
         sequential=dict(run.sequential) if run.sequential is not None else None,
+        samples=int(run.options.get("samples", 1)),
     )
 
 

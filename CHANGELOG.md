@@ -47,6 +47,17 @@ product from week 5 (#26).
   the agreement rate for pass/fail) and the unstable cases, whose samples
   disagree on pass/fail. `evalkit.stats` has a two-level bootstrap (cases,
   then each case's own samples) for one run and a paired form for two.
+- Repeated sampling in runs (week 6, #27): `samples = N` under `[options]`
+  executes every case N times. Each sample is its own unit of work, with a
+  `sample` index on its result, turns, steps, stages and lease (migration
+  0020; existing rows are sample 0) and in every cache key, so samples are
+  separate calls, reruns replay each one, and sample 0 still hits entries
+  written before samples existed. Leases put every case's first sample
+  before any case's second. Score arrays, summaries and comparisons use each
+  case's mean over its samples; `evalkit show` counts results against
+  cases x samples; the API pages results by case and sample and serves one
+  sample's trajectory with `?sample=`. Cluster, RAG and annotation views read
+  a case's first sample. Sequential gates refuse `samples` above 1.
 - Cost estimates from token counts, per-provider rate limits and retries that
   honour Retry-After.
 - The CLI, an HTTP API with bearer tokens, Prometheus metrics, JSON logs with

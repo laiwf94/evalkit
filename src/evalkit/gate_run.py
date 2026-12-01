@@ -90,6 +90,11 @@ async def gate_run(
         )
     if config.matrix is not None:
         raise InvalidInputError("a sequential gate executes one run; remove the [matrix] table")
+    if config.options.samples != 1:
+        raise InvalidInputError(
+            "a sequential gate observes one score per case; set samples = 1 "
+            "(repeated samples are for evalkit run)"
+        )
     # Checked before the run exists, so a bad setting costs nothing.
     SequentialGate([], {"_": {}}, alpha=alpha, min_effect=min_effect, batch=batch)
     sessions = runner.sessions

@@ -294,7 +294,8 @@ def rag_report(
     shown: list[FailingCase] = []
     rows = session.execute(
         select(Result.case_id, Result.status, Result.scores, Result.error)
-        .where(Result.run_id == run.id)
+        # A case's first sample stands for it when the run repeats cases.
+        .where(Result.run_id == run.id, Result.sample == 0)
         .execution_options(yield_per=5000)
     )
     for case_id, status, raw_scores, error in rows:

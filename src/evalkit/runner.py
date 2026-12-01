@@ -2,9 +2,13 @@
 
 How a run stays correct when it is killed at any point:
 
-* Each finished case is one row in ``results``, unique on (run, case). On
-  resume, the runner skips cases that already have a row, so a case is never
-  executed and paid for twice after its result was saved.
+* Each finished case is one row in ``results``, unique on (run, case, sample).
+  On resume, the runner skips cases that already have a row, so a case is never
+  executed and paid for twice after its result was saved. A run with
+  ``samples = N`` executes every case N times; each sample is its own unit of
+  work, with its own lease, result row and cache entries (the runner sets
+  ``targets.base.sampling`` around the call, and every cache key carries the
+  index), so "case" below means one sample of a case.
 * Results are written by a single writer task in short transactions. No
   transaction is open while a worker waits on a model, so a slow target never
   holds a database connection, and a crash loses at most the results still
@@ -71,6 +75,7 @@ from evalkit.errors import (
     NotFoundError,
     PreconditionError,
 )
+from evalkit.leases import Unit
 from evalkit.logs import log_context, scrubber
 from evalkit.pricing import PriceTable, price_changes, price_record
 from evalkit.providers.anthropic import ClaudeClient
@@ -104,6 +109,7 @@ from evalkit.targets import (
     Usage,
 )
 from evalkit.targets.agent import AgentTarget
+from evalkit.targets.base import sampling
 from evalkit.targets.conversation import ConversationTarget
 from evalkit.targets.factory import build_target, identity
 from evalkit.targets.http_agent import HttpAgentTarget
@@ -185,6 +191,8 @@ class LeaseLostError(EvalkitError):
 class CaseResult:
     case_id: str
     status: str
+    # Which repeated sample of the case this is; 0 unless the run repeats cases.
+    sample: int = 0
     output: str | None = None
     stop_reason: str | None = None
     cached: bool = False
@@ -209,6 +217,10 @@ class CaseResult:
     # A pipeline's retrieval and generation, written as ``result_stages`` rows.
     stages: tuple[Stage, ...] = ()
 
+    @property
+    def unit(self) -> Unit:
+        return (self.case_id, self.sample)
+
     def row(self, run_id: str) -> dict[str, Any]:
         values = {f: getattr(self, f) for f in _RESULT_FIELDS}
         values["scores"] = dict(self.scores)
@@ -219,6 +231,7 @@ class CaseResult:
             {
                 "run_id": run_id,
                 "case_id": self.case_id,
+                "sample": self.sample,
                 "turn": t.index,
                 "role": t.role,
                 "content": t.content,
@@ -235,6 +248,7 @@ class CaseResult:
             {
                 "run_id": run_id,
                 "case_id": self.case_id,
+                "sample": self.sample,
                 "step": s.index,
                 "kind": s.kind,
                 "text": s.text,
@@ -259,6 +273,7 @@ class CaseResult:
             {
                 "run_id": run_id,
                 "case_id": self.case_id,
+                "sample": self.sample,
                 "position": s.index,
                 "stage": s.name,
                 "output": s.output,
@@ -290,9 +305,11 @@ class ExecutionReport:
     refused: int = 0
 
 
-def batch_custom_id(case_id: str) -> str:
-    """Batch custom ids allow only [A-Za-z0-9_-]{1,64}; case ids allow more."""
-    return "c" + hashlib.sha256(case_id.encode()).hexdigest()[:40]
+def batch_custom_id(case_id: str, sample: int = 0) -> str:
+    """Batch custom ids allow only [A-Za-z0-9_-]{1,64}; case ids allow more. A
+    repeated sample is a request of its own, with its own id."""
+    name = case_id if sample == 0 else f"{case_id}\x00{sample}"
+    return "c" + hashlib.sha256(name.encode()).hexdigest()[:40]
 
 
 def new_owner_id() -> str:
@@ -315,16 +332,17 @@ class _Context:
     scorers: Sequence[Scorer]
     limiter: RateLimiter
     rng: random.Random
-    pending: dict[str, Case]
-    keys: dict[str, str]
+    # Units (case id, sample) still to execute, and each one's response cache key.
+    pending: dict[Unit, Case]
+    keys: dict[Unit, str]
     hits: dict[str, Any]
     # Set by the writer after every write, for a feeder waiting on its own results.
     written: asyncio.Event = field(default_factory=asyncio.Event)
     # Set by a worker when the work queue falls to ``low_water``, to wake the feeder.
     drained: asyncio.Event = field(default_factory=asyncio.Event)
     low_water: int = 0
-    # Cases a worker took off the queue after a drain began, to give back.
-    unstarted: list[str] = field(default_factory=list)
+    # Units a worker took off the queue after a drain began, to give back.
+    unstarted: list[Unit] = field(default_factory=list)
     counts: dict[str, int] = field(
         default_factory=lambda: dict.fromkeys(
             ("executed", "cached", "errors", "batched", "refused"), 0
@@ -332,7 +350,8 @@ class _Context:
     )
 
 
-_WorkQueue = asyncio.Queue[tuple[Case, int] | None]
+# A case, its sample index and the fence its result must carry.
+_WorkQueue = asyncio.Queue[tuple[Case, int, int] | None]
 
 
 @dataclass
@@ -772,18 +791,21 @@ class Runner:
                 ctx.drained.set()
             if item is None:
                 return
-            case, fence = item
+            case, sample, fence = item
             if draining.is_set():
                 # A drain starts nothing new, even a case already off the queue.
-                ctx.unstarted.append(case.id)
+                ctx.unstarted.append((case.id, sample))
                 continue
-            hit = ctx.hits.get(ctx.keys[case.id])
-            if hit is not None:
-                result = await self._from_cache(case, hit, ctx.scorers)
-                counts["cached"] += 1
-            else:
-                result = await self._run_case(ctx, case, ctx.keys[case.id])
-                counts["executed"] += 1
+            key = ctx.keys[case.id, sample]
+            hit = ctx.hits.get(key)
+            with sampling(sample):
+                if hit is not None:
+                    result = await self._from_cache(case, hit, ctx.scorers)
+                    counts["cached"] += 1
+                else:
+                    result = await self._run_case(ctx, case, key)
+                    counts["executed"] += 1
+            result.sample = sample
             result.fence = fence
             counts["errors"] += result.status == "error"
             _record(result, "cache" if result.cached else "target", ctx.target.provider)
@@ -804,23 +826,22 @@ class Runner:
         if exclusive:
             # One process holds the run, so it takes every case in one claim.
             claims = await asyncio.to_thread(self._claim_cases, run.id, len(ctx.pending) + 1)
-            fences = {c.case_id: c.fence for c in claims}
-            claimed = [ctx.pending[c.case_id] for c in claims]
-            uncached = [c for c in claimed if ctx.keys[c.id] not in ctx.hits]
+            fences = {c.unit: c.fence for c in claims}
+            uncached = [c.unit for c in claims if ctx.keys[c.unit] not in ctx.hits]
             handled, failed = await self._run_batch(
                 ctx, run.batch_id, uncached, fences=fences, results=results
             )
             ctx.counts["batched"] = len(handled) - failed
             ctx.counts["errors"] += failed
-            for case in claimed:
-                if case.id not in handled:
-                    work.put_nowait((case, fences[case.id]))
+            for c in claims:
+                if c.unit not in handled:
+                    work.put_nowait((ctx.pending[c.unit], c.sample, c.fence))
         else:
             size = claim_size(ctx.config.options.concurrency)
             while not stop.is_set():
                 claims = await asyncio.to_thread(self._claim_cases, run.id, size)
                 for c in claims:
-                    work.put_nowait((ctx.pending[c.case_id], c.fence))
+                    work.put_nowait((ctx.pending[c.unit], c.sample, c.fence))
                 if claims:
                     # Claim again once the queue is half drained: the next claim's
                     # round trip overlaps the rest, and a process never holds
@@ -845,16 +866,21 @@ class Runner:
                 while not work.empty():
                     item = work.get_nowait()
                     if item is not None:
-                        unstarted.append(item[0].id)
+                        unstarted.append((item[0].id, item[1]))
                 await asyncio.to_thread(self._release_cases, run.id, unstarted)
                 log.info("draining", extra={"returned": len(unstarted)})
         for _ in range(ctx.config.options.concurrency):
             work.put_nowait(None)
 
-    async def _prepare(self, run: Run) -> tuple[_Context, set[str]]:
+    async def _prepare(self, run: Run) -> tuple[_Context, set[Unit]]:
         config = StoredRun.from_row(run)
         cases, done = await asyncio.to_thread(self._load_cases, run, config)
-        pending = {c.id: c for c in cases if c.id not in done}
+        pending = {
+            (c.id, sample): c
+            for sample in range(config.options.samples)
+            for c in cases
+            if (c.id, sample) not in done
+        }
         scorers = build_scorers(
             config.scorers, allow_import_paths=self.allow_import_paths, providers=self.providers
         )
@@ -952,7 +978,8 @@ class Runner:
             )
         fingerprint = self.settings.redaction.fingerprint()
         keys = {
-            c.id: cache.cache_key(run.target_hash, c.input, fingerprint) for c in pending.values()
+            (c.id, sample): cache.cache_key(run.target_hash, c.input, fingerprint, sample)
+            for (_, sample), c in pending.items()
         }
         hits: dict[str, Any] = {}
         if config.options.use_cache and target.caches_cases and pending:
@@ -997,14 +1024,15 @@ class Runner:
         self,
         ctx: _Context,
         batch_id: str | None,
-        cases: list[Case],
+        units: list[Unit],
         *,
-        fences: dict[str, int],
+        fences: dict[Unit, int],
         results: asyncio.Queue[CaseResult | None],
-    ) -> tuple[set[str], int]:
-        """Send ``cases`` through the Message Batches API.
+    ) -> tuple[set[Unit], int]:
+        """Send ``units`` (cases, each with a sample index) through the Message
+        Batches API.
 
-        Returns the ids that need no online call (answered, or failed before
+        Returns the units that need no online call (answered, or failed before
         submission) and how many of those failed.
 
         The batch id is saved on the run as soon as the batch exists, so a resumed
@@ -1015,9 +1043,9 @@ class Runner:
         if not (isinstance(target, PromptTarget) and isinstance(target.client, ClaudeClient)):
             raise InvalidInputError("batch mode is only available for Claude prompt targets")
         client, spec = target.client, target.spec
-        handled: set[str] = set()
+        handled: set[Unit] = set()
         failed = 0
-        by_custom_id = {batch_custom_id(c.id): c for c in cases}
+        by_custom_id = {batch_custom_id(*unit): unit for unit in units}
 
         async def retried(call: Callable[[], Any]) -> Any:
             return await call_with_retries(
@@ -1026,14 +1054,16 @@ class Runner:
 
         if batch_id is None:
             requests = []
-            for custom_id, case in by_custom_id.items():
+            for custom_id, unit in by_custom_id.items():
+                case = ctx.pending[unit]
                 try:
                     prompt = target.prompt_for(case)
                 except InvalidInputError as exc:
                     failure = self._error(case, exc.message, RetryStats(), time.perf_counter())
-                    failure.fence = fences[case.id]
+                    failure.sample = unit[1]
+                    failure.fence = fences[unit]
                     await results.put(failure)
-                    handled.add(case.id)
+                    handled.add(unit)
                     failed += 1
                     continue
                 params = client.request_params(
@@ -1058,19 +1088,26 @@ class Runner:
         entries = await retried(lambda: client.batch_results(batch_id))
         for entry in entries:
             answered = by_custom_id.get(entry.custom_id)
-            if answered is None or answered.id in handled or entry.result.type != "succeeded":
+            if answered is None or answered in handled or entry.result.type != "succeeded":
                 continue
             completion = client.completion_from_message(
                 entry.result.message, requested_model=spec.model, batch=True
             )
             generation = Generation(completion.text, completion.stop_reason, completion.usage)
-            result = await self._finish_case(
-                ctx, answered, ctx.keys[answered.id], generation, latency_ms=0.0, attempts=1
-            )
-            result.fence = fences[answered.id]
+            with sampling(answered[1]):
+                result = await self._finish_case(
+                    ctx,
+                    ctx.pending[answered],
+                    ctx.keys[answered],
+                    generation,
+                    latency_ms=0.0,
+                    attempts=1,
+                )
+            result.sample = answered[1]
+            result.fence = fences[answered]
             _record(result, "batch", target.provider)
             await results.put(result)
-            handled.add(answered.id)
+            handled.add(answered)
         log.info("batch results saved", extra={"batch_id": batch_id, "answered": len(handled)})
         return handled, failed
 
@@ -1339,9 +1376,9 @@ class Runner:
             session.commit()
             return claims
 
-    def _release_cases(self, run_id: str, case_ids: list[str]) -> None:
+    def _release_cases(self, run_id: str, units: list[Unit]) -> None:
         with self._write_turn, self.sessions() as session:
-            leases.release(session, run_id, self.owner, case_ids)
+            leases.release(session, run_id, self.owner, units)
             session.commit()
 
     def _outstanding(self, run_id: str) -> leases.Outstanding:
@@ -1465,16 +1502,25 @@ class Runner:
             session.commit()
             return session.scalars(select(Run.status).where(Run.id == run_id)).one()
 
-    def _load_cases(self, run: Run, config: StoredRun) -> tuple[list[Case], set[str]]:
+    def _load_cases(self, run: Run, config: StoredRun) -> tuple[list[Case], set[Unit]]:
         with self.sessions() as session:
             dataset = session.get_one(Dataset, run.dataset_id)
             cases = load_cases(session, dataset, config.filter.split, config.filter.tags)
-            done = set(session.scalars(select(Result.case_id).where(Result.run_id == run.id)))
-            todo = [c.id for c in cases if c.id not in done]
+            done: set[Unit] = {
+                (row.case_id, row.sample)
+                for row in session.execute(
+                    select(Result.case_id, Result.sample).where(Result.run_id == run.id)
+                )
+            }
+            samples = range(config.options.samples)
+            todo = [c.id for c in cases if any((c.id, s) not in done for s in samples)]
             if config.options.order == "random":
                 # Leases are claimed by position, so this is the execution order.
                 todo = random_order(todo, run.seed)
-            if leases.seed(session, run.id, todo):
+            # Every case's first sample before any case's second, so a run stopped
+            # part of the way has covered as many distinct cases as it could.
+            units = [(case_id, s) for s in samples for case_id in todo if (case_id, s) not in done]
+            if leases.seed(session, run.id, units):
                 session.commit()
             return cases, done
 
@@ -1504,9 +1550,9 @@ class Runner:
         with self._write_turn, self.sessions() as session:
             try:
                 accepted = leases.finish(
-                    session, run_id, self.owner, [(r.case_id, r.fence) for r in batch]
+                    session, run_id, self.owner, [(*r.unit, r.fence) for r in batch]
                 )
-                saved = [r for r in batch if r.case_id in accepted]
+                saved = [r for r in batch if r.unit in accepted]
                 session.add_all(Result(**r.row(run_id)) for r in saved)
                 session.add_all(ResultTurn(**t) for r in saved for t in r.turn_rows(run_id))
                 session.add_all(ResultStep(**t) for r in saved for t in r.step_rows(run_id))
@@ -1518,7 +1564,7 @@ class Runner:
                 # A result for one of these cases already exists (written outside
                 # the lease protocol). Save the rest one by one and keep stored rows.
                 session.rollback()
-                accepted = {r.case_id for r in batch if self._write_one(session, run_id, names, r)}
+                accepted = {r.unit for r in batch if self._write_one(session, run_id, names, r)}
                 cache.store(session, entries)
                 session.commit()
         refused = len(batch) - len(accepted)
@@ -1528,7 +1574,7 @@ class Runner:
                 "results refused: another process took the cases over", extra={"refused": refused}
             )
         if into is not None:
-            into.extend(r for r in batch if r.case_id in accepted)
+            into.extend(r for r in batch if r.unit in accepted)
         return refused
 
     def _metric_names(self, run_id: str) -> list[str]:
@@ -1542,7 +1588,7 @@ class Runner:
     def _write_one(
         self, session: Session, run_id: str, names: list[str], result: CaseResult
     ) -> bool:
-        claim = [(result.case_id, result.fence)]
+        claim = [(*result.unit, result.fence)]
         if not leases.finish(session, run_id, self.owner, claim):
             session.rollback()
             return False
@@ -1559,7 +1605,10 @@ class Runner:
             # The case has a result either way, so its lease is finished.
             leases.finish(session, run_id, self.owner, claim)
             session.commit()
-            log.warning("duplicate result skipped", extra={"case_id": result.case_id})
+            log.warning(
+                "duplicate result skipped",
+                extra={"case_id": result.case_id, "sample": result.sample},
+            )
             return False
         return True
 

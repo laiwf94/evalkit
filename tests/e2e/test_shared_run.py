@@ -44,7 +44,7 @@ def test_concurrent_claims_are_disjoint(postgres_url: str) -> None:
             )
         )
         s.commit()
-        leases.seed(s, "claims-race", [f"x{i}" for i in range(2000)])
+        leases.seed(s, "claims-race", [(f"x{i}", 0) for i in range(2000)])
         s.commit()
     start = threading.Barrier(8)
     claimed: dict[str, list[leases.Claim]] = {}

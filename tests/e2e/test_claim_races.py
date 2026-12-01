@@ -59,7 +59,7 @@ def make_run(sessions: sessionmaker[Session], n: int, *, seed: bool = True) -> s
         )
         s.commit()
         if seed:
-            leases.seed(s, run_id, [f"k{i}" for i in range(n)])
+            leases.seed(s, run_id, [(f"k{i}", 0) for i in range(n)])
             s.commit()
     return run_id
 
@@ -214,8 +214,8 @@ def test_a_takeover_skips_cases_whose_results_are_being_saved(
     run_id = make_run(sessions, 6)
     stale = claim_expired(sessions, run_id, "a", 4)
     with sessions() as saving, sessions() as taking_over:
-        accepted = leases.finish(saving, run_id, "a", [(c.case_id, c.fence) for c in stale])
-        assert accepted == {"k0", "k1", "k2", "k3"}
+        accepted = leases.finish(saving, run_id, "a", [(*c.unit, c.fence) for c in stale])
+        assert accepted == {(f"k{i}", 0) for i in range(4)}
         save(saving, run_id, "a", results_for(stale))
         # The leases have run out, but their results are being saved: a takeover
         # passes over them without waiting and takes only the unowned cases.
@@ -271,12 +271,13 @@ def test_a_claim_skips_cases_being_released_and_gets_them_after(
 def test_concurrent_first_joiners_seed_the_leases_once(sessions: sessionmaker[Session]) -> None:
     run_id = make_run(sessions, 50, seed=False)
     ids = [f"k{i}" for i in range(50)]
+    units = [(case_id, 0) for case_id in ids]
     with sessions() as first:
-        assert leases.seed(first, run_id, ids)
+        assert leases.seed(first, run_id, units)
 
         def second() -> bool:
             with sessions() as s:
-                seeded = leases.seed(s, run_id, ids)
+                seeded = leases.seed(s, run_id, units)
                 s.commit()
                 return seeded
 
@@ -324,7 +325,7 @@ def test_a_completion_check_during_the_last_save_waits_for_the_next_one(
     first, last = a._claim_cases(run_id, 2), b._claim_cases(run_id, 1)
     assert a._write(run_id, results_for(first)) == 0
     with sessions() as saving:
-        assert leases.finish(saving, run_id, "b", [(last[0].case_id, last[0].fence)])
+        assert leases.finish(saving, run_id, "b", [(*last[0].unit, last[0].fence)])
         save(saving, run_id, "b", results_for(last))
         # The last result is not committed: "a" sees an unfinished case, and its
         # check neither waits nor completes the run.

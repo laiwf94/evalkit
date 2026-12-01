@@ -3,10 +3,44 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from evalkit.datasets import Case
+
+# Which repeated sample of a case is being generated (``RunOptions.samples``).
+# The runner sets it around each call; every cache key a target computes goes
+# through ``sample_salt``, so each sample is its own call and its own cache entry.
+_SAMPLE: ContextVar[int] = ContextVar("evalkit_sample", default=0)
+
+
+def current_sample() -> int:
+    """The sample index of the case being generated: 0 unless a run repeats cases."""
+    return _SAMPLE.get()
+
+
+@contextmanager
+def sampling(index: int) -> Iterator[None]:
+    """Generate the ``index``-th sample of a case inside this block. Tasks started
+    inside it inherit the index, as asyncio copies the context into them."""
+    if index < 0:
+        raise ValueError("a sample index is never negative")
+    token = _SAMPLE.set(index)
+    try:
+        yield
+    finally:
+        _SAMPLE.reset(token)
+
+
+def sample_salt(parts: list[Any]) -> list[Any]:
+    """``parts`` of a cache key, with the current sample index added when it is not
+    0. Sample 0 keeps the key a run without samples has always had, so existing
+    cache entries still answer it."""
+    index = _SAMPLE.get()
+    return parts if index == 0 else [*parts, ["sample", index]]
 
 
 @dataclass(frozen=True)

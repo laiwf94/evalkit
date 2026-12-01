@@ -231,7 +231,7 @@ def test_cases_held_by_a_dead_process_are_taken_over(
     dead = runner(sessions, owner="dead", lease_ttl=ttl)
     run = dead.create_run(config())
     with sessions() as s:
-        leases.seed(s, run.id, [c.id for c in make_cases()])
+        leases.seed(s, run.id, [(c.id, 0) for c in make_cases()])
         s.commit()
     held = dead._claim_cases(run.id, 10)
     assert len(held) == 10
@@ -251,7 +251,7 @@ def test_waiting_for_another_process(sessions: sessionmaker[Session], dataset: s
     r = runner(sessions, owner="a", heartbeat_seconds=2)
     run = r.create_run(config())
     with sessions() as s:
-        leases.seed(s, run.id, ["c000", "c001"])
+        leases.seed(s, run.id, [("c000", 0), ("c001", 0)])
         s.commit()
 
     def wait() -> float:
@@ -477,7 +477,7 @@ def test_duplicate_results_are_skipped_not_fatal(
     r = runner(sessions)
     run = r.create_run(config())
     with sessions() as s:
-        leases.seed(s, run.id, ["c000", "c001", "c002", "c003"])
+        leases.seed(s, run.id, [("c000", 0), ("c001", 0), ("c002", 0), ("c003", 0)])
         s.commit()
     fence = {c.case_id: c.fence for c in r._claim_cases(run.id, 4)}
 
@@ -572,7 +572,7 @@ def test_interrupt_saves_queued_results(sessions: sessionmaker[Session], dataset
     r = runner(sessions)
     run = r.create_run(config())
     with sessions() as s:
-        leases.seed(s, run.id, ["c000", "c001"])
+        leases.seed(s, run.id, [("c000", 0), ("c001", 0)])
         s.commit()
     fence = {c.case_id: c.fence for c in r._claim_cases(run.id, 2)}
 
@@ -637,7 +637,7 @@ def test_an_interrupted_process_leaves_the_status_to_the_others(
     a = runner(sessions, owner="a")
     run = a.create_run(config())
     with sessions() as s:
-        leases.seed(s, run.id, [c.id for c in make_cases()])
+        leases.seed(s, run.id, [(c.id, 0) for c in make_cases()])
         s.commit()
     a._join(run.id)
     a._claim_cases(run.id, 5)
@@ -658,7 +658,7 @@ def test_completion_needs_every_case_finished(
     r = runner(sessions)
     run = r.create_run(config())
     with sessions() as s:
-        leases.seed(s, run.id, ["c000"])
+        leases.seed(s, run.id, [("c000", 0)])
         s.commit()
     r._join(run.id)
     assert r._complete(run.id) == "running"

@@ -1755,7 +1755,12 @@ def _format_summary(s: RunSummary) -> str:
     lines = [
         f"run {s.run_id}  {s.label or '(no label)'}  {s.status}",
         f"dataset {s.dataset} v{s.dataset_version}  target {s.target_type}",
-        f"cases {s.completed}/{s.cases_total}  ok {s.ok}  errors {s.errors}  cached {s.cached}",
+        (
+            f"cases {s.completed}/{s.cases_total}  ok {s.ok}  errors {s.errors}  cached {s.cached}"
+            if s.samples == 1
+            else f"results {s.completed}/{s.cases_total * s.samples} ({s.cases_total} cases "
+            f"x {s.samples} samples)  ok {s.ok}  errors {s.errors}  cached {s.cached}"
+        ),
         "",
         f"{'metric':<20}{'mean':>9}{'95% CI':>20}{'n':>7}{'unscorable':>12}",
     ]

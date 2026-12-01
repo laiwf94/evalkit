@@ -1776,9 +1776,8 @@ results from the database instead, which a later week can add.
 
 A model sampled above temperature 0 answers a case differently each time, and
 one sample per case decides some cases by luck. `evalkit.repeated` summarises
-a metric when every case was scored n times (runs that take `samples = N` are
-the next step of the plan; the statistics come first so that step only has to
-store and feed them).
+a metric when every case was scored n times; a run with `samples = N` (below)
+scores every case N times.
 
 pass@k and pass^k. With c of a case's n samples passing, pass@k (at least one
 of k fresh samples passes: what best-of-k or a retry buys) is estimated by
@@ -1827,6 +1826,43 @@ The tests keep that last number as the reason samples must not be pooled.
 The gate's verdict does not use this interval (it is decided by the paired
 permutation test), so a slightly wide interval costs a reader caution, not
 the gate power.
+
+Samples in runs. `samples = N` in a run's options makes the unit of work a
+(case, sample) pair instead of a case. Everything that was unique per case is
+unique per unit: the result row (unique on run, case and sample), the
+trajectory rows (sample is part of their primary keys) and the case lease, so
+the lease protocol, fencing, resume and several workers on one run work
+unchanged, one unit at a time. Migration 0020 adds the column with 0 for every
+existing row, which is what a run without samples writes.
+
+Each sample must be a fresh call, and a rerun should replay the same samples
+rather than collapse them into one. The runner sets the sample index in a
+context variable around each call (`targets.base.sampling`); every key a
+target computes goes through `sample_salt`, which appends `["sample", i]`
+for i > 0: the response cache key, conversation and pipeline turn keys,
+retrieval keys, agent step keys and an HTTP agent's session id. Sample 0
+leaves every key as it was, so a run with samples reuses the entries an
+earlier single-sample run wrote, and the reverse. A context variable rather
+than a parameter on `Target.generate` keeps the interface every target
+(plugins included) implements as it was; asyncio copies the context into
+tasks a target starts, so tool calls and simulated users see the same index.
+In batch mode each sample is its own request with its own custom id.
+
+Leases are seeded sample-major: every case's sample 0 (in dataset or random
+order), then every case's sample 1, and so on. A run stopped part of the way
+then has as many distinct cases as it could, instead of a few cases sampled
+many times.
+
+How samples reach the numbers. A completed run's score array (one value per
+case) holds each case's mean over its scored samples, so summaries, slices and
+the paired comparison keep pairing case with case, and a case bootstrap of case
+means is the interval (a valid one, slightly narrower than the two-level
+interval above). Aggregate counters and `unscorable` count results, so a
+finished run has cases x samples of them. Views that show one answer per case
+(failure clusters, the RAG report, annotation queues seeded from a run) read
+the first sample. A sequential gate refuses `samples` above 1: its confidence
+sequence takes one paired difference per case as it arrives, and a case's
+mean is not known until its last sample is.
 
 ### Slices
 

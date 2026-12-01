@@ -40,7 +40,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
-from sqlalchemy import Engine, select, text
+from sqlalchemy import Engine, and_, or_, select, text
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -783,51 +783,84 @@ async def get_results(
     run_id: str,
     svc: Svc,
     after: Annotated[str | None, Query(max_length=256)] = None,
+    after_sample: Annotated[int | None, Query(ge=0)] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> dict[str, Any]:
+    """Results in (case id, sample) order. ``next`` and ``next_sample`` are the
+    cursor for the following page, passed back as ``after`` and ``after_sample``;
+    ``after`` alone skips every sample of that case."""
+
     def load(session: Session) -> dict[str, Any]:
         if session.get(Run, run_id) is None:
             raise NotFoundError(f"run {run_id} not found")
-        query = select(Result).where(Result.run_id == run_id).order_by(Result.case_id)
+        query = (
+            select(Result).where(Result.run_id == run_id).order_by(Result.case_id, Result.sample)
+        )
         if after is not None:
-            query = query.where(Result.case_id > after)
+            later = Result.case_id > after
+            if after_sample is not None:
+                later = or_(later, and_(Result.case_id == after, Result.sample > after_sample))
+            query = query.where(later)
         rows = list(session.scalars(query.limit(limit + 1)))
         page = rows[:limit]
+        more = len(rows) > limit
         return {
             "results": [_result_json(r) for r in page],
-            "next": page[-1].case_id if len(rows) > limit else None,
+            "next": page[-1].case_id if more else None,
+            "next_sample": page[-1].sample if more else None,
         }
 
     return await _in_session(svc, load)
 
 
 @router.get("/runs/{run_id}/results/{case_id:path}/trajectory")
-async def get_trajectory(run_id: str, case_id: str, svc: Svc) -> dict[str, Any]:
+async def get_trajectory(
+    run_id: str,
+    case_id: str,
+    svc: Svc,
+    sample: Annotated[int, Query(ge=0)] = 0,
+) -> dict[str, Any]:
     """One case's whole trajectory: an agent's model replies and tool calls
     (``steps``), a conversation's generated turns (``turns``), or a pipeline's
-    retrieval and generation (``stages``), in order."""
+    retrieval and generation (``stages``), in order. ``sample`` picks one
+    repeated sample of the case."""
 
     def load(session: Session) -> dict[str, Any]:
         if session.get(Run, run_id) is None:
             raise NotFoundError(f"run {run_id} not found")
         result = session.scalar(
-            select(Result).where(Result.run_id == run_id, Result.case_id == case_id)
+            select(Result).where(
+                Result.run_id == run_id, Result.case_id == case_id, Result.sample == sample
+            )
         )
         if result is None:
-            raise NotFoundError(f"run {run_id} has no result for case {case_id!r}")
+            which = f"case {case_id!r}" if sample == 0 else f"case {case_id!r} sample {sample}"
+            raise NotFoundError(f"run {run_id} has no result for {which}")
         steps = session.scalars(
             select(ResultStep)
-            .where(ResultStep.run_id == run_id, ResultStep.case_id == case_id)
+            .where(
+                ResultStep.run_id == run_id,
+                ResultStep.case_id == case_id,
+                ResultStep.sample == sample,
+            )
             .order_by(ResultStep.step)
         )
         turns = session.scalars(
             select(ResultTurn)
-            .where(ResultTurn.run_id == run_id, ResultTurn.case_id == case_id)
+            .where(
+                ResultTurn.run_id == run_id,
+                ResultTurn.case_id == case_id,
+                ResultTurn.sample == sample,
+            )
             .order_by(ResultTurn.turn)
         )
         stages = session.scalars(
             select(ResultStage)
-            .where(ResultStage.run_id == run_id, ResultStage.case_id == case_id)
+            .where(
+                ResultStage.run_id == run_id,
+                ResultStage.case_id == case_id,
+                ResultStage.sample == sample,
+            )
             .order_by(ResultStage.position)
         )
         return {
@@ -950,6 +983,7 @@ async def plan(body: PlanRequest, svc: Svc) -> dict[str, Any]:
 def _result_json(r: Result) -> dict[str, Any]:
     return {
         "case_id": r.case_id,
+        "sample": r.sample,
         "status": r.status,
         "output": r.output,
         "stop_reason": r.stop_reason,

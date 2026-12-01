@@ -607,7 +607,8 @@ def _load(
     cases = {c.id: c for c in load_cases(session, dataset)}
     rows = session.execute(
         select(Result.case_id, Result.status, Result.output, Result.scores, Result.error)
-        .where(Result.run_id == run.id)
+        # A case's first sample stands for it when the run repeats cases.
+        .where(Result.run_id == run.id, Result.sample == 0)
         .execution_options(yield_per=5000)
     )
     failures: list[Failure] = []
@@ -640,7 +641,9 @@ def _load(
 
 
 def _case_ids(session: Session, run_id: str) -> set[str]:
-    return set(session.scalars(select(Result.case_id).where(Result.run_id == run_id)))
+    return set(
+        session.scalars(select(Result.case_id).where(Result.run_id == run_id, Result.sample == 0))
+    )
 
 
 def _spread(case_ids: set[str], limit: int) -> set[str]:

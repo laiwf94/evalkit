@@ -27,7 +27,7 @@ def run_id(sessions: sessionmaker[Session]) -> str:
             )
         )
         s.commit()
-        assert leases.seed(s, "r1", [f"k{i}" for i in range(10)])
+        assert leases.seed(s, "r1", [(f"k{i}", 0) for i in range(10)])
         s.commit()
     return "r1"
 
@@ -41,7 +41,7 @@ def claim(s: Session, owner: str, limit: int, now_offset: float = 0) -> list[lea
 
 def test_seed_happens_once(sessions: sessionmaker[Session], run_id: str) -> None:
     with sessions() as s:
-        assert not leases.seed(s, run_id, ["other"])
+        assert not leases.seed(s, run_id, [("other", 0)])
         s.commit()
         assert leases.remaining(s, run_id) == 10
         positions = list(s.scalars(select(CaseLease.position).order_by(CaseLease.position)))
@@ -82,13 +82,13 @@ def test_expired_leases_move_to_another_owner_with_a_higher_fence(
     assert {x.fence for x in second} == {2}
     with sessions() as s:
         # a's results for the taken cases are refused; the rest are accepted.
-        accepted = leases.finish(s, run_id, "a", [(x.case_id, x.fence) for x in first])
+        accepted = leases.finish(s, run_id, "a", [(*x.unit, x.fence) for x in first])
         s.commit()
-        assert accepted == {f"k{i}" for i in range(3, 10)}
-        assert leases.finish(s, run_id, "b", [(x.case_id, x.fence) for x in second]) == {
-            "k0",
-            "k1",
-            "k2",
+        assert accepted == {(f"k{i}", 0) for i in range(3, 10)}
+        assert leases.finish(s, run_id, "b", [(*x.unit, x.fence) for x in second]) == {
+            ("k0", 0),
+            ("k1", 0),
+            ("k2", 0),
         }
         s.commit()
         assert leases.remaining(s, run_id) == 0
@@ -99,11 +99,11 @@ def test_finish_refuses_a_stale_fence_even_for_the_same_owner(
 ) -> None:
     with sessions() as s:
         (lease,) = claim(s, "a", 1)
-        assert leases.finish(s, run_id, "a", [(lease.case_id, lease.fence - 1)]) == set()
-        assert leases.finish(s, run_id, "b", [(lease.case_id, lease.fence)]) == set()
-        assert leases.finish(s, run_id, "a", [(lease.case_id, lease.fence)]) == {"k0"}
+        assert leases.finish(s, run_id, "a", [(*lease.unit, lease.fence - 1)]) == set()
+        assert leases.finish(s, run_id, "b", [(*lease.unit, lease.fence)]) == set()
+        assert leases.finish(s, run_id, "a", [(*lease.unit, lease.fence)]) == {("k0", 0)}
         # Finished once; a second finish (a duplicate write) is refused.
-        assert leases.finish(s, run_id, "a", [(lease.case_id, lease.fence)]) == set()
+        assert leases.finish(s, run_id, "a", [(*lease.unit, lease.fence)]) == set()
         s.commit()
 
 
@@ -113,7 +113,7 @@ def test_finish_handles_more_pairs_than_one_statement(
     monkeypatch.setattr(leases, "WRITE_CHUNK", 3)
     with sessions() as s:
         claims = claim(s, "a", 10)
-        accepted = leases.finish(s, run_id, "a", [(c.case_id, c.fence) for c in claims])
+        accepted = leases.finish(s, run_id, "a", [(*c.unit, c.fence) for c in claims])
     assert len(accepted) == 10
 
 

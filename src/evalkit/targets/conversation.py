@@ -36,7 +36,7 @@ from evalkit.providers.base import Provider
 from evalkit.ratelimit import RateLimiter
 from evalkit.redaction import Redactor
 from evalkit.simuser import Simulator, UserTurn
-from evalkit.targets.base import Generation, Target, TargetError, Turn, Usage
+from evalkit.targets.base import Generation, Target, TargetError, Turn, Usage, sample_salt
 from evalkit.targets.specs import ConversationTargetSpec, SimulatorSpec
 
 # How a dialogue ended, besides the simulated user's own verdicts.
@@ -64,7 +64,7 @@ class TurnStore(Protocol):
 
 def turn_key(kind: str, owner_hash: str, payload: Any, fingerprint: str) -> str:
     """The cache key of one turn: who speaks, who they are, what they have seen."""
-    return sha256_hex(canonical_json(["turn", kind, owner_hash, payload, fingerprint]))
+    return sha256_hex(canonical_json(sample_salt(["turn", kind, owner_hash, payload, fingerprint])))
 
 
 def _dump(messages: Sequence[Message]) -> list[dict[str, str]]:

@@ -40,7 +40,7 @@ from evalkit.providers.tools import (
 )
 from evalkit.ratelimit import RateLimiter
 from evalkit.redaction import Redactor
-from evalkit.targets.base import Step, TargetError, Usage
+from evalkit.targets.base import Step, TargetError, Usage, sample_salt
 from evalkit.tools.sandbox import ToolSandbox
 
 MAX_STEPS = "max_steps"
@@ -75,7 +75,7 @@ class LoopResult:
 def step_key(owner_hash: str, messages: Sequence[AgentMessage], fingerprint: str) -> str:
     """The cache key of the model's reply to ``messages``."""
     payload = [m.to_json() for m in messages]
-    return sha256_hex(canonical_json(["agent-step", owner_hash, payload, fingerprint]))
+    return sha256_hex(canonical_json(sample_salt(["agent-step", owner_hash, payload, fingerprint])))
 
 
 def _reply_json(reply: ToolCompletion) -> str:

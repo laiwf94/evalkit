@@ -102,7 +102,7 @@ def test_random_interleavings_keep_the_lease_protocol(sessions: sessionmaker[Ses
             self.run_id = run.id
             self.order = [f"c{i:02d}" for i in range(n)]
             with sessions() as s:
-                assert leases.seed(s, run.id, self.order)
+                assert leases.seed(s, run.id, [(c, 0) for c in self.order])
                 s.commit()
             self.model = {case_id: Lease() for case_id in self.order}
 
@@ -174,7 +174,8 @@ def test_random_interleavings_keep_the_lease_protocol(sessions: sessionmaker[Ses
                 and (ids is None or c in ids)
             ]
             with sessions() as s:
-                assert leases.release(s, self.run_id, owner, ids) == len(chosen)
+                units = None if ids is None else [(c, 0) for c in ids]
+                assert leases.release(s, self.run_id, owner, units) == len(chosen)
                 s.commit()
             for c in chosen:
                 self.model[c].owner, self.model[c].expired = None, False
