@@ -127,12 +127,15 @@ from evalkit.prompts import (
 from evalkit.providers.anthropic import ClaudeClient
 from evalkit.providers.registry import ANTHROPIC, ProviderRegistry
 from evalkit.rag_report import RagReport, format_rag, parse_thresholds, rag_report
+from evalkit.repeated import RepeatedMetric
 from evalkit.report import (
     CompareReport,
     PlanReport,
     RunSummary,
+    SamplesReport,
     compare_runs,
     plan_runs,
+    samples_report,
     summarize,
 )
 from evalkit.runner import Runner
@@ -376,6 +379,17 @@ async def cmd_report_rag(args: argparse.Namespace, app: App) -> int:
             limit=args.limit,
         )
     _emit(app.out, report, args.json, _format_rag)
+    return EXIT_OK
+
+
+async def cmd_report_samples(args: argparse.Namespace, app: App) -> int:
+    """``evalkit report samples RUN``: pass@k, pass^k, consistency and every
+    unstable case of a run that scores each case several times."""
+    with app.sessions() as session:
+        report = samples_report(
+            session, resolve_run(session, args.run), metrics=args.metric, limit=args.limit
+        )
+    _emit(app.out, report, args.json, _format_samples)
     return EXIT_OK
 
 
@@ -1404,6 +1418,17 @@ def _add_report_commands(sub: Any) -> None:
     rag.add_argument("--limit", type=int, default=20, help="failing cases to list (default 20)")
     rag.add_argument("--json", action="store_true", help="print JSON instead of a table")
     rag.set_defaults(handler=cmd_report_rag)
+    smp = report_sub.add_parser(
+        "samples",
+        help="pass@k, pass^k, consistency and unstable cases of a run with samples above 1",
+    )
+    smp.add_argument("run", help="run id or label:NAME")
+    smp.add_argument("--metric", action="append", help="metric to report (default: all)")
+    smp.add_argument(
+        "--limit", type=int, help="unstable cases to list per metric (default: all of them)"
+    )
+    smp.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    smp.set_defaults(handler=cmd_report_samples)
     clu = report_sub.add_parser(
         "clusters",
         help="group a run's failing cases by what they have in common, against a baseline",
@@ -1803,8 +1828,68 @@ def _format_summary(s: RunSummary) -> str:
             f"{q['decided_at']} of {q['cases_total']} cases; {q['skipped']} not run, about "
             f"${q['saved_cost_usd']:.4f} saved"
         )
+    for r in s.repeated or []:
+        lines += ["", *_format_repeated(r, s.samples)]
     if s.error:
         lines.append(f"error: {s.error}")
+    return "\n".join(lines) + "\n"
+
+
+# Unstable cases ``evalkit show`` names per metric; ``evalkit report samples`` lists all.
+SHOW_UNSTABLE = 5
+
+
+def _format_repeated(r: RepeatedMetric, samples: int) -> list[str]:
+    """One metric's repeated-sample summary, as ``evalkit show`` prints it."""
+    consistency = "-" if r.consistency is None else _pct(r.consistency)
+    lines = [
+        f"samples {r.name}: {r.samples} over {r.cases} cases (up to {samples} each), "
+        f"a sample passes at >= {r.threshold:g}",
+        f"  mean {_pct(r.mean)} [{_pct(r.ci_low)}, {_pct(r.ci_high)}] "
+        f"{'two-level' if r.two_level else 'case bootstrap'} 95% CI  "
+        f"consistency {consistency}",
+    ]
+    for p in r.pass_k:
+        cases = "" if p.cases == r.cases else f"  ({p.cases} cases)"
+        lines.append(
+            f"  pass@{p.k:<3}{_pct(p.pass_at_k):>7} [{_pct(p.pass_at_k_low)}, "
+            f"{_pct(p.pass_at_k_high)}]   pass^{p.k:<3}{_pct(p.pass_hat_k):>7} "
+            f"[{_pct(p.pass_hat_k_low)}, {_pct(p.pass_hat_k_high)}]{cases}"
+        )
+    if r.unstable_count:
+        named = r.unstable[:SHOW_UNSTABLE]
+        shown = ", ".join(f"{u.case_id} ({u.passes}/{u.samples})" for u in named)
+        more = r.unstable_count - len(named)
+        lines.append(
+            f"  unstable {r.unstable_count} case(s), least consistent first: {shown}"
+            + (f", and {more} more" if more else "")
+        )
+    else:
+        lines.append("  unstable 0 cases: every case passed or failed on every sample")
+    return lines
+
+
+def _format_samples(r: SamplesReport) -> str:
+    lines = [
+        f"run {r.run_id}  {r.label or '(no label)'}  {r.status}  "
+        f"{r.cases_total} cases x {r.samples} samples"
+    ]
+    if not r.metrics:
+        lines.append("no scored samples yet")
+    for m in r.metrics:
+        lines += ["", *_format_repeated(m, r.samples)[:-1]]
+        if m.unstable:
+            lines.append(f"  {'case':<24}{'passes':>8}{'mean':>9}{'consistency':>13}")
+            for u in m.unstable:
+                consistency = "-" if u.consistency is None else _pct(u.consistency)
+                lines.append(
+                    f"  {u.case_id:<24}{f'{u.passes}/{u.samples}':>8}{_pct(u.mean):>9}"
+                    f"{consistency:>13}"
+                )
+        more = m.unstable_count - len(m.unstable)
+        lines.append(
+            f"  {m.unstable_count} unstable case(s)" + (f", {more} not listed" if more else "")
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -1836,6 +1921,13 @@ def _format_compare(r: CompareReport) -> str:
             f"{c.difference * 100:>+8.1f}%{ci:>22}{c.p_adjusted:>10.4f}{dz:>7}"
             f"{_pct(c.mde):>8}  {c.verdict}"
         )
+    for c in r.comparisons:
+        if c.two_level_low is not None and c.two_level_high is not None:
+            lines.append(
+                f"samples {c.metric}: paired two-level 95% CI "
+                f"[{c.two_level_low * 100:+.1f}, {c.two_level_high * 100:+.1f}] "
+                "(cases and each case's samples resampled)"
+            )
     for change in r.judge_changes:
         lines.append(f"warning: judge changed for {change.metric}: {', '.join(change.changes)}")
     if r.dataset_change is not None:

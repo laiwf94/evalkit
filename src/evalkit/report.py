@@ -9,7 +9,7 @@ left out of that metric and counted as ``unscorable``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -23,6 +23,14 @@ from evalkit.dataset_edits import IndexArray, VersionPairing, pair_versions
 from evalkit.db.models import Dataset, Result, Run, as_utc, utcnow
 from evalkit.errors import InvalidInputError, NotFoundError, PreconditionError
 from evalkit.power import DEFAULT_POWER, DEFAULT_SIMULATIONS, MetricPlan, plan_metric
+from evalkit.repeated import (
+    TWO_LEVEL_MAX_SAMPLES,
+    UNSTABLE_LIMIT,
+    RepeatedMetric,
+    brief,
+    run_ks,
+    summarise,
+)
 from evalkit.scorers.judge import identity_changes, judge_identity
 from evalkit.slices import SliceReport, slice_compare
 from evalkit.stats import (
@@ -32,6 +40,7 @@ from evalkit.stats import (
     compare_aligned,
     mean_interval,
     normal_ci,
+    paired_two_level_bootstrap_ci,
 )
 
 # A run that is not completed is summarised exactly from its results (bootstrap
@@ -39,6 +48,11 @@ from evalkit.stats import (
 # from its aggregates alone (normal intervals) above it. A completed run's
 # intervals are computed once, when it is compacted.
 LIVE_EXACT_MAX = 1_000
+# Comparisons of sampled runs add the paired two-level interval while the paired
+# cases hold at most this many samples over both runs (it resamples every one,
+# about 3 s at the limit); above it the case bootstrap of case means, always
+# reported, is the interval to read.
+TWO_LEVEL_MAX_PAIRED_SAMPLES = 2 * TWO_LEVEL_MAX_SAMPLES
 
 
 @dataclass(frozen=True)
@@ -97,6 +111,11 @@ class RunSummary:
     # ``ok``, ``errors`` and ``cached`` count results, so a finished run has
     # ``cases_total * samples`` of them; metric means are over per-case means.
     samples: int = 1
+    # For a run with samples above 1: each scored metric's pass@k, pass^k,
+    # consistency, unstable cases and two-level interval (``evalkit.repeated``).
+    # None with one sample per case, and for a run still executing with more
+    # than ``LIVE_EXACT_MAX`` results (it is computed when the run completes).
+    repeated: list[RepeatedMetric] | None = None
 
 
 @dataclass(frozen=True)
@@ -176,15 +195,18 @@ def scorer_names(run: Run) -> list[tuple[str, bool]]:
     ]
 
 
-def metric_scores(session: Session, run: Run) -> tuple[dict[str, dict[str, float]], dict[str, int]]:
-    """Per metric, the score of every case that has one (the mean of its scored
-    samples, when the run repeats cases); and the unscorable counts, of results.
-    Reads every result: only for runs small enough to summarise exactly."""
+def sample_scores(
+    session: Session, run: Run
+) -> tuple[dict[str, dict[str, list[float]]], dict[str, int]]:
+    """Per metric, the scores of every case that has one, one per scored sample
+    in sample order; and the unscorable counts, of results. Reads every result."""
     names = aggregates.metric_names(run)
-    sums: dict[str, dict[str, list[float]]] = {n: {} for n in names}
+    by_metric: dict[str, dict[str, list[float]]] = {n: {} for n in names}
     unscorable = dict.fromkeys(names, 0)
     rows = session.execute(
-        select(Result.case_id, Result.status, Result.scores).where(Result.run_id == run.id)
+        select(Result.case_id, Result.status, Result.scores)
+        .where(Result.run_id == run.id)
+        .order_by(Result.case_id, Result.sample)
     )
     for case_id, status, case_scores in rows:
         for name in names:
@@ -192,14 +214,70 @@ def metric_scores(session: Session, run: Run) -> tuple[dict[str, dict[str, float
             if value is None:
                 unscorable[name] += 1
             else:
-                total = sums[name].setdefault(case_id, [0.0, 0.0])
-                total[0] += value
-                total[1] += 1
+                by_metric[name].setdefault(case_id, []).append(value)
+    return by_metric, unscorable
+
+
+def metric_scores(session: Session, run: Run) -> tuple[dict[str, dict[str, float]], dict[str, int]]:
+    """Per metric, the score of every case that has one (the mean of its scored
+    samples, when the run repeats cases); and the unscorable counts, of results.
+    Reads every result: only for runs small enough to summarise exactly."""
+    by_metric, unscorable = sample_scores(session, run)
     scores = {
-        name: {case_id: total / count for case_id, (total, count) in by_case.items()}
-        for name, by_case in sums.items()
+        name: {case_id: sum(values) / len(values) for case_id, values in by_case.items()}
+        for name, by_case in by_metric.items()
     }
     return scores, unscorable
+
+
+def _repeated_from(
+    run: Run,
+    by_metric: dict[str, dict[str, list[float]]],
+    resamples: int,
+    limit: int | None = UNSTABLE_LIMIT,
+) -> list[RepeatedMetric]:
+    samples = aggregates.run_samples(run)
+    return [
+        brief(
+            summarise(
+                name, by_metric[name], ks=run_ks(samples), resamples=resamples, seed=run.seed
+            ),
+            limit=limit,
+        )
+        for name in aggregates.metric_names(run)
+        if by_metric[name]
+    ]
+
+
+def _live_repeated(
+    session: Session, run: Run, totals: aggregates.Totals, resamples: int
+) -> list[RepeatedMetric] | None:
+    """The repeated-sample summary of a sampled run that is not completed, from
+    its results while it has at most ``LIVE_EXACT_MAX`` of them."""
+    if aggregates.run_samples(run) == 1 or totals.completed > LIVE_EXACT_MAX:
+        return None
+    return _repeated_from(run, sample_scores(session, run)[0], resamples)
+
+
+def _completed_repeated(
+    session: Session, run: Run, stored: dict[str, aggregates.MetricScores], resamples: int
+) -> list[RepeatedMetric] | None:
+    """A completed sampled run's summary: as compacted, or recomputed from the
+    stored sample matrices for a different number of resamples."""
+    if aggregates.run_samples(run) == 1:
+        return None
+    names = aggregates.metric_names(run)
+    if resamples == DEFAULT_RESAMPLES:
+        return [r for r in (stored[name].repeated for name in names) if r is not None]
+    order = aggregates.case_order(session, run.dataset_id)
+    matrices = aggregates.load_samples(session, run, names)
+    found = (
+        aggregates.repeated_summary(
+            run, name, order, matrices[name], resamples=resamples, limit=UNSTABLE_LIMIT
+        )
+        for name in names
+    )
+    return [r for r in found if r is not None]
 
 
 def _live_metrics(
@@ -268,9 +346,11 @@ def summarize(session: Session, run_id: str, *, resamples: int = DEFAULT_RESAMPL
     stored = aggregates.stored(session, run)
     if stored is not None:
         metrics = _completed_metrics(session, run, stored, resamples)
+        repeated = _completed_repeated(session, run, stored, resamples)
         p50, p95 = run.latency_p50_ms, run.latency_p95_ms
     else:
         metrics = _live_metrics(session, run, totals, resamples)
+        repeated = _live_repeated(session, run, totals, resamples)
         p50, p95 = _live_latency(session, run, totals)
     return RunSummary(
         run_id=run.id,
@@ -309,7 +389,8 @@ def summarize(session: Session, run_id: str, *, resamples: int = DEFAULT_RESAMPL
         prompt=dict(run.prompt) if run.prompt else None,
         prices=dict(run.prices) if run.prices is not None else None,
         sequential=dict(run.sequential) if run.sequential is not None else None,
-        samples=int(run.options.get("samples", 1)),
+        samples=aggregates.run_samples(run),
+        repeated=repeated,
     )
 
 
@@ -346,6 +427,8 @@ class PairedScores:
     scores: dict[str, tuple[FloatArray, FloatArray]]
     dataset_change: VersionPairing | None
     judge_changes: list[JudgeChange]
+    # The same cases' positions in the baseline version's case order (None as above).
+    baseline_index: IndexArray | None = None
 
 
 def paired_scores(
@@ -394,7 +477,7 @@ def paired_scores(
         )
     base_scores = aggregates.load_scores(session, base, selected)
     cand_scores = aggregates.load_scores(session, cand, selected)
-    cand_index = None
+    base_index = cand_index = None
     if paired is not None:
         # Different versions of one dataset: keep the cases both have unchanged.
         _, base_index, cand_index = paired
@@ -416,7 +499,35 @@ def paired_scores(
         scores=usable,
         dataset_change=None if paired is None else paired[0],
         judge_changes=changed,
+        baseline_index=base_index,
     )
+
+
+def with_two_level(
+    session: Session, pairs: PairedScores, comparisons: list[Comparison], resamples: int
+) -> list[Comparison]:
+    """Add the paired two-level interval to each comparison when either run has
+    samples above 1, over the same cases the comparison paired."""
+    base, cand = pairs.baseline, pairs.candidate
+    if aggregates.run_samples(base) == 1 and aggregates.run_samples(cand) == 1:
+        return comparisons
+    width = aggregates.run_samples(base) + aggregates.run_samples(cand)
+    names = [c.metric for c in comparisons if c.n_pairs * width <= TWO_LEVEL_MAX_PAIRED_SAMPLES]
+    if not names:
+        return comparisons
+    base_samples = aggregates.load_samples(session, base, names)
+    cand_samples = aggregates.load_samples(session, cand, names)
+    out = []
+    for c in comparisons:
+        if c.metric not in base_samples:
+            out.append(c)
+            continue
+        b, k = base_samples[c.metric], cand_samples[c.metric]
+        if pairs.candidate_index is not None and pairs.baseline_index is not None:
+            b, k = b[pairs.baseline_index], k[pairs.candidate_index]
+        ci = paired_two_level_bootstrap_ci(b, k, resamples=resamples, seed=cand.seed)
+        out.append(replace(c, two_level_low=ci.low, two_level_high=ci.high))
+    return out
 
 
 def compare_runs(
@@ -459,6 +570,7 @@ def compare_runs(
     comparisons = compare_aligned(
         usable, alpha=alpha, min_effect=min_effect, resamples=resamples, seed=cand.seed
     )
+    comparisons = with_two_level(session, pairs, comparisons, resamples)
     sliced = None
     if slices is not None and slices.by is not None:
         # Unchanged cases are the same in both versions, tags and metadata included,
@@ -561,4 +673,54 @@ def plan_runs(
         plans=plans,
         judge_changes=pairs.judge_changes,
         dataset_change=pairs.dataset_change,
+    )
+
+
+@dataclass(frozen=True)
+class SamplesReport:
+    """``evalkit report samples``: a sampled run's repeated-sample summary with
+    every unstable case (or the first ``limit``), least consistent first."""
+
+    run_id: str
+    label: str
+    status: str
+    samples: int
+    cases_total: int
+    metrics: list[RepeatedMetric]
+
+
+def samples_report(
+    session: Session,
+    run_id: str,
+    *,
+    metrics: list[str] | None = None,
+    limit: int | None = None,
+    resamples: int = DEFAULT_RESAMPLES,
+) -> SamplesReport:
+    """Read the run's results and summarise each metric's samples (all metrics,
+    or ``metrics``). Works on a run that is still executing."""
+    run = get_run(session, run_id)
+    samples = aggregates.run_samples(run)
+    if samples == 1:
+        raise PreconditionError(
+            f"run {run.id} has one sample per case; set samples above 1 in its options"
+        )
+    names = aggregates.metric_names(run)
+    unknown = [m for m in metrics or [] if m not in names]
+    if unknown:
+        raise InvalidInputError(
+            f"metric(s) {', '.join(unknown)} not in run {run.id}; available: {', '.join(names)}"
+        )
+    if limit is not None and limit < 0:
+        raise InvalidInputError("limit must not be negative")
+    by_metric = sample_scores(session, run)[0]
+    if metrics:
+        by_metric = {n: (by_metric[n] if n in metrics else {}) for n in names}
+    return SamplesReport(
+        run_id=run.id,
+        label=run.label,
+        status=run.status,
+        samples=samples,
+        cases_total=aggregates.cases_total(session, run),
+        metrics=_repeated_from(run, by_metric, resamples, limit),
     )

@@ -338,7 +338,12 @@ class RunScores(Base):
     case-id order, NaN where the case has no score (not selected, or unscorable).
     Two runs over the same dataset content line up element by element, so a paired
     comparison reads one row per metric per run. ``mean``, ``ci_low`` and ``ci_high``
-    are the run summary's interval, computed once when the row is written."""
+    are the run summary's interval, computed once when the row is written.
+
+    For a run with ``samples`` above 1, ``samples`` is the same metric per (case,
+    sample): a cases x samples float64 matrix, row-major, NaN where that sample
+    has no score; and ``repeated`` is the summary of those samples
+    (``evalkit.repeated.RepeatedMetric``). Both are NULL with one sample per case."""
 
     __tablename__ = "run_scores"
 
@@ -351,6 +356,8 @@ class RunScores(Base):
     ci_low: Mapped[float | None] = mapped_column(Double, nullable=True)
     ci_high: Mapped[float | None] = mapped_column(Double, nullable=True)
     scores: Mapped[bytes] = mapped_column(LargeBinary)
+    samples: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    repeated: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
 class CaseLease(Base):

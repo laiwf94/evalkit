@@ -80,6 +80,11 @@ class Comparison:
     # A "no detectable change" with an MDE of 10 points says little about a
     # 3-point drop.
     mde: float | None = None
+    # When either run scored each case several times: the paired two-level
+    # interval for the difference (``paired_two_level_bootstrap_ci``), which also
+    # resamples each case's samples. None otherwise; the verdict never uses it.
+    two_level_low: float | None = None
+    two_level_high: float | None = None
 
 
 def _as_array(values: Sequence[float] | FloatArray) -> FloatArray:

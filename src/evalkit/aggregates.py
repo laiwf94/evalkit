@@ -15,6 +15,9 @@ A run summary used to read every result row. Now:
   (``run_scores``), in case-id order over the run's dataset, together with the
   summary interval and the exact latency percentiles. Comparing two runs reads
   one row per metric per run, and summarising a completed run reads no results.
+  A run that scores every case several times (``samples`` above 1) also keeps
+  each metric's cases x samples matrix and its repeated-sample summary
+  (``evalkit.repeated``) in the same row.
 
 ``recompute`` derives the same numbers from the results, which is what
 ``evalkit run verify`` checks against, and ``rebuild`` replaces the aggregates
@@ -51,6 +54,7 @@ from evalkit.db.models import (
     RunScores,
 )
 from evalkit.errors import ConflictError, NotFoundError
+from evalkit.repeated import UNSTABLE_LIMIT, RepeatedMetric, brief, run_ks, summarise_matrix
 from evalkit.stats import DEFAULT_RESAMPLES, FloatArray, mean_interval
 
 # The shard holding aggregates recomputed from results (migration 0005, repair).
@@ -129,6 +133,11 @@ SUMMED = COUNTERS[5:]
 
 def metric_names(run: Run) -> list[str]:
     return [s.get("name") or s["type"] for s in run.scorers]
+
+
+def run_samples(run: Run) -> int:
+    """How many times the run executes each case."""
+    return int(run.options.get("samples", 1))
 
 
 def score_of(status: str, scores: dict[str, Any], name: str) -> float | None:
@@ -330,6 +339,11 @@ class MetricScores:
     mean: float | None
     ci_low: float | None
     ci_high: float | None
+    # The repeated-sample summary, for a run with samples above 1 and a metric
+    # with at least one score.
+    repeated: RepeatedMetric | None = None
+    # Whether the row holds the cases x samples matrix (runs with samples above 1).
+    has_samples: bool = False
 
 
 @dataclass
@@ -340,6 +354,10 @@ class Arrays:
     scores: dict[str, FloatArray]
     unscorable: dict[str, int]
     latencies: FloatArray  # fresh successful results, in no particular order
+    # For a run with samples above 1: every metric's cases x samples matrix, NaN
+    # where a sample has no score; and the case ids its rows are.
+    samples: dict[str, FloatArray] = field(default_factory=dict)
+    case_ids: list[str] = field(default_factory=list)
 
 
 def case_order(session: Session, dataset_id: int) -> list[str]:
@@ -355,34 +373,41 @@ def build_arrays(session: Session, run: Run) -> Arrays:
     names = metric_names(run)
     order = case_order(session, run.dataset_id)
     index = {case_id: i for i, case_id in enumerate(order)}
-    # Sums and counts per case: a case's score is the mean of its scored samples
-    # when the run repeats cases, and NaN when none was scored.
-    sums = {name: np.zeros(len(order), dtype=np.float64) for name in names}
-    counts = {name: np.zeros(len(order), dtype=np.int64) for name in names}
+    width = run_samples(run)
+    # Every (case, sample) score, NaN where none: a case's score is the mean of its
+    # scored samples, and NaN when none was scored.
+    matrices = {name: np.full((len(order), width), np.nan, dtype=np.float64) for name in names}
     unscorable = dict.fromkeys(names, 0)
     latencies: list[float] = []
     rows = _result_rows(
-        session, run.id, Result.case_id, Result.status, Result.scores, Result.cached,
-        Result.latency_ms,
+        session, run.id, Result.case_id, Result.sample, Result.status, Result.scores,
+        Result.cached, Result.latency_ms,
     )  # fmt: skip
-    for case_id, status, case_scores, cached, latency in rows:
+    for case_id, sample, status, case_scores, cached, latency in rows:
         i = index[case_id]
         for name in names:
             value = score_of(status, case_scores, name)
             if value is None:
                 unscorable[name] += 1
             else:
-                sums[name][i] += value
-                counts[name][i] += 1
+                matrices[name][i, sample] = value
         if status == "ok" and not cached:
             latencies.append(latency)
     scores = {}
-    for name in names:
+    for name, matrix in matrices.items():
+        counts = np.count_nonzero(~np.isnan(matrix), axis=1)
         values = np.full(len(order), np.nan, dtype=np.float64)
-        scored = counts[name] > 0
-        values[scored] = sums[name][scored] / counts[name][scored]
+        scored = counts > 0
+        values[scored] = np.nansum(matrix[scored], axis=1) / counts[scored]
         scores[name] = values
-    return Arrays(len(order), scores, unscorable, np.asarray(latencies, dtype=np.float64))
+    return Arrays(
+        len(order),
+        scores,
+        unscorable,
+        np.asarray(latencies, dtype=np.float64),
+        samples=matrices if width > 1 else {},
+        case_ids=order if width > 1 else [],
+    )
 
 
 def percentiles(latencies: FloatArray | Sequence[float]) -> tuple[float | None, float | None]:
@@ -417,6 +442,23 @@ def histogram_percentiles(
     return out
 
 
+def repeated_summary(
+    run: Run,
+    name: str,
+    case_ids: Sequence[str],
+    matrix: FloatArray,
+    *,
+    resamples: int = DEFAULT_RESAMPLES,
+    limit: int | None = None,
+) -> RepeatedMetric | None:
+    """One metric's repeated-sample summary from its cases x samples matrix, with
+    the run's seed and k values; None when no case has a score."""
+    found = summarise_matrix(
+        name, case_ids, matrix, ks=run_ks(matrix.shape[1]), resamples=resamples, seed=run.seed
+    )
+    return None if found is None else brief(found, limit=limit)
+
+
 def summary_rows(
     run: Run, arrays: Arrays, *, resamples: int = DEFAULT_RESAMPLES
 ) -> list[RunScores]:
@@ -424,6 +466,14 @@ def summary_rows(
     for name, values in arrays.scores.items():
         scored = values[~np.isnan(values)]
         ci = mean_interval(scored, resamples=resamples, seed=run.seed) if scored.size else None
+        matrix = arrays.samples.get(name)
+        repeated = (
+            None
+            if matrix is None
+            else repeated_summary(
+                run, name, arrays.case_ids, matrix, resamples=resamples, limit=UNSTABLE_LIMIT
+            )
+        )
         rows.append(
             RunScores(
                 run_id=run.id,
@@ -435,6 +485,8 @@ def summary_rows(
                 ci_low=None if ci is None else ci.low,
                 ci_high=None if ci is None else ci.high,
                 scores=encode(values),
+                samples=None if matrix is None else encode(matrix),
+                repeated=None if repeated is None else repeated.to_json(),
             )
         )
     return rows
@@ -480,7 +532,9 @@ def stored(session: Session, run: Run) -> dict[str, MetricScores] | None:
     if run.status != "completed":
         return None
     found = _stored_rows(session, run)
-    if set(found) != set(metric_names(run)):
+    # Rows compacted before the sample matrices existed (migration 0021) lack them.
+    stale = run_samples(run) > 1 and not all(row.has_samples for row in found.values())
+    if set(found) != set(metric_names(run)) or stale:
         compact(session, run)
         found = _stored_rows(session, run)
     return found
@@ -496,9 +550,24 @@ def _stored_rows(session: Session, run: Run) -> dict[str, MetricScores]:
             RunScores.mean,
             RunScores.ci_low,
             RunScores.ci_high,
+            RunScores.repeated,
+            RunScores.samples.is_not(None),
         ).where(RunScores.run_id == run.id)
     )
-    return {row[0]: MetricScores(*row) for row in rows}
+    return {
+        metric: MetricScores(
+            metric,
+            case_count,
+            n,
+            unscorable,
+            mean,
+            ci_low,
+            ci_high,
+            repeated=None if repeated is None else RepeatedMetric.from_json(repeated),
+            has_samples=bool(has_samples),
+        )
+        for metric, case_count, n, unscorable, mean, ci_low, ci_high, repeated, has_samples in rows
+    }
 
 
 def load_scores(session: Session, run: Run, names: Sequence[str]) -> dict[str, FloatArray]:
@@ -510,6 +579,27 @@ def load_scores(session: Session, run: Run, names: Sequence[str]) -> dict[str, F
         )
     )
     return {name: decode(data) for name, data in rows}
+
+
+def load_samples(session: Session, run: Run, names: Sequence[str]) -> dict[str, FloatArray]:
+    """Every (case, sample) score of a completed run as a cases x samples matrix
+    per metric; a run with one sample per case gives its score arrays as one
+    column."""
+    width = run_samples(run)
+    if width == 1:
+        return {name: values[:, None] for name, values in load_scores(session, run, names).items()}
+    stored(session, run)
+    rows = session.execute(
+        select(RunScores.metric, RunScores.samples).where(
+            RunScores.run_id == run.id, RunScores.metric.in_(list(names))
+        )
+    )
+    out = {}
+    for name, data in rows:
+        if data is None:
+            raise ValueError(f"run {run.id}: metric {name!r} has no sample matrix")
+        out[name] = decode(data).reshape(-1, width)
+    return out
 
 
 # Verification ---------------------------------------------------------------
@@ -533,6 +623,17 @@ def _close(a: float | None, b: float | None) -> bool:
     if a is None or b is None:
         return a is b
     return math.isclose(a, b, rel_tol=FLOAT_TOLERANCE, abs_tol=FLOAT_TOLERANCE)
+
+
+def _same_json(a: Any, b: Any) -> bool:
+    """Equal JSON values, floats within the stored-sum tolerance."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same_json(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same_json(x, y) for x, y in zip(a, b, strict=True))
+    if isinstance(a, float) or isinstance(b, float):
+        return isinstance(a, int | float) and isinstance(b, int | float) and _close(a, b)
+    return bool(a == b)
 
 
 def check(session: Session, run: Run) -> tuple[int, bool, list[str]]:
@@ -596,6 +697,12 @@ def _check_compacted(session: Session, run: Run, compacted: dict[str, MetricScor
         want, have = expected[name], compacted[name]
         if not np.array_equal(arrays.scores[name], stored_arrays[name], equal_nan=True):
             problems.append(f"{name}: score array differs from the results")
+        if name in arrays.samples:
+            matrix = load_samples(session, run, [name]).get(name)
+            if matrix is None or not np.array_equal(arrays.samples[name], matrix, equal_nan=True):
+                problems.append(f"{name}: sample matrix differs from the results")
+            if not _same_json(want.repeated, have.repeated and have.repeated.to_json()):
+                problems.append(f"{name}: repeated-sample summary differs from the results")
         for attr in ("case_count", "n", "unscorable"):
             if getattr(want, attr) != getattr(have, attr):
                 problems.append(

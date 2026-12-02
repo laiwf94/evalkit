@@ -562,6 +562,34 @@ through them) and the trajectory endpoint takes `?sample=`.
 samples = 5
 ```
 
+`evalkit show` (and `--json`, and `GET /v1/runs/{id}` under `repeated`) then
+adds, per metric, what one sample per case cannot tell you: pass@k (at least
+one of k fresh samples passes, what a retry buys) and pass^k (all k pass, what
+a user who asks k times sees) for k = 1, 5 and the sample count, unbiased and
+with 95% intervals; consistency (the share of sample pairs that agree, for a
+pass/fail scorer); the unstable cases, whose samples disagree on pass/fail,
+least consistent first; and the mean with a two-level interval that resamples
+each case's samples as well as the cases. A sample passes at a score of 0.5 or
+more.
+
+```
+samples exact: 600 over 120 cases (up to 5 each), a sample passes at >= 0.5
+  mean 65.0% [58.7%, 71.3%] two-level 95% CI  consistency 67.8%
+  pass@1    65.0% [59.5%, 70.7%]   pass^1    65.0% [59.5%, 70.7%]
+  pass@5    95.0% [90.8%, 98.3%]   pass^5    29.2% [20.8%, 37.5%]
+  unstable 79 case(s), least consistent first: q006 (3/5), q011 (2/5), q016 (2/5), q017 (2/5), q018 (3/5), and 74 more
+```
+
+(The fake target with `accuracy = 0.6` and `sample_noise = 0.6`. Above 5,000
+scored samples the mean's interval is the case bootstrap of case means, and
+the line says "case bootstrap".)
+
+`evalkit report samples RUN [--metric M] [--limit N]` (and
+`GET /v1/runs/{id}/samples`) lists every unstable case with its passes, mean
+and consistency. `evalkit compare` and `evalkit gate` on sampled runs add a
+paired two-level interval for each difference next to the usual one; the
+verdict is still the paired permutation test over case means.
+
 Outputs are redacted (emails, phone numbers, card numbers, keys and your own
 patterns) before they are stored or shown to the judge. Keys come from the
 environment or secret files and are scrubbed from logs.
@@ -1268,6 +1296,7 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit gate-run BASE CONFIG [--batch N] [--alpha A] [--min-effect E] [--metric M]...` | Run the candidate config in random order against a completed baseline and stop as soon as a confidence sequence decides; exit 1 on a regression. |
 | `evalkit report matrix MATRIX [--metric M] [--latency p50\|p95]` | A matrix's variants, their cost/quality/latency frontier and paired steps along it. |
 | `evalkit report rag RUN [--threshold [NAME=]V]... [--limit N]` | Each failing case of a RAG run attributed to a retrieval miss, an unsupported answer or ignored context. |
+| `evalkit report samples RUN [--metric M]... [--limit N]` | A run with `samples` above 1: pass@k, pass^k, consistency, the two-level interval and every unstable case. |
 | `evalkit report clusters RUN [--baseline RUN] [--config FILE] [--k N] [--metric M]... [--threshold [NAME=]V]... [--no-names] [--save-tags] [--limit N]` | The run's failing cases clustered by embedding and named by a model, with each cluster's change against the baseline; `--save-tags` tags the cases with their clusters; exit 3 if the embedding calls fail. |
 | `evalkit estimate CONFIG` | Cost estimate from token counts (per variant for a matrix). |
 | `evalkit calibrate --judge J LABELS` | Judge agreement with human labels (rubric, pairwise, trajectory or faithfulness judges). |
@@ -1362,7 +1391,8 @@ Every `/v1` route takes `Authorization: Bearer <token>`.
 | `PUT /v1/prompts/{name}/labels/{label}` | Move a label: `{"version": 4, "expected_version": 3}` (`null`: the label must be new). 409 with where it is now if it moved. |
 | `POST /v1/runs` | Queue a run from a JSON run config. 202 with the run summary. |
 | `GET /v1/runs[?label=]` | Recent runs. |
-| `GET /v1/runs/{id}` | Summary: progress, metrics with intervals, tokens, cost, latency. |
+| `GET /v1/runs/{id}` | Summary: progress, metrics with intervals, tokens, cost, latency, and for sampled runs the repeated-sample summary (`repeated`). |
+| `GET /v1/runs/{id}/samples?metric=&limit=` | A sampled run's pass@k, pass^k, consistency, two-level interval and unstable cases. |
 | `GET /v1/runs/{id}/results?after=&limit=` | Per-case outputs and scores, paged. |
 | `GET /v1/runs/{id}/results/{case}/trajectory` | One case's result with its agent steps (model replies and tool calls) or conversation turns, in order. |
 | `POST /v1/runs/{id}/resume` | Put an interrupted or failed run back in the queue. |
@@ -1393,7 +1423,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Statistics | Monte Carlo on synthetic data with a known answer: 95% intervals cover the true mean 93.5% (normal) and 95.3% (Bernoulli) of 1,000 trials; the permutation test rejects 4.2% of true nulls at alpha 0.05; a 0.5 SD drop on 100 pairs is caught in at least 95% of trials. Hypothesis tests for invariants (shift equivariance, sign symmetry, Holm monotonicity). Breaking the methods on purpose (one-sided test, unpaired differences, wrong interval tails) makes these tests fail. |
 | Power analysis | `tests/test_power.py` checks sizes and minimum detectable effects against values worked out by hand (289 cases for a 5-point drop at SD 0.3, 638 when `--min-effect 0.04` binds), the MDE as the exact inverse of the size (Hypothesis), and the simulated gate against the real one: identical decisions up to 16 pairs, ties included, and at least 98% agreement above. At the planned size 1,000 fresh comparisons decided by the real permutation test detect the planted drop 79.6% (smooth scores), 79.5% (pass/fail, 253 cases) and 79.4% (`--min-effect` binding) of the time, and the MDE at 150 pairs is detected 79.9% of the time, all within 3 points of 80%. Without the tie correction the pass/fail plan says 234 cases, which the real gate detects 76.6% of the time. |
 | Sequential gates | `tests/test_sequential.py` checks the confidence sequence against a value worked out by hand (all-zero differences: half-width 4 log(40) / t, 0.1476 at 100 cases) and against a from-scratch implementation of the formula (Hypothesis). Over 1,000 simulated null runs of 400 pass/fail cases, looked at every 20, the gate fails 0.1% (the bound is 5%); continuous scores and three metrics sharing alpha stay within it too, while a 5% z-test checked at the same looks fails 26.2%. A 20-point drop is caught in all of 200 runs, after 147 cases on average. Arrival order never changes the verdict (Hypothesis). Through the runner, a broken candidate stops early as `stopped_early` with its savings recorded, at the same checkpoint and intervals that its full results give offline; an equal candidate runs every case and passes; a refused gate leaves only a cancelled, unexecuted run. |
-| Repeated samples | `tests/test_repeated.py` checks pass@k and pass^k against the binomial formulas in exact fractions for every n up to 12, values worked out by hand (2 passes in 5: pass@2 0.7, pass^2 0.1) and their unbiasedness (the expected estimate over Binomial(n, p) is exactly 1 - (1 - p)^k and p^k, while plugging in c / n is biased), and stays finite at 1,000 samples. Consistency matches a brute-force pair count (Hypothesis) and equals the agreement rate for pass/fail. The two-level bootstrap equals the ordinary one with one sample per case, never mixes samples across cases, and over 300 simulated runs covers the true mean 96.7% of the time for a nominal 95%, where pooling the samples as independent cases covers 78.7%; the paired form covers zero for equal systems and is far narrower than two independent intervals. `tests/test_samples.py` runs `samples = 3` and 4 through the runner: every (case, sample) is executed and saved exactly once, also after a drain and resume and with two runners sharing the run; leases put every first sample before any second; each sample has its own cache entry, a rerun replays all of them and sample 0 keys equal the keys from before samples existed; batch mode sends one request per sample; score arrays and comparisons use per-case means; migration 0020 upgrades and downgrades with data. |
+| Repeated samples | `tests/test_repeated.py` checks pass@k and pass^k against the binomial formulas in exact fractions for every n up to 12, values worked out by hand (2 passes in 5: pass@2 0.7, pass^2 0.1) and their unbiasedness (the expected estimate over Binomial(n, p) is exactly 1 - (1 - p)^k and p^k, while plugging in c / n is biased), and stays finite at 1,000 samples. Consistency matches a brute-force pair count (Hypothesis) and equals the agreement rate for pass/fail. The two-level bootstrap equals the ordinary one with one sample per case, never mixes samples across cases, and over 300 simulated runs covers the true mean 96.7% of the time for a nominal 95%, where pooling the samples as independent cases covers 78.7%; the paired form covers zero for equal systems and is far narrower than two independent intervals. `tests/test_samples.py` runs `samples = 3` and 4 through the runner: every (case, sample) is executed and saved exactly once, also after a drain and resume and with two runners sharing the run; leases put every first sample before any second; each sample has its own cache entry, a rerun replays all of them and sample 0 keys equal the keys from before samples existed; batch mode sends one request per sample; score arrays and comparisons use per-case means; migration 0020 upgrades and downgrades with data. `tests/test_sample_summary.py` checks that a sampled run's summary equals `evalkit.repeated` over the scores read straight from its result rows, whether completed, still running or recompacted after 0021, and at another resample count; that `evalkit run verify` catches and repairs a tampered sample matrix or summary; that the paired two-level interval in a comparison equals the bootstrap over matrices built from the rows, for two sampled runs, a sampled and a single-sample run, and two dataset versions; that large runs fall back to the case bootstrap and say so; and the CLI, API and migration 0021. |
 | Hashing and redaction | Hypothesis: the dataset hash ignores key order, whitespace and line order but changes with any field; generated emails and Luhn-valid card numbers are always removed; redaction is idempotent. A catastrophic regex is stopped by its time limit. |
 | Worker daemons | On PostgreSQL, an API that only queues and four `evalkit worker` processes share an 800-case run; one is SIGKILLed and the others finish it with every case recorded once. A cancel reaches workers by notification in well under the 20 s their heartbeat would take, a SIGTERMed worker exits 0 after handing its cases to the other, and eight threads taking slots at once on a run capped at three get exactly three. In-process tests cover priority order, caps, drains that finish in-flight cases and drains that time out. |
 | Crash safety | A CLI run on PostgreSQL is killed with SIGKILL mid-run; a resume joins at once and takes the dead process's cases over when their leases expire, with every case recorded exactly once. Four processes share one run on PostgreSQL and one is SIGKILLed: the other three finish it, each case recorded and paid for once. Eight threads claiming at once get disjoint batches. In-process tests interrupt runs, take cases over from under a running process (its late results are refused) and check that finished work is saved and not repeated. |

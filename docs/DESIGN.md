@@ -1864,6 +1864,39 @@ the first sample. A sequential gate refuses `samples` above 1: its confidence
 sequence takes one paired difference per case as it arrives, and a case's
 mean is not known until its last sample is.
 
+The summary of a sampled run. Per metric: pass@k and pass^k for k = 1, 5
+and the sample count (a k above the sample count is left out; pass^1 is
+pass@1 and reuses its interval), consistency, the unstable cases and the
+mean with its two-level interval, all from `evalkit.repeated`. Compaction
+already reads every result of a completed run, so it also fills a cases x
+samples matrix per metric (NaN where a sample has no score, indexed by the
+sample number) and stores it with the summary in the metric's `run_scores`
+row (migration 0021), keeping "summarising a completed run reads no
+results" true. The stored summary lists the 20 least consistent unstable
+cases and counts all of them; `evalkit report samples` reads the results and
+lists every one. A run still executing is summarised from its results while
+it has at most `LIVE_EXACT_MAX` of them, like its metric intervals, and has
+no repeated summary above that until it completes. Rows compacted before
+0021 have no matrix, and `aggregates.stored` compacts such a run again the
+first time it is read. `evalkit run verify` rebuilds the matrix and summary
+from the results and reports a difference in either.
+
+The two-level bootstrap gathers every sample of every drawn case, so its
+cost grows with cases x samples: on the 4-core test machine, at 10,000
+resamples, a whole summary of 1,000 cases x 5 samples takes 1.6 s and of
+2,000 x 5 3.3 s, and the paired interval of two 1,000 x 5 runs 3.0 s and of
+two 2,000 x 5 runs 5.3 s. Above `TWO_LEVEL_MAX_SAMPLES` (5,000) scored
+samples the summary's mean interval is the case bootstrap of case means
+(the valid, slightly narrower interval above), and `two_level` is false so
+`evalkit show` labels it "case bootstrap". Comparisons where either run is
+sampled add the paired two-level interval (`two_level_low`, `two_level_high`)
+over exactly the cases the comparison paired, including the unchanged cases
+of two dataset versions, while those cases hold at most twice that many
+samples over both runs (`TWO_LEVEL_MAX_PAIRED_SAMPLES`, 10,000). A run with one sample per case enters it as a
+one-column matrix. The verdict, the reported interval and the MDE stay on
+the case means, so the gate decides the same way with or without samples
+being resampled.
+
 ### Slices
 
 A regression confined to one category is diluted by every other case: in the

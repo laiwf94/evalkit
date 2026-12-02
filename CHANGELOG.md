@@ -58,6 +58,19 @@ product from week 5 (#26).
   cases x samples; the API pages results by case and sample and serves one
   sample's trajectory with `?sample=`. Cluster, RAG and annotation views read
   a case's first sample. Sequential gates refuse `samples` above 1.
+- The repeated-sample summary in runs (week 6, #27): a run with `samples`
+  above 1 reports, per metric, pass@k and pass^k (k = 1, 5 and the sample
+  count) with intervals, consistency, the unstable cases (the 20 least
+  consistent and the count) and the mean's two-level interval, in
+  `evalkit show`, `--json` and `GET /v1/runs/{id}`. Completed runs keep each
+  metric's cases x samples matrix and the summary in `run_scores` (migration
+  0021; runs compacted earlier are compacted again when read), and
+  `evalkit run verify` checks both. `evalkit report samples RUN` and
+  `GET /v1/runs/{id}/samples` list every unstable case. Comparisons where
+  either run is sampled add the paired two-level interval. Above 5,000
+  scored samples (10,000 over both runs of a comparison) the case bootstrap
+  of case means stands in for the two-level interval, and the summary says
+  so.
 - Cost estimates from token counts, per-provider rate limits and retries that
   honour Retry-After.
 - The CLI, an HTTP API with bearer tokens, Prometheus metrics, JSON logs with

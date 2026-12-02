@@ -27,21 +27,50 @@ A sample passes when its score is at least ``threshold`` (0.5 by default: for
 Run-level values are the mean over cases. The interval for the mean score is
 the two-level bootstrap (``stats.two_level_bootstrap_ci``); the intervals for
 pass@k and pass^k bootstrap the cases' unbiased estimates, which already carry
-each case's sampling noise.
+each case's sampling noise. Above ``stats.BOOTSTRAP_MAX_N`` cases every interval
+is the normal one over the cases' values, as for a run's mean
+(``stats.mean_interval``). Above ``TWO_LEVEL_MAX_SAMPLES`` scored samples the
+mean's interval is the case bootstrap of case means instead of the two-level
+one (valid, slightly narrower; the two-level bootstrap resamples every sample
+and costs seconds there), and ``two_level`` says which one it is.
+
+``RepeatedMetric`` is the compact, JSON-ready form a run summary carries: the
+numbers above and the least consistent unstable cases, at most ``limit`` of
+them, with the count of all.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from typing import Any
 
 import numpy as np
 
-from evalkit.stats import DEFAULT_RESAMPLES, Interval, bootstrap_ci, two_level_bootstrap_ci
+from evalkit.stats import (
+    BOOTSTRAP_MAX_N,
+    DEFAULT_RESAMPLES,
+    FloatArray,
+    Interval,
+    mean_interval,
+    two_level_bootstrap_ci,
+)
 
 DEFAULT_THRESHOLD = 0.5
 DEFAULT_K = (1, 5)
+# Unstable cases a run summary lists; the count covers all of them.
+UNSTABLE_LIMIT = 20
+# The most scored samples the mean's two-level interval resamples (the whole
+# summary takes about 1.6 s there at 10,000 resamples on the reference machine,
+# docs/DESIGN.md); above it, the case bootstrap of case means.
+TWO_LEVEL_MAX_SAMPLES = 5_000
+
+
+def run_ks(samples: int) -> tuple[int, ...]:
+    """The k values a run with ``samples`` per case reports: 1, 5 and the number
+    of samples, each only up to the number of samples."""
+    return tuple(sorted(k for k in {*DEFAULT_K, samples} if k <= samples))
 
 
 def _check_counts(n: int, c: int, k: int) -> None:
@@ -128,6 +157,8 @@ class RepeatedSummary:
     # Mean over cases with at least two samples; None if there are none.
     consistency: float | None
     pass_k: list[PassK]
+    # False when ``mean`` is the case bootstrap of case means (a large run).
+    two_level: bool = True
 
     @property
     def unstable(self) -> list[CaseSamples]:
@@ -180,7 +211,13 @@ def summarise(
         )
     if not cases:
         raise ValueError(f"metric {metric!r}: no case has a score")
-    mean = two_level_bootstrap_ci(rows, confidence=confidence, resamples=resamples, seed=seed)
+    two_level = len(rows) <= BOOTSTRAP_MAX_N and sum(map(len, rows)) <= TWO_LEVEL_MAX_SAMPLES
+    if not two_level:
+        mean = mean_interval(
+            [c.mean for c in cases], confidence=confidence, resamples=resamples, seed=seed
+        )
+    else:
+        mean = two_level_bootstrap_ci(rows, confidence=confidence, resamples=resamples, seed=seed)
     consistent = [c.consistency for c in cases if c.consistency is not None]
     pass_k = []
     for k in sorted(set(ks)):
@@ -188,15 +225,14 @@ def summarise(
         if not eligible:
             continue
         at = [pass_at_k(c.samples, c.passes, k) for c in eligible]
-        hat = [pass_hat_k(c.samples, c.passes, k) for c in eligible]
-        pass_k.append(
-            PassK(
-                k=k,
-                cases=len(eligible),
-                pass_at_k=bootstrap_ci(at, confidence=confidence, resamples=resamples, seed=seed),
-                pass_hat_k=bootstrap_ci(hat, confidence=confidence, resamples=resamples, seed=seed),
-            )
-        )
+        at_ci = mean_interval(at, confidence=confidence, resamples=resamples, seed=seed)
+        if k == 1:
+            # pass@1 and pass^1 are both the pass rate.
+            hat_ci = at_ci
+        else:
+            hat = [pass_hat_k(c.samples, c.passes, k) for c in eligible]
+            hat_ci = mean_interval(hat, confidence=confidence, resamples=resamples, seed=seed)
+        pass_k.append(PassK(k=k, cases=len(eligible), pass_at_k=at_ci, pass_hat_k=hat_ci))
     return RepeatedSummary(
         metric=metric,
         threshold=threshold,
@@ -204,4 +240,112 @@ def summarise(
         mean=mean,
         consistency=math.fsum(consistent) / len(consistent) if consistent else None,
         pass_k=pass_k,
+        two_level=two_level,
+    )
+
+
+def summarise_matrix(
+    metric: str,
+    case_ids: Sequence[str],
+    matrix: FloatArray,
+    **kwargs: Any,
+) -> RepeatedSummary | None:
+    """``summarise`` over a cases x samples matrix (row i is ``case_ids[i]``, NaN
+    where a sample has no score). None when no case has a score."""
+    if matrix.shape[0] != len(case_ids):
+        raise ValueError("the matrix needs one row per case id")
+    present = ~np.isnan(matrix)
+    scored = np.flatnonzero(present.any(axis=1))
+    if not scored.size:
+        return None
+    rows = {case_ids[i]: matrix[i][present[i]].tolist() for i in scored.tolist()}
+    return summarise(metric, rows, **kwargs)
+
+
+@dataclass(frozen=True)
+class PassKInterval:
+    """pass@k and pass^k for one k, flattened for JSON."""
+
+    k: int
+    cases: int
+    pass_at_k: float
+    pass_at_k_low: float
+    pass_at_k_high: float
+    pass_hat_k: float
+    pass_hat_k_low: float
+    pass_hat_k_high: float
+
+
+@dataclass(frozen=True)
+class UnstableCase:
+    case_id: str
+    samples: int
+    passes: int
+    mean: float
+    consistency: float | None
+
+
+@dataclass(frozen=True)
+class RepeatedMetric:
+    """One metric's repeated-sample summary, as a run summary carries it."""
+
+    name: str
+    threshold: float
+    cases: int
+    samples: int  # scored samples over all cases
+    # Mean over cases of each case's mean, with the two-level interval.
+    mean: float
+    ci_low: float
+    ci_high: float
+    consistency: float | None
+    pass_k: list[PassKInterval]
+    unstable_count: int
+    # The least consistent unstable cases first, at most the limit asked for.
+    unstable: list[UnstableCase]
+    # False when the interval is the case bootstrap of case means (a large run).
+    two_level: bool = True
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> RepeatedMetric:
+        fields = dict(data)
+        fields["pass_k"] = [PassKInterval(**p) for p in data["pass_k"]]
+        fields["unstable"] = [UnstableCase(**u) for u in data["unstable"]]
+        return cls(**fields)
+
+
+def brief(summary: RepeatedSummary, *, limit: int | None = UNSTABLE_LIMIT) -> RepeatedMetric:
+    """The compact form of a summary, listing at most ``limit`` unstable cases
+    (all of them with None)."""
+    unstable = summary.unstable
+    shown = unstable if limit is None else unstable[:limit]
+    return RepeatedMetric(
+        name=summary.metric,
+        threshold=summary.threshold,
+        cases=len(summary.cases),
+        samples=summary.samples,
+        mean=summary.mean.mean,
+        ci_low=summary.mean.low,
+        ci_high=summary.mean.high,
+        consistency=summary.consistency,
+        pass_k=[
+            PassKInterval(
+                k=p.k,
+                cases=p.cases,
+                pass_at_k=p.pass_at_k.mean,
+                pass_at_k_low=p.pass_at_k.low,
+                pass_at_k_high=p.pass_at_k.high,
+                pass_hat_k=p.pass_hat_k.mean,
+                pass_hat_k_low=p.pass_hat_k.low,
+                pass_hat_k_high=p.pass_hat_k.high,
+            )
+            for p in summary.pass_k
+        ],
+        unstable_count=len(unstable),
+        unstable=[
+            UnstableCase(c.case_id, c.samples, c.passes, c.mean, c.consistency) for c in shown
+        ],
+        two_level=summary.two_level,
     )

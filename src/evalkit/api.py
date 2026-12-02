@@ -115,7 +115,7 @@ from evalkit.prompts import (
 )
 from evalkit.providers.anthropic import ClaudeClient
 from evalkit.providers.registry import ANTHROPIC, ProviderRegistry
-from evalkit.report import compare_runs, plan_runs, summarize
+from evalkit.report import compare_runs, plan_runs, samples_report, summarize
 from evalkit.runner import Runner
 from evalkit.runspec import RunConfig
 from evalkit.worker import Worker, listen_url
@@ -776,6 +776,21 @@ async def list_runs(
 @router.get("/runs/{run_id}")
 async def get_run(run_id: str, svc: Svc) -> dict[str, Any]:
     return await _in_session(svc, lambda s: _summary_json(s, run_id))
+
+
+@router.get("/runs/{run_id}/samples")
+async def get_samples(
+    run_id: str,
+    svc: Svc,
+    metric: Annotated[list[str] | None, Query()] = None,
+    limit: Annotated[int | None, Query(ge=0, le=100_000)] = None,
+) -> dict[str, Any]:
+    """A run with samples above 1: each metric's pass@k, pass^k, consistency,
+    two-level interval and unstable cases (all of them, or the first ``limit``),
+    from its results. ``metric`` (repeatable) picks metrics."""
+    return await _in_session(
+        svc, lambda s: asdict(samples_report(s, run_id, metrics=metric, limit=limit))
+    )
 
 
 @router.get("/runs/{run_id}/results")
