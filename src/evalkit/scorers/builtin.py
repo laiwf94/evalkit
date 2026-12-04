@@ -20,7 +20,12 @@ from evalkit.scorers.base import Scorer, ScoreResult, expected_value
 _WS = re.compile(r"\s+")
 _ARTICLES = re.compile(r"\b(a|an|the)\b")
 _PUNCT = str.maketrans("", "", string.punctuation)
-_NUMBER = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?|[-+]?\.\d+")
+# A sign belongs to a number only when it starts one: "x=-5" is negative, but the
+# hyphen in "pages 2-3" or "2024-05-06" and the plus in "5+3" are not signs.
+_SIGN = r"(?:(?<![\w.])[-+])?"
+_NUMBER = re.compile(
+    rf"{_SIGN}(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?|{_SIGN}\.\d+"
+)
 _FENCE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
 MAX_DETAIL = 300
 

@@ -107,6 +107,17 @@ def test_json_schema_does_not_fetch_remote_refs() -> None:
     assert detail.startswith("schema reference cannot be resolved")
 
 
+def test_numeric_match_does_not_read_a_hyphen_between_numbers_as_a_sign() -> None:
+    last, first = NumericMatch("n"), NumericMatch("n", extract="first")
+    assert run(last, case(3), "see pages 2-3")[0] == 1.0
+    assert run(first, case(10), "The range is 10-20.")[0] == 1.0
+    assert run(last, case(6), "dated 2024-05-06")[0] == 1.0
+    assert run(last, case(3), "5+3")[0] == 1.0
+    assert run(last, case(-2), "range -3 to -2")[0] == 1.0
+    for text, value in (("x=-5", -5), ("a -5 b", -5), ("cost $-3", -3), ("(-2)", -2), ("+4", 4)):
+        assert run(last, case(value), text)[0] == 1.0, text
+
+
 def test_numeric_match() -> None:
     assert run(NumericMatch("n"), case(4), "The answer is 4.")[0] == 1.0
     assert run(NumericMatch("n"), case("1,234.5"), "total: 1,234.50")[0] == 1.0
