@@ -118,6 +118,13 @@ def test_numeric_match_does_not_read_a_hyphen_between_numbers_as_a_sign() -> Non
         assert run(last, case(value), text)[0] == 1.0, text
 
 
+def test_numeric_match_treats_an_integer_beyond_float_range_as_unscorable() -> None:
+    for huge in (10**400, -(10**400)):
+        assert run(NumericMatch("n"), case(huge), "7")[0] is None
+        assert run(NumericMatch("n", expected_key="v"), case({"v": huge}), "7")[0] is None
+    assert run(NumericMatch("n"), case(10**300), "1e300")[0] == 1.0
+
+
 def test_numeric_match() -> None:
     assert run(NumericMatch("n"), case(4), "The answer is 4.")[0] == 1.0
     assert run(NumericMatch("n"), case("1,234.5"), "total: 1,234.50")[0] == 1.0

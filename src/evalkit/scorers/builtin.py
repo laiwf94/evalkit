@@ -187,7 +187,12 @@ class NumericMatch(Scorer):
 
 def _to_float(value: str | float) -> float | None:
     if isinstance(value, int | float):
-        return float(value) if math.isfinite(value) else None
+        # An int beyond float range cannot be compared, and math.isfinite raises on it.
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
+        return number if math.isfinite(number) else None
     text = value.strip()
     # float() also reads 1_000 and digits from other scripts, and dropping every
     # comma turns 1,2,3 into 123. Only plain ASCII with commas as thousands
