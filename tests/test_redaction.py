@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -83,6 +85,50 @@ def test_catastrophic_pattern_fails_closed() -> None:
         builtins=(), patterns=(PatternSpec(name="BAD", pattern=r"(a|aa)+$"),), timeout_seconds=0.05
     )
     result = Redactor(cfg).redact("secret alice@example.com " + "a" * 40 + "!")
+    assert result.failed
+    assert result.text == FAILED_PLACEHOLDER
+
+
+def test_a_stall_during_redaction_is_retried_not_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The timeout is wall-clock: a descheduled process trips it on any text.
+    # One timeout is retried, and the hits it counted before stopping are dropped.
+    redactor = Redactor(RedactionConfig(builtins=("email",)))
+    ((label, pattern, check),) = redactor._rules
+    calls = 0
+
+    class Stalling:
+        def sub(self, repl: Any, text: str, timeout: float) -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                repl(pattern.search(text))  # one hit counted, then the stall
+                raise TimeoutError("regex timed out")
+            return pattern.sub(repl, text, timeout=timeout)
+
+    monkeypatch.setattr(redactor, "_rules", [(label, Stalling(), check)])
+    result = redactor.redact("mail alice@example.com or bob@example.com")
+    assert calls == 2
+    assert not result.failed
+    assert result.text == "mail [EMAIL] or [EMAIL]"
+    assert result.counts == {"EMAIL": 2}
+
+
+def test_a_pattern_that_times_out_twice_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    redactor = Redactor(RedactionConfig(builtins=("email",)))
+    ((label, _, check),) = redactor._rules
+    calls = 0
+
+    class Slow:
+        def sub(self, repl: Any, text: str, timeout: float) -> str:
+            nonlocal calls
+            calls += 1
+            raise TimeoutError("regex timed out")
+
+    monkeypatch.setattr(redactor, "_rules", [(label, Slow(), check)])
+    result = redactor.redact("alice@example.com")
+    assert calls == 2
     assert result.failed
     assert result.text == FAILED_PLACEHOLDER
 

@@ -132,9 +132,21 @@ class Redactor:
                 hits += 1
                 return placeholder
 
-            try:
-                text = pattern.sub(replace, text, timeout=self.config.timeout_seconds)
-            except TimeoutError:
+            # The timeout is wall-clock time, so it also trips when the process
+            # is merely descheduled (a loaded machine, a pause in another
+            # thread), even on a ten-character output. A pattern that is really
+            # slow on this text times out again; a stall does not repeat. One
+            # retry tells the two apart, at the cost of a second timeout only
+            # when redaction fails anyway. Hits from a timed-out attempt are
+            # dropped, since the retry substitutes from the same text.
+            for _ in range(2):
+                hits = 0
+                try:
+                    text = pattern.sub(replace, text, timeout=self.config.timeout_seconds)
+                    break
+                except TimeoutError:
+                    continue
+            else:
                 return Redaction(FAILED_PLACEHOLDER, {label: 1}, failed=True)
             if hits:
                 counts[label] = counts.get(label, 0) + hits
