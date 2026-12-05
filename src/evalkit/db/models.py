@@ -111,6 +111,40 @@ class Matrix(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
+class Tournament(Base):
+    """A Bradley-Terry tournament between completed runs of one dataset
+    (``evalkit.tournament``): who took part, the judge, the settings, every
+    comparison made so far and the standings they give. Written after each
+    batch, so an interrupted tournament keeps what it paid for."""
+
+    __tablename__ = "tournaments"
+    __table_args__ = (Index("ix_tournaments_label", "label", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    label: Mapped[str] = mapped_column(String(128), default="")
+    dataset_id: Mapped[int] = mapped_column(ForeignKey("datasets.id", ondelete="RESTRICT"))
+    # The candidate run ids, in the order the comparisons index them.
+    run_ids: Mapped[list[Any]] = mapped_column()
+    # The pairwise judge's identity (``evalkit.scorers.judge.judge_identity``).
+    judge: Mapped[dict[str, Any]] = mapped_column()
+    # alpha, budget, batch and seed.
+    settings: Mapped[dict[str, Any]] = mapped_column()
+    # running, completed or interrupted.
+    status: Mapped[str] = mapped_column(String(16), default="running")
+    # settled, budget or exhausted, once completed.
+    stop_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    comparisons: Mapped[int] = mapped_column(Integer, default=0)
+    # Comparisons the judge could not decide (refusal, failure, bad output).
+    void: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Double, default=0.0)
+    # One [a, b, case_id, value] per comparison, value being a's outcome in
+    # [0, 1], or null when void.
+    matches: Mapped[list[Any]] = mapped_column(default=list)
+    standings: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+
 class Run(Base):
     __tablename__ = "runs"
     __table_args__ = (

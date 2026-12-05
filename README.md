@@ -1183,6 +1183,51 @@ reports the decision, the cases not run and the cost they would have had. On
 a simulated 20-point drop over 400 pass/fail cases it stops after 147 cases
 on average. Exit codes are those of `evalkit gate`.
 
+### Ranking several runs
+
+`evalkit tournament` ranks two or more completed runs of the same dataset by
+asking a pairwise judge which of two outputs for one case is better, and
+spends its comparisons where the order is still in doubt:
+
+```console
+$ evalkit tournament label:haiku-low label:opus-high label:sonnet-med label:sonnet-low \
+    --judge pairwise.toml --seed 7
+tournament 80d46059622644bb882aa6b18689cd20  on qa v1  stopped: no cases left for the pairs not yet separated
+judge claude-opus-5-5 on anthropic  alpha 0.05  188 of 500 comparisons (0 void), batches of 8, seed 7, $0.1792
+
+rank  run                               label                strength            interval  win rate  games
+1     3423342d69f246f29ba40344e301544e  opus-high               +0.91      [+0.48, +1.34]     71.6%     67
+2     1b33c80b55664400816576000e6f26ac  sonnet-med              +0.20      [-0.10, +0.50]     51.8%    112
+3     1b75d81751e449f5ab3361cb7f978ac3  sonnet-low              -0.48      [-0.79, -0.16]     42.9%    113
+4     9556f1399b0e455fb8b3e0ce1f288ab4  haiku-low               -0.63      [-1.01, -0.26]     39.9%     84
+
+neighbours (separated at z >= 2.39):
+  1 over 2: P(win) 67.1%  z 2.65  separated
+  2 over 3: P(win) 66.3%  z 2.62  separated
+  3 over 4: P(win) 53.9%  z 0.67  not separated
+```
+
+`pairwise.toml` holds a `[judge]` table with `mode = "pairwise"` (the same
+table `evalkit calibrate --judge` reads). Each comparison asks the judge in
+both orders, so position bias becomes a tie. The strengths are a
+Bradley-Terry model fitted by minorise-maximise: the fitted chance that one
+run beats another on a random case is the logistic function of the
+difference in strength (`P(win)` above). Each batch of `--batch` comparisons
+(8 by default) goes to the pairs whose order is most uncertain, dealt
+round-robin so that two equally good runs never take the whole budget while
+other pairs are open. The tournament stops when every pair of neighbours in
+the ranking is separated (z at 1 - alpha / (2 (N - 1))), when `--budget`
+comparisons (500 by default) are spent, or when the pairs still open have no
+cases left. Each pair sees each case at most once, and a case one of the two
+runs failed on is skipped; two runs giving the same answer tie without a
+judge call. Verdicts go through the response cache, so running the same
+tournament again (same `--seed`) costs nothing. Every comparison and the
+standings are stored in the `tournaments` table after each batch, an
+interrupted tournament keeps what it paid for, and `evalkit tournament --show
+ID` prints a stored one. Over 200 simulated tournaments of six candidates
+whose neighbours win 62% of comparisons against each other, all 200 settle in
+the true order, after 814 comparisons on average (`tests/test_tournament.py`).
+
 ## Prompt registry
 
 Prompts can live in evalkit instead of in each config. Every push of a prompt
@@ -1294,6 +1339,7 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit plan BASE CAND [--effect [NAME=]E]... [--power P] [--cases N]` | From two pilot runs: the cases needed to detect a change with the given power, analytically and by simulation, and the minimum detectable effect. |
 | `evalkit gate BASE CAND [--allow-judge-change] [--by KEY] [--require-slice NAME]... [--any-slice] [--rules FILE]` | Same, and exit 1 if any gated metric is worse or a slice rule fails; exit 3 if a metric's judge changed, unless allowed. |
 | `evalkit gate-run BASE CONFIG [--batch N] [--alpha A] [--min-effect E] [--metric M]...` | Run the candidate config in random order against a completed baseline and stop as soon as a confidence sequence decides; exit 1 on a regression. |
+| `evalkit tournament RUN RUN [RUN]... --judge FILE [--budget N] [--batch N] [--alpha A] [--seed S]` | Rank completed runs of one dataset by pairwise judging, choosing the next pairs by uncertainty; `--show ID` prints a stored tournament. |
 | `evalkit report matrix MATRIX [--metric M] [--latency p50\|p95]` | A matrix's variants, their cost/quality/latency frontier and paired steps along it. |
 | `evalkit report rag RUN [--threshold [NAME=]V]... [--limit N]` | Each failing case of a RAG run attributed to a retrieval miss, an unsupported answer or ignored context. |
 | `evalkit report samples RUN [--metric M]... [--limit N]` | A run with `samples` above 1: pass@k, pass^k, consistency, the two-level interval and every unstable case. |
@@ -1424,6 +1470,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Power analysis | `tests/test_power.py` checks sizes and minimum detectable effects against values worked out by hand (289 cases for a 5-point drop at SD 0.3, 638 when `--min-effect 0.04` binds), the MDE as the exact inverse of the size (Hypothesis), and the simulated gate against the real one: identical decisions up to 16 pairs, ties included, and at least 98% agreement above. At the planned size 1,000 fresh comparisons decided by the real permutation test detect the planted drop 79.6% (smooth scores), 79.5% (pass/fail, 253 cases) and 79.4% (`--min-effect` binding) of the time, and the MDE at 150 pairs is detected 79.9% of the time, all within 3 points of 80%. Without the tie correction the pass/fail plan says 234 cases, which the real gate detects 76.6% of the time. |
 | Sequential gates | `tests/test_sequential.py` checks the confidence sequence against a value worked out by hand (all-zero differences: half-width 4 log(40) / t, 0.1476 at 100 cases) and against a from-scratch implementation of the formula (Hypothesis). Over 1,000 simulated null runs of 400 pass/fail cases, looked at every 20, the gate fails 0.1% (the bound is 5%); continuous scores and three metrics sharing alpha stay within it too, while a 5% z-test checked at the same looks fails 26.2%. A 20-point drop is caught in all of 200 runs, after 147 cases on average. Arrival order never changes the verdict (Hypothesis). Through the runner, a broken candidate stops early as `stopped_early` with its savings recorded, at the same checkpoint and intervals that its full results give offline; an equal candidate runs every case and passes; a refused gate leaves only a cancelled, unexecuted run. |
 | Repeated samples | `tests/test_repeated.py` checks pass@k and pass^k against the binomial formulas in exact fractions for every n up to 12, values worked out by hand (2 passes in 5: pass@2 0.7, pass^2 0.1) and their unbiasedness (the expected estimate over Binomial(n, p) is exactly 1 - (1 - p)^k and p^k, while plugging in c / n is biased), and stays finite at 1,000 samples. Consistency matches a brute-force pair count (Hypothesis) and equals the agreement rate for pass/fail. The two-level bootstrap equals the ordinary one with one sample per case, never mixes samples across cases, and over 300 simulated runs covers the true mean 96.7% of the time for a nominal 95%, where pooling the samples as independent cases covers 78.7%; the paired form covers zero for equal systems and is far narrower than two independent intervals. `tests/test_samples.py` runs `samples = 3` and 4 through the runner: every (case, sample) is executed and saved exactly once, also after a drain and resume and with two runners sharing the run; leases put every first sample before any second; each sample has its own cache entry, a rerun replays all of them and sample 0 keys equal the keys from before samples existed; batch mode sends one request per sample; score arrays and comparisons use per-case means; migration 0020 upgrades and downgrades with data. `tests/test_sample_summary.py` checks that a sampled run's summary equals `evalkit.repeated` over the scores read straight from its result rows, whether completed, still running or recompacted after 0021, and at another resample count; that `evalkit run verify` catches and repairs a tampered sample matrix or summary; that the paired two-level interval in a comparison equals the bootstrap over matrices built from the rows, for two sampled runs, a sampled and a single-sample run, and two dataset versions; that large runs fall back to the case bootstrap and say so; and the CLI, API and migration 0021. |
+| Tournaments | `tests/test_tournament.py` checks the Bradley-Terry fit against values worked out by hand (3 wins in 4 plus the virtual tie: strengths +-log(7/3)/2, and the standard error of their difference 1/sqrt(5 x 0.7 x 0.3)), that it solves the score equations from any start (Hypothesis), and that every accelerated MM cycle increases the likelihood. Batches are dealt evenly over the open pairs, never repeat a case for a pair and skip cases a run has no output for; the budget stop is exact, void verdicts count against it, a pair of equal candidates does not hold up the others, and a tournament stops `exhausted` when its open pairs run out of cases. Over 200 simulated tournaments of six candidates (neighbours 62% to 38%, 10% judge ties, shuffled indexes) all 200 settle in the true order. Over stored runs with a content-aware fake judge it ranks three runs correctly, stores and replays every comparison, reruns free from the verdict cache, ties identical answers without a judge call, and keeps an interrupted tournament's comparisons; the CLI is tested end to end. |
 | Hashing and redaction | Hypothesis: the dataset hash ignores key order, whitespace and line order but changes with any field; generated emails and Luhn-valid card numbers are always removed; redaction is idempotent. A catastrophic regex is stopped by its time limit. |
 | Worker daemons | On PostgreSQL, an API that only queues and four `evalkit worker` processes share an 800-case run; one is SIGKILLed and the others finish it with every case recorded once. A cancel reaches workers by notification in well under the 20 s their heartbeat would take, a SIGTERMed worker exits 0 after handing its cases to the other, and eight threads taking slots at once on a run capped at three get exactly three. In-process tests cover priority order, caps, drains that finish in-flight cases and drains that time out. |
 | Crash safety | A CLI run on PostgreSQL is killed with SIGKILL mid-run; a resume joins at once and takes the dead process's cases over when their leases expire, with every case recorded exactly once. Four processes share one run on PostgreSQL and one is SIGKILLed: the other three finish it, each case recorded and paid for once. Eight threads claiming at once get disjoint batches. In-process tests interrupt runs, take cases over from under a running process (its late results are refused) and check that finished work is saved and not repeated. |
@@ -1509,6 +1556,7 @@ src/evalkit/stats.py       bootstrap, permutation test, effect size, Holm, MDE p
 src/evalkit/power.py       pilot noise, sizes and minimum detectable effects, the simulated gate
 src/evalkit/sequential.py  empirical-Bernstein confidence sequences, checkpoints, random case order
 src/evalkit/gate_run.py    evalkit gate-run: execute a candidate and stop it when the gate decides
+src/evalkit/tournament.py  Bradley-Terry tournaments: MM fit, uncertainty-driven pairs, budget stop
 src/evalkit/aggregates.py  per-run aggregates, latency histograms, score arrays, run verify
 src/evalkit/report.py      run summaries and comparisons
 src/evalkit/slices.py      per-slice comparisons (tag, split, metadata), Holm over slices, slice gate rules

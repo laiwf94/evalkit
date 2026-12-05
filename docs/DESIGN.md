@@ -1897,6 +1897,102 @@ one-column matrix. The verdict, the reported interval and the MDE stay on
 the case means, so the gate decides the same way with or without samples
 being resampled.
 
+### Tournaments
+
+`evalkit compare` answers "is B better than A" with every case scored by
+both. With six candidates that is fifteen comparisons of whole runs, and a
+pairwise judge on every case of every pair is the most expensive way to
+rank them. `evalkit tournament` (`evalkit.tournament`) asks the judge about
+one case of one pair at a time and stops when the order is clear.
+
+The unit. One comparison is one case and two completed runs: the pairwise
+judge sees both outputs, in both orders (`LLMJudge.compare`, the same two
+calls and position-swap rule as the reference-pairwise scorer, which now
+calls it with the reference as the second answer, so its prompts and cache
+keys are unchanged). The outcome for the first run is 1, 0.75, 0.5, 0.25 or
+0. A case either run has no output for (an error, a missing result) is not a
+comparison of the two systems and is skipped. Two identical outputs are a tie
+by definition and cost no call. Runs must be completed, on the same dataset
+content, with one sample per case.
+
+The model. Bradley-Terry, with ties as half a win each (the standard
+treatment; Davidson's tie parameter would add a parameter the selection rule
+does not need). Strengths are fitted by Hunter's minorise-maximise
+iteration, p_i <- W_i / sum_j n_ij / (p_i + p_j), which increases the
+likelihood every step and needs no step size or line search. Plain MM
+converges linearly and slowly when strengths are far apart (about 80 steps
+per refit in the simulations), so it is wrapped in SQUAREM (Varadhan and
+Roland 2008, scheme S3): two MM steps give a direction, the extrapolated
+point gets one more MM step, and it is kept only if its likelihood is at
+least that of the two plain steps. That cut refits to about nine cycles and
+keeps the monotone-likelihood property, which the tests check cycle by
+cycle. Each refit starts from the previous strengths.
+
+The prior. Every pair gets one virtual game, split as a tie. Without it a
+run that has won all its games has an infinite strength, the maximum
+likelihood does not exist, and the covariance below is singular until the
+comparison graph is connected. With it the fit is unique from the first
+comparison and every pair has positive information. One game among hundreds
+shrinks the strengths very slightly towards each other, which makes the
+stop rule a little more conservative, not less.
+
+The uncertainty. The covariance of the centred log-strengths is the
+pseudo-inverse of the Fisher information, a graph Laplacian weighted by
+n_ij pi_ij (1 - pi_ij) (O(N^3), 0.2 ms at 32 candidates). The standard error
+of a difference, C_ii + C_jj - 2 C_ij, does not depend on the centring.
+These are Wald intervals on adaptively collected data, so they are not
+exact. The tournament's claim is therefore an empirical one, checked by
+simulation rather than derived: at the defaults, six candidates whose
+neighbours win 62% to 38% (10% of verdicts ties) come out in the true order
+in 200 of 200 simulated tournaments, all settled, after 814 comparisons on
+average (median 810, 95th percentile 1,000). Task 8 of week 6 adds the
+broken variants that must fail the same suites.
+
+The choice of pairs. Neighbours in the current ranking decide whether the
+order is right, but a three-way near tie involves non-neighbours too, so the
+candidates for the next batch are all pairs not yet separated, ranked by
+Phi(-|d| / se), the normal-approximation chance that their current order is
+wrong; ties in that are broken by fewer games and then by a random key from
+the seed. The batch is dealt round-robin over that list: one comparison to
+each pair, then a second, until it is full. A first version gave each pair
+at most one comparison per batch; once a single pair was left open that made
+every batch one comparison long, which in a real run means one judge call at
+a time, and a refit per comparison. Round-robin keeps batches full and still
+stops a pair of equal candidates (which never separate) from taking the
+whole budget while other pairs are open.
+
+The cases. All cases are permuted once from the seed, and each pair walks the
+permutation from its own random offset. A pair therefore never sees a case
+twice, different pairs mostly see different cases at the same time, and the
+state is one permutation plus a pointer per pair: O(cases + N^2) memory,
+plus an N x cases availability bitmap (3.2 MB at 32 runs of 100,000 cases),
+instead of a shuffled list per pair.
+
+The stop. Settled: every pair of neighbours has |d| / se at or above the z
+of 1 - alpha / (2 (N - 1)), a two-sided Bonferroni over the N - 1
+neighbours. Budget: `--budget` comparisons have been made (void verdicts
+included, since they were paid for); the last batch is trimmed so the budget
+is exact. Exhausted: the open pairs have no cases left. The engine is pure and
+deterministic for a seed and a sequence of outcomes, so the simulations run
+the same code as the command.
+
+Storage. One `tournaments` row (migration 0022): the run ids in candidate
+order, the judge's identity, alpha, budget, batch and seed, every comparison
+as `[a, b, case_id, value]` (value null when void), the standings and
+neighbour gaps, the stop reason, the comparison and void counts and the cost.
+It is written after every batch, so an interrupted tournament (status
+`interrupted`) keeps every comparison it paid for. Verdicts are in the
+response cache under the judge's fingerprint, so a rerun with the same seed
+replays every comparison for nothing; within one tournament, two runs that
+gave the same answer share cache entries for a third run's comparisons with
+them. The stored comparisons refit to the stored standings (`replay`), since
+the maximum is unique whatever batches the comparisons arrived in.
+
+What a tournament costs to run, apart from the judge: a refit and covariance
+at 32 candidates take 0.4 ms and 0.2 ms, and a 64-comparison step at 32
+candidates under 2 ms. A comparison budget is the only limit for now; a cost
+limit (`--max-cost`) is the next task of week 6.
+
 ### Slices
 
 A regression confined to one category is diluted by every other case: in the
@@ -2004,6 +2100,7 @@ the whole-dataset test, and in 500 slices 12.0 s; 10,000 cases in 20 slices,
 | Retry-After honoured | up to 120 s by default | |
 | Judge `max_tokens` | 256-16,000 | |
 | Calibration items | 5,000 | |
+| Tournament | 2-32 runs, budget 1-20,000 comparisons, batch 1-256 | Every comparison is stored in the tournament's row: 20,000 with short case ids are about 0.5 MB of JSON. |
 | Failure clustering | 5,000 cases by default, 50,000 max; k up to 50; 20 cases shown per cluster name | Vectors are held in memory as float32: 50,000 at 1536 dimensions is 293 MiB. |
 | Seed documents per generation | 10,000; 1 MiB per file, 20,000 characters per request | |
 | Cases per generation request | 50 (`per_document`, `per_call`); 100,000 per generation | |

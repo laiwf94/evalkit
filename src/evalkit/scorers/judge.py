@@ -282,12 +282,20 @@ class LLMJudge(Scorer):
                 parts.append(f"<reference>\n{_text(case.expected)}\n</reference>")
             parts.append(f"<response>\n{output}\n</response>")
             return ["\n\n".join(parts)]
-        reference = _text(case.expected)
+        return self.pair_prompts(case, output, _text(case.expected))
 
-        def pair(a: str, b: str) -> str:
-            return f"{task}\n\n<response_a>\n{a}\n</response_a>\n\n<response_b>\n{b}\n</response_b>"
+    def pair_prompts(self, case: Case, a: str, b: str) -> list[str]:
+        """The two user messages of a pairwise comparison of ``a`` with ``b``:
+        ``a`` shown first, then ``b`` shown first."""
+        task = f"<task>\n{_text(case.input)}\n</task>"
 
-        return [pair(output, reference), pair(reference, output)]
+        def pair(first: str, second: str) -> str:
+            return (
+                f"{task}\n\n<response_a>\n{first}\n</response_a>"
+                f"\n\n<response_b>\n{second}\n</response_b>"
+            )
+
+        return [pair(a, b), pair(b, a)]
 
     async def _rubric(self, case: Case, output: str) -> Judgement:
         (prompt,) = self.prompts(case, output)
@@ -317,7 +325,13 @@ class LLMJudge(Scorer):
     async def _pairwise(self, case: Case, output: str) -> Judgement:
         if case.expected is None:
             return Judgement(None, None, "pairwise judging needs a reference answer")
-        a_first_prompt, b_first_prompt = self.prompts(case, output)
+        return await self.compare(case, output, _text(case.expected), against="reference")
+
+    async def compare(self, case: Case, a: str, b: str, *, against: str = "B") -> Judgement:
+        """Judge ``a`` against ``b`` on ``case``, once in each order: the value is
+        ``a``'s mean outcome (win 1, tie 0.5, loss 0) over the two orders.
+        ``against`` names ``b`` in the detail."""
+        a_first_prompt, b_first_prompt = self.pair_prompts(case, a, b)
         try:
             first, second = await asyncio.gather(
                 self._call(a_first_prompt, PAIRWISE_SCHEMA),
@@ -333,13 +347,13 @@ class LLMJudge(Scorer):
         for verdict in (a_first, b_first):
             if isinstance(verdict, str):
                 return Judgement(None, None, verdict, tokens_in, tokens_out, cost)
-        # The response is A in the first call and B in the second.
+        # ``a`` is A in the first call and B in the second.
         outcome = {"A": 1.0, "tie": 0.5, "B": 0.0}
         as_a = outcome[a_first.winner]
         as_b = 1.0 - outcome[b_first.winner]
         value = (as_a + as_b) / 2
         note = "" if as_a == as_b else " (verdict changed with order)"
-        detail = f"{pair_label(value)} vs reference{note}: {a_first.reasoning}"
+        detail = f"{pair_label(value)} vs {against}{note}: {a_first.reasoning}"
         return Judgement(value, pair_label(value), detail, tokens_in, tokens_out, cost)
 
 

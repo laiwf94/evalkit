@@ -71,6 +71,20 @@ product from week 5 (#26).
   scored samples (10,000 over both runs of a comparison) the case bootstrap
   of case means stands in for the two-level interval, and the summary says
   so.
+- Tournaments (week 6, #27): `evalkit tournament RUN RUN [RUN]... --judge
+  FILE` ranks 2 to 32 completed runs of one dataset with a pairwise judge.
+  Each comparison is one case judged in both orders; strengths are a
+  Bradley-Terry model fitted by minorise-maximise (SQUAREM-accelerated, one
+  virtual tie per pair as a prior), with Wald intervals from the Fisher
+  information. Each batch goes to the pairs whose order is most uncertain,
+  dealt round-robin; the tournament stops when every pair of neighbours is
+  separated (Bonferroni over N - 1), at `--budget` comparisons, or when the
+  open pairs run out of cases. Cases either run failed on are skipped and
+  identical answers tie without a judge call. Every comparison and the
+  standings are kept in the new `tournaments` table (migration 0022) after
+  each batch; `--show ID` prints one. `LLMJudge.compare` judges any two
+  answers in both orders; the reference-pairwise scorer now uses it, with
+  unchanged prompts and cache keys.
 - Cost estimates from token counts, per-provider rate limits and retries that
   honour Retry-After.
 - The CLI, an HTTP API with bearer tokens, Prometheus metrics, JSON logs with

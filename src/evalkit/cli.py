@@ -152,6 +152,7 @@ from evalkit.scorers.calibration import (
 )
 from evalkit.scorers.registry import (
     AnyJudgeSpec,
+    JudgeSpec,
     SemanticSimilaritySpec,
     judge_from_spec,
     similarity_from_spec,
@@ -170,6 +171,14 @@ from evalkit.tools.sandbox import (
     record,
     sandbox_identity,
 )
+from evalkit.tournament import (
+    DEFAULT_ALPHA,
+    DEFAULT_BUDGET,
+    TournamentReport,
+    get_tournament,
+    run_tournament,
+)
+from evalkit.tournament import DEFAULT_BATCH as TOURNAMENT_BATCH
 from evalkit.worker import Worker, listen_url
 
 VERIFY = "verify"
@@ -177,6 +186,7 @@ EXIT_OK, EXIT_REGRESSION, EXIT_INPUT, EXIT_UNUSABLE, EXIT_INTERRUPTED = 0, 1, 2,
 MAX_CONFIG_BYTES = 1024 * 1024
 JUDGE_SPEC: TypeAdapter[AnyJudgeSpec] = TypeAdapter(AnyJudgeSpec)
 SIMILARITY_SPEC: TypeAdapter[SemanticSimilaritySpec] = TypeAdapter(SemanticSimilaritySpec)
+PAIR_JUDGE_SPEC: TypeAdapter[JudgeSpec] = TypeAdapter(JudgeSpec)
 
 
 class CliError(Exception):
@@ -767,6 +777,53 @@ async def _calibrate_threshold(args: argparse.Namespace, app: App) -> int:
     return EXIT_OK
 
 
+async def cmd_tournament(args: argparse.Namespace, app: App) -> int:
+    """``evalkit tournament RUN RUN [RUN ...] --judge FILE``: rank completed runs
+    by pairwise judging, choosing each next pair by uncertainty; or
+    ``--show ID`` for a stored tournament."""
+    if args.show is not None:
+        if args.runs or args.judge is not None:
+            raise CliError("--show takes no runs and no --judge", EXIT_INPUT)
+        with app.sessions() as session:
+            stored = get_tournament(session, args.show)
+        _emit(app.out, stored, args.json, _format_tournament)
+        return EXIT_OK
+    if args.judge is None:
+        raise CliError("a tournament needs --judge FILE (a pairwise [judge] table)", EXIT_INPUT)
+    if len(args.runs) < 2:
+        raise CliError("a tournament needs at least two runs", EXIT_INPUT)
+    raw = _read_toml(Path(args.judge))
+    table = raw.get("judge")
+    if not isinstance(table, dict):
+        raise CliError(f"{args.judge} has no [judge] table", EXIT_INPUT)
+    try:
+        spec = PAIR_JUDGE_SPEC.validate_python({"type": "judge", **table})
+    except ValidationError as exc:
+        raise CliError(f"{args.judge}: {_describe(exc)}", EXIT_INPUT) from None
+    if spec.mode != "pairwise":
+        raise CliError(f'{args.judge}: a tournament needs mode = "pairwise"', EXIT_INPUT)
+    judge = judge_from_spec(spec, app.providers())
+    judge.cache = VerdictStore(app.sessions)
+    with app.sessions() as session:
+        run_ids = [resolve_run(session, ref) for ref in args.runs]
+    try:
+        report = await run_tournament(
+            app.sessions,
+            judge,
+            run_ids,
+            label=args.label or "",
+            alpha=args.alpha,
+            budget=args.budget,
+            batch=args.batch,
+            seed=args.seed,
+        )
+    except asyncio.CancelledError:
+        _err("interrupted; the comparisons made so far are stored")
+        return EXIT_INTERRUPTED
+    _emit(app.out, report, args.json, _format_tournament)
+    return EXIT_OK
+
+
 async def cmd_dataset(args: argparse.Namespace, app: App) -> int:
     with app.sessions() as session:
         if args.dataset_command == "import":
@@ -1272,6 +1329,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="cross-validation folds for a threshold sweep (0 for none)",
     )
     cal.set_defaults(handler=cmd_calibrate)
+    _add_tournament_command(sub, with_json)
 
     _add_prompt_commands(sub)
     _add_generate_commands(sub)
@@ -1281,6 +1339,31 @@ def build_parser() -> argparse.ArgumentParser:
     _add_agent_commands(sub)
     sub.add_parser("serve", help="run the HTTP API (EVALKIT_HOST, EVALKIT_PORT)")
     return parser
+
+
+def _add_tournament_command(
+    sub: Any, with_json: Callable[[argparse.ArgumentParser], argparse.ArgumentParser]
+) -> None:
+    tour = with_json(sub.add_parser("tournament", help="rank completed runs with a pairwise judge"))
+    tour.add_argument("runs", nargs="*", help="two or more run ids or label:NAME")
+    tour.add_argument("--judge", help="TOML file with a pairwise [judge] table")
+    tour.add_argument("--show", metavar="ID", help="print a stored tournament")
+    tour.add_argument("--label", help="label the tournament")
+    tour.add_argument("--alpha", type=float, default=DEFAULT_ALPHA)
+    tour.add_argument(
+        "--budget",
+        type=int,
+        default=DEFAULT_BUDGET,
+        help=f"most comparisons to make (default {DEFAULT_BUDGET})",
+    )
+    tour.add_argument(
+        "--batch",
+        type=int,
+        default=TOURNAMENT_BATCH,
+        help=f"comparisons judged between refits (default {TOURNAMENT_BATCH})",
+    )
+    tour.add_argument("--seed", type=int, help="seed for case order and tie-breaks")
+    tour.set_defaults(handler=cmd_tournament)
 
 
 def _add_compare_commands(
@@ -1760,6 +1843,8 @@ def _extra(value: Any) -> dict[str, Any]:
         return {"passed": value.passed, "failures": value.failures}
     if isinstance(value, MatrixReport):
         return {"complete": value.complete, "frontier": value.frontier}
+    if isinstance(value, TournamentReport):
+        return {"order": value.order}
     if hasattr(value, "max_total_cost_usd"):
         return {"max_total_cost_usd": value.max_total_cost_usd}
     return {}
@@ -1976,6 +2061,43 @@ def _format_gate_run(r: GateRunReport) -> str:
         lines += ["", "PASS: no regression" + ("" if decided else " (no detectable change)")]
     else:
         lines += ["", "UNDECIDED: the run stopped before a verdict"]
+    return "\n".join(lines) + "\n"
+
+
+def _format_tournament(r: TournamentReport) -> str:
+    judge = r.judge
+    stop = {
+        "settled": "settled: every neighbour separated",
+        "budget": "stopped: comparison budget spent",
+        "exhausted": "stopped: no cases left for the pairs not yet separated",
+    }
+    state = stop.get(r.stop_reason or "", r.status)
+    lines = [
+        f"tournament {r.id}{f'  {r.label}' if r.label else ''}  on {r.dataset} "
+        f"v{r.dataset_version}  {state}",
+        f"judge {judge.get('model')} on {judge.get('provider')}  alpha {r.alpha:g}  "
+        f"{r.comparisons} of {r.budget} comparisons ({r.void} void), "
+        f"batches of {r.batch}, seed {r.seed}, ${r.cost_usd:.4f}",
+        "",
+        f"{'rank':<6}{'run':<34}{'label':<20}{'strength':>9}{'interval':>20}"
+        f"{'win rate':>10}{'games':>7}",
+    ]
+    for s in r.standings:
+        c = r.candidates[s.candidate]
+        interval = f"[{s.low:+.2f}, {s.high:+.2f}]"
+        lines.append(
+            f"{s.rank:<6}{c.run_id:<34}{c.label[:19]:<20}{s.strength:>+9.2f}{interval:>20}"
+            f"{_pct(s.win_rate):>10}{s.games:>7}"
+        )
+    if r.gaps:
+        lines += ["", f"neighbours (separated at z >= {r.separation_z:.2f}):"]
+    for g in r.gaps:
+        above = r.order.index(r.candidates[g.above].run_id) + 1
+        verdict = "separated" if g.separated else "not separated"
+        lines.append(
+            f"  {above} over {above + 1}: P(win) {g.win_probability * 100:.1f}%  "
+            f"z {g.z:.2f}  {verdict}"
+        )
     return "\n".join(lines) + "\n"
 
 
