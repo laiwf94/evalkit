@@ -1,6 +1,6 @@
 """Tournaments: the Bradley-Terry fit against values worked out by hand and its
 score equations, the MM iteration's monotone likelihood, the covariance of a
-two-candidate fit, pair selection and the three stops, a Monte Carlo check
+two-candidate fit, pair selection, the three stops and the cost limit, a Monte Carlo check
 that six simulated candidates come out in their true order in at least 95% of
 200 trials, ``run_tournament`` over stored runs with a content-aware fake
 judge (storage, replay, the verdict cache, void and interrupted
@@ -36,6 +36,7 @@ from evalkit.tournament import (
     PRIOR_GAMES,
     Engine,
     Match,
+    affordable,
     covariance,
     difference_se,
     fit_bradley_terry,
@@ -219,6 +220,30 @@ def test_budget_stop_is_exact() -> None:
     assert stop == "budget"
     assert engine.comparisons == 21
     assert engine.next_batch() == []
+
+
+def test_affordable_comparisons_under_a_cost_limit() -> None:
+    # Nothing paid yet: one at a time, until a comparison has cost something.
+    assert affordable(1.0, 0.0, 0.0) == 1
+    assert affordable(1.0, 0.4, 0.0) == 1
+    # Then what is left, at the dearest comparison so far.
+    assert affordable(1.0, 0.3, 0.2) == 3
+    assert affordable(1.0, 0.85, 0.2) == 0
+    assert affordable(1.0, 1.0, 0.0) == 0
+    assert affordable(1.0, 1.2, 0.1) == 0
+
+
+def test_a_cost_limit_cuts_batches_and_stops() -> None:
+    engine = Engine(4, everything(4, 500), budget=100, batch=8, seed=0)
+    assert len(engine.next_batch(3)) == 3
+    assert len(engine.next_batch(50)) == 8  # never more than a batch
+    assert engine.stop_reason is None
+    assert engine.next_batch(0) == []
+    assert engine.stop_reason == "max_cost"
+    assert engine.next_batch(10) == []  # stopped for good
+    # The comparison budget still comes first.
+    small = Engine(4, everything(4, 500), budget=2, batch=8, seed=0)
+    assert len(small.next_batch(5)) == 2
 
 
 def test_exhausted_when_unseparated_pairs_run_out_of_cases() -> None:
@@ -406,7 +431,13 @@ def test_a_tournament_ranks_stored_runs(sessions: sessionmaker[Session], dataset
         assert (row.status, row.stop_reason, row.label) == ("completed", "settled", "nightly")
         assert row.finished_at is not None
         assert len(row.matches) == report.comparisons
-        assert row.settings == {"alpha": 0.05, "budget": 400, "batch": 6, "seed": 11}
+        assert row.settings == {
+            "alpha": 0.05,
+            "budget": 400,
+            "batch": 6,
+            "seed": 11,
+            "max_cost": None,
+        }
         outputs = {
             (r.run_id, r.case_id): r.output for r in s.query(Result).filter(Result.run_id.in_(ids))
         }
@@ -500,6 +531,86 @@ def test_an_interrupted_tournament_keeps_its_comparisons(
         assert len(row.matches) == row.comparisons == 4
         assert all(m[3] == 0.5 for m in row.matches)  # two wrong answers tie
         assert get_tournament(s, row.id).status == "interrupted"
+
+
+def test_a_cost_limit_stops_with_the_standings_it_bought(
+    sessions: sessionmaker[Session], dataset: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = make_runs(sessions, [("a", 0.5), ("b", 0.55), ("c", 0.6)])
+    # Every judge call has the same usage, so every judged comparison (two calls)
+    # costs the same; identical answers tie for free.
+    fake = FakeAnthropic()
+    fake.default = correctness_judge
+    full = asyncio.run(run_tournament(sessions, pair_judge(fake), ids, budget=40, seed=3))
+    each = full.cost_usd / (len(fake.requests) / 2)
+    assert each > 0
+
+    sizes: list[int] = []
+    original = Engine.next_batch
+
+    def watched(self: Engine, affordable: int | None = None) -> list[Match]:
+        batch = original(self, affordable)
+        sizes.append(len(batch))
+        return batch
+
+    monkeypatch.setattr(Engine, "next_batch", watched)
+    limit = 10.5 * each
+    fake = FakeAnthropic()
+    fake.default = correctness_judge
+    report = asyncio.run(
+        run_tournament(sessions, pair_judge(fake), ids, budget=400, seed=3, max_cost=limit)
+    )
+    assert report.stop_reason == "max_cost"
+    assert report.max_cost == limit
+    # Stopped when not one more comparison fitted, and never past the limit.
+    assert limit - each < report.cost_usd <= limit
+    assert len(fake.requests) == 2 * 10
+    assert report.comparisons < 400
+    # The first comparison goes alone (no cost known yet); after that every batch
+    # is what the rest of the limit pays for at the dearest comparison so far.
+    assert sizes[0] == 1
+    assert sizes[-1] == 0
+    assert all(n <= 8 for n in sizes)
+    # The standings at the stop are reported and stored with their intervals.
+    assert len(report.standings) == 3
+    assert all(st.low < st.strength < st.high for st in report.standings)
+    assert len(report.gaps) == 2
+    with sessions() as s:
+        row = s.get_one(Tournament, report.id)
+        assert (row.status, row.stop_reason) == ("completed", "max_cost")
+        assert row.settings["max_cost"] == limit
+        stored = get_tournament(s, report.id)
+    assert stored.max_cost == limit
+    assert stored.standings == report.standings
+    assert "stopped: cost limit of $" in cli._format_tournament(stored)
+    assert f" of ${limit:.4f}" in cli._format_tournament(stored)
+
+    for bad in (0.0, -1.0, math.inf, math.nan):
+        with pytest.raises(InvalidInputError, match="max_cost"):
+            asyncio.run(run_tournament(sessions, pair_judge(fake), ids, max_cost=bad))
+
+
+def test_free_comparisons_under_a_cost_limit_go_one_at_a_time(
+    sessions: sessionmaker[Session], dataset: str
+) -> None:
+    # Served from the verdict cache, nothing costs anything: comparisons go one
+    # at a time, the limit is never reached, and the tournament ends for its own
+    # reasons. Two candidates are one pair walking one seeded case order, so the
+    # rerun asks for exactly the verdicts the first run paid for.
+    ids = make_runs(sessions, [("weak", 0.2), ("best", 0.95)])
+    fake = FakeAnthropic()
+    fake.default = correctness_judge
+    judge = pair_judge(fake)
+    judge.cache = VerdictStore(sessions)
+    first = asyncio.run(run_tournament(sessions, judge, ids, budget=60, seed=5))
+    before = len(fake.requests)
+    again = asyncio.run(
+        run_tournament(sessions, judge, ids, budget=60, seed=5, max_cost=first.cost_usd / 100)
+    )
+    assert again.cost_usd == 0.0
+    assert again.stop_reason in {"settled", "budget", "exhausted"}
+    assert again.order == first.order
+    assert len(fake.requests) == before
 
 
 def test_tournament_preconditions(sessions: sessionmaker[Session], dataset: str) -> None:
@@ -608,6 +719,7 @@ def test_cli_tournament(
         (["RUN_A", "RUN_B", "--judge", "EMPTY"], "no [judge] table"),
         (["RUN_A", "RUN_B", "--judge", "BAD"], "rubric"),
         (["RUN_A", "RUN_B", "--judge", "JUDGE", "--budget", "0"], "budget"),
+        (["RUN_A", "RUN_B", "--judge", "JUDGE", "--max-cost", "0"], "max_cost"),
         (["--show", "missing"], "not found"),
     ],
 )

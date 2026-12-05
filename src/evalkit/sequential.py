@@ -51,6 +51,10 @@ flight when the stop arrived is the only thing timing changes.
 * The run also stops, passing, once every metric's interval lies above
   ``-min_effect``: no regression the team cares about is still possible. With
   ``min_effect = 0`` that needs every metric to be better.
+* A run stopped by a cost limit (``evalkit gate-run --max-cost``) takes one
+  more look at the prefix it had read (``look_now``). That look is as valid
+  as the checkpoints, so it may still decide; when it does not, the run is
+  undecided and its intervals are what the money bought.
 * A run that reaches the end undecided passes with "no detectable change",
   judged by the same sequence. The procedure as a whole then has a false
   alarm rate of at most alpha. Running the fixed-size ``evalkit gate`` on the
@@ -257,6 +261,23 @@ class SequentialGate:
                 if self.decided is None and look.decision is not None:
                     self.decided = look
         return passed
+
+    def look_now(self) -> Look | None:
+        """A checkpoint at the prefix read so far, for a run stopped between
+        checkpoints (a cost limit): the intervals it reached. The sequence holds
+        at every sample size at once, so this extra look keeps the false alarm
+        bound, and a decision it takes counts like any other. Returns the
+        last checkpoint when the prefix is already at one, and None before any
+        case was read."""
+        if self.prefix == 0:
+            return None
+        if self.looks and self.looks[-1].cases == self.prefix:
+            return self.looks[-1]
+        look = self._look()
+        self.looks.append(look)
+        if self.decided is None and look.decision is not None:
+            self.decided = look
+        return look
 
     @property
     def final(self) -> Look | None:

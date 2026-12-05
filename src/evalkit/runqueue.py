@@ -57,7 +57,8 @@ from evalkit.errors import ConflictError, NotFoundError
 
 CHANNEL = "evalkit_runs"
 JOINABLE = ("queued", "running")
-# A run stopped early by a sequential gate is decided: it is never resumed.
+# A run a sequential gate stopped early (decided, or at its cost limit) is
+# over: it is never resumed.
 FINAL = ("completed", "cancelled", "stopped_early")
 # Statuses a resume puts back in the queue.
 REQUEUEABLE = ("pending", "interrupted", "failed")

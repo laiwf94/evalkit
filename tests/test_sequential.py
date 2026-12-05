@@ -3,13 +3,15 @@ worked out by hand and a from-scratch reimplementation, Monte Carlo checks of
 its false alarm rate over 1,000 simulated null runs (and of what peeking with
 a fixed-size test does instead), early stopping on a broken candidate, the
 checkpoint rules, random case order in the runner, ``gate_run`` end to end
-with a ``stopped_early`` run and its recorded savings, and ``evalkit gate-run``."""
+with a ``stopped_early`` run and its recorded savings, cost limits and the
+look taken where one stops a run, and ``evalkit gate-run``."""
 
 import asyncio
 import io
 import itertools
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,8 @@ from evalkit.report import summarize
 from evalkit.runner import Runner
 from evalkit.runspec import RunConfig
 from evalkit.sequential import ConfidenceSequence, SequentialGate, random_order
+from evalkit.targets.base import Generation
+from evalkit.targets.fake import FakeTarget
 
 N_CASES = 400
 
@@ -357,6 +361,42 @@ def test_settings_and_scores_are_checked() -> None:
     assert gate.final is None
 
 
+def test_a_look_between_checkpoints_reports_and_may_decide() -> None:
+    order = [f"c{i}" for i in range(100)]
+    gate = SequentialGate(order, {"m": dict.fromkeys(order, 1.0)}, batch=1000)
+    assert gate.look_now() is None  # nothing read yet
+    for c in order[:60]:
+        gate.observe(c, {"m": 0.0})
+    assert gate.advance() == []  # the only checkpoint is at the end
+    look = gate.look_now()
+    assert look is not None
+    assert look.cases == 60
+    assert look.decision == "fail"
+    assert gate.decided is look
+    assert gate.final is look
+    assert gate.looks == [look]
+    # Its interval is the sequence's after those 60 differences.
+    cs = ConfidenceSequence(0.05)
+    for _ in range(60):
+        cs.update(-1.0)
+    assert (look.metrics[0].low, look.metrics[0].high) == cs.interval
+    # Asked again at the same prefix, it is the same look.
+    assert gate.look_now() is look
+    assert len(gate.looks) == 1
+
+
+def test_a_look_at_a_checkpoint_is_that_checkpoint() -> None:
+    order = [f"c{i}" for i in range(40)]
+    gate = SequentialGate(order, {"m": dict.fromkeys(order, 0.5)}, batch=20)
+    for c in order[:20]:
+        gate.observe(c, {"m": 0.5})
+    (checkpoint,) = gate.advance()
+    assert gate.look_now() is checkpoint
+    # Undecided: no difference at all is never "better", and min_effect is 0.
+    assert checkpoint.decision is None
+    assert gate.final is None
+
+
 def test_random_order_is_a_seeded_permutation() -> None:
     ids = [f"c{i:03d}" for i in range(200)]
     first = random_order(ids, 42)
@@ -562,6 +602,123 @@ def test_gate_run_checks_before_spending_anything(
         asyncio.run(gate_run(r, unfinished.id, config("c", accuracy=0.5)))
 
 
+# Cost limits --------------------------------------------------------------------
+
+CASE_COST = 0.01
+
+
+class PricedFake(FakeTarget):
+    """The fake target, charging ``CASE_COST`` per case."""
+
+    async def generate(self, case: Case) -> Generation:
+        g = await super().generate(case)
+        return replace(g, usage=replace(g.usage, cost_usd=CASE_COST))
+
+
+def priced_runner(sessions: sessionmaker[Session]) -> Runner:
+    return Runner(
+        sessions,
+        Settings.from_env({}),
+        allow_import_paths=True,
+        target_factory=PricedFake,
+    )
+
+
+def test_a_cost_limit_stops_an_undecided_run_with_the_intervals_it_reached(
+    sessions: sessionmaker[Session], dataset: str
+) -> None:
+    base = baseline(sessions, accuracy=0.8)
+    # The same answers in other words: every difference is zero, so no
+    # checkpoint ever decides and only the limit stops the run.
+    same = config("same", accuracy=0.8, latency_ms=2, wrong_answer="no idea")
+    report = asyncio.run(gate_run(priced_runner(sessions), base, same, max_cost=1.0))
+    assert report.status == "stopped_early"
+    assert report.stop_reason == "max_cost"
+    assert report.max_cost == 1.0
+    assert report.decision is None
+    assert report.decided_at is None
+    assert not report.passed
+    # Stopped once four more cases (one per worker) could pass the limit: the
+    # cases in flight then fit, so the limit holds.
+    assert 1.0 - 4 * CASE_COST - 1e-9 < report.cost_usd <= 1.0 + 1e-9
+    assert report.executed == round(report.cost_usd / CASE_COST)
+    assert report.skipped == N_CASES - report.executed
+    # The intervals reached: a look at every case of the order read so far.
+    assert report.checked_at is not None
+    assert 0 < report.checked_at <= report.executed
+    (exact,) = report.metrics
+    assert exact.n == report.checked_at
+    assert exact.mean == 0.0
+    assert exact.low < 0 < exact.high
+    assert exact.verdict == "no detectable change"
+    cs = ConfidenceSequence(0.05)
+    for _ in range(report.checked_at):
+        cs.update(0.0)
+    assert (exact.low, exact.high) == cs.interval
+    with sessions() as s:
+        run = s.get_one(Run, report.candidate)
+        assert run.status == "stopped_early"
+        assert run.sequential is not None
+        assert run.sequential["stop_reason"] == "max_cost"
+        assert run.sequential["max_cost"] == 1.0
+        assert run.sequential["checked_at"] == report.checked_at
+        assert run.sequential["decision"] is None
+        assert run.sequential["metrics"][0]["low"] == exact.low
+        paid = s.scalar(select(func.sum(Result.cost_usd)).where(Result.run_id == run.id))
+        assert paid == pytest.approx(report.cost_usd)
+
+
+def test_a_verdict_inside_the_cost_limit_stops_the_run_first(
+    sessions: sessionmaker[Session], dataset: str
+) -> None:
+    base = baseline(sessions, accuracy=0.9)
+    broken = config("broken", accuracy=0.4, latency_ms=3, options={"seed": 5})
+    report = asyncio.run(gate_run(priced_runner(sessions), base, broken, max_cost=4.0))
+    assert report.decision == "fail"
+    assert report.stop_reason == "decided"
+    assert report.checked_at == report.decided_at
+    assert report.cost_usd < 4.0 - 4 * CASE_COST
+    # The limit only stops a run; it never changes a verdict reached before it.
+    free = asyncio.run(
+        gate_run(runner(sessions), base, config("broken2", accuracy=0.4, options={"seed": 5}))
+    )
+    assert free.decided_at == report.decided_at
+    assert free.metrics == report.metrics
+    assert free.stop_reason == "decided"
+    assert free.max_cost is None
+
+
+def test_a_run_that_reads_every_case_stops_at_the_end(
+    sessions: sessionmaker[Session], dataset: str
+) -> None:
+    base = baseline(sessions, accuracy=0.8)
+    report = asyncio.run(
+        gate_run(
+            priced_runner(sessions),
+            base,
+            config("same", accuracy=0.8, wrong_answer="no idea"),
+            max_cost=100.0,
+        )
+    )
+    assert report.status == "completed"
+    assert report.stop_reason == "end"
+    assert report.decision == "pass"
+    assert report.cost_usd == pytest.approx(N_CASES * CASE_COST)
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, math.inf, math.nan])
+def test_a_cost_limit_must_be_a_positive_amount(
+    sessions: sessionmaker[Session], dataset: str, bad: float
+) -> None:
+    base = baseline(sessions, accuracy=0.8)
+    with sessions() as s:
+        runs_before = s.scalar(select(func.count()).select_from(Run))
+    with pytest.raises(InvalidInputError, match="max_cost"):
+        asyncio.run(gate_run(runner(sessions), base, config("c", accuracy=0.5), max_cost=bad))
+    with sessions() as s:
+        assert s.scalar(select(func.count()).select_from(Run)) == runs_before
+
+
 # The CLI --------------------------------------------------------------------------
 
 
@@ -620,6 +777,60 @@ def test_cli_gate_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert code == 2
     code, _ = cli(db, "gate-run", "label:missing", str(write("bad2", 0.9)))
     assert code == 2
+    code, _ = cli(db, "gate-run", "label:base", str(write("bad3", 0.9)), "--max-cost", "0")
+    assert code == 2
+
+
+def test_cli_gate_run_with_a_cost_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in ("ANTHROPIC_API_KEY", "EVALKIT_DATABASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+    db = f"sqlite:///{tmp_path / 'cli.db'}"
+    data = tmp_path / "qa.jsonl"
+    data.write_text("".join(c.canonical() + "\n" for c in cases()))
+    assert cli(db, "dataset", "import", "qa", str(data))[0] == 0
+    base = tmp_path / "base.toml"
+    base.write_text(
+        'label = "base"\n[dataset]\nname = "qa"\n[target]\ntype = "fake"\naccuracy = 0.8\n'
+        '[[scorers]]\ntype = "exact"\n'
+    )
+    assert cli(db, "run", str(base))[0] == 0
+    plain = FakeTarget.generate
+
+    async def priced(self: FakeTarget, case: Case) -> Generation:
+        g = await plain(self, case)
+        return replace(g, usage=replace(g.usage, cost_usd=CASE_COST))
+
+    monkeypatch.setattr(FakeTarget, "generate", priced)
+
+    def write(name: str) -> Path:
+        # The base's answers in other words: no difference, so no verdict.
+        path = tmp_path / f"{name}.toml"
+        path.write_text(
+            f'label = "{name}"\n[dataset]\nname = "qa"\n[target]\ntype = "fake"\n'
+            f'accuracy = 0.8\nwrong_answer = "{name} has no idea"\nlatency_ms = 2\n'
+            '[options]\nconcurrency = 4\n[[scorers]]\ntype = "exact"\n'
+        )
+        return path
+
+    same = write("same")
+    code, text = cli(db, "gate-run", "label:base", str(same), "--max-cost", "0.5")
+    assert code == 3, text
+    assert "stopped at the cost limit of $0.5000; intervals after" in text
+    assert "UNDECIDED: the cost limit was reached before a verdict" in text
+    assert "more to run them" in text
+    row = next(line for line in text.splitlines() if line.startswith("exact"))
+    assert row.endswith("no detectable change")
+    candidate = text.split()[3]
+    shown = cli(db, "show", candidate)[1]
+    assert "undecided at the cost limit of $0.5000 after" in shown
+    code, raw = cli(
+        db, "gate-run", "label:base", str(write("other")), "--max-cost", "0.5", "--json"
+    )
+    assert code == 3
+    body = json.loads(raw)
+    assert body["stop_reason"] == "max_cost"
+    assert body["cost_usd"] <= 0.5 + 1e-9
+    assert body["metrics"][0]["n"] == body["checked_at"]
 
 
 def test_report_fields_are_what_is_stored() -> None:

@@ -85,6 +85,17 @@ product from week 5 (#26).
   each batch; `--show ID` prints one. `LLMJudge.compare` judges any two
   answers in both orders; the reference-pairwise scorer now uses it, with
   unchanged prompts and cache keys.
+- Cost limits (week 6, #27): `evalkit gate-run --max-cost USD` stops the
+  candidate once its spending so far plus one case per worker at the dearest
+  case yet could pass the limit, counting each result's target and judge cost
+  as a worker finishes it (`Runner.execute_watched(on_result=...)`). The gate
+  then looks at every case it had read; the run ends `stopped_early` and
+  `runs.sequential` stores `stop_reason` (`decided`, `max_cost` or `end`), the
+  limit and the intervals reached (`checked_at`). An undecided run exits 3.
+  `evalkit tournament --max-cost USD` cuts each batch to what the rest of the
+  limit pays for at the dearest comparison so far (one at a time until a
+  comparison has cost something) and stops as `max_cost` with the standings it
+  bought; the limit is stored in the tournament's settings.
 - Cost estimates from token counts, per-provider rate limits and retries that
   honour Retry-After.
 - The CLI, an HTTP API with bearer tokens, Prometheus metrics, JSON logs with

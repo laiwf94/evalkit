@@ -646,6 +646,7 @@ async def cmd_gate_run(args: argparse.Namespace, app: App) -> int:
             metrics=args.metric or None,
             batch=args.batch,
             allow_judge_change=args.allow_judge_change,
+            max_cost=args.max_cost,
         )
     except asyncio.CancelledError:
         _err("interrupted; the run's verdict was not reached")
@@ -816,6 +817,7 @@ async def cmd_tournament(args: argparse.Namespace, app: App) -> int:
             budget=args.budget,
             batch=args.batch,
             seed=args.seed,
+            max_cost=args.max_cost,
         )
     except asyncio.CancelledError:
         _err("interrupted; the comparisons made so far are stored")
@@ -1363,6 +1365,12 @@ def _add_tournament_command(
         help=f"comparisons judged between refits (default {TOURNAMENT_BATCH})",
     )
     tour.add_argument("--seed", type=int, help="seed for case order and tie-breaks")
+    tour.add_argument(
+        "--max-cost",
+        type=float,
+        metavar="USD",
+        help="stop before the judge's cost could pass this many USD",
+    )
     tour.set_defaults(handler=cmd_tournament)
 
 
@@ -1427,6 +1435,12 @@ def _add_compare_commands(
         help=f"check the gate every this many cases (default {DEFAULT_BATCH})",
     )
     seq.add_argument("--label", help="label the candidate run")
+    seq.add_argument(
+        "--max-cost",
+        type=float,
+        metavar="USD",
+        help="stop before the candidate's cost (target and judges) could pass this many USD",
+    )
     seq.add_argument(
         "--allow-judge-change",
         action="store_true",
@@ -1908,11 +1922,18 @@ def _format_summary(s: RunSummary) -> str:
         lines.append(f"latency p50 {s.latency_p50_ms:.0f} ms  p95 {s.latency_p95_ms:.0f} ms")
     if s.sequential is not None:
         q = s.sequential
-        lines.append(
-            f"sequential gate against {q['baseline']}: {q['decision'] or 'undecided'} after "
-            f"{q['decided_at']} of {q['cases_total']} cases; {q['skipped']} not run, about "
-            f"${q['saved_cost_usd']:.4f} saved"
-        )
+        if q["decision"] is None and q.get("stop_reason") == "max_cost":
+            lines.append(
+                f"sequential gate against {q['baseline']}: undecided at the cost limit of "
+                f"${q['max_cost']:.4f} after {q['checked_at']} of {q['cases_total']} cases; "
+                f"{q['skipped']} not run"
+            )
+        else:
+            lines.append(
+                f"sequential gate against {q['baseline']}: {q['decision'] or 'undecided'} after "
+                f"{q['decided_at']} of {q['cases_total']} cases; {q['skipped']} not run, about "
+                f"${q['saved_cost_usd']:.4f} saved"
+            )
     for r in s.repeated or []:
         lines += ["", *_format_repeated(r, s.samples)]
     if s.error:
@@ -2048,17 +2069,30 @@ def _format_gate_run(r: GateRunReport) -> str:
         ci = f"[{m.low * 100:+.1f}, {m.high * 100:+.1f}]"
         lines.append(f"{m.metric:<16}{m.n:>7}{diff:>9}{ci:>24}  {m.verdict}")
     lines.append("")
+    limit = r.stop_reason == "max_cost"
+    if limit:
+        lines.append(
+            f"stopped at the cost limit of ${r.max_cost:.4f}; intervals after "
+            f"{r.checked_at or 0} of {r.cases_total} cases"
+        )
     if r.decided_at is not None and r.decided_at < r.cases_total:
         lines.append(f"decided after {r.decided_at} of {r.cases_total} cases")
+    unrun = (
+        f"about ${r.saved_cost_usd:.4f} more to run them"
+        if limit and r.decision is None
+        else f"about ${r.saved_cost_usd:.4f} saved"
+    )
     lines.append(
         f"executed {r.executed} of {r.cases_total} cases, ${r.cost_usd:.4f}; "
-        f"{r.skipped} not run, about ${r.saved_cost_usd:.4f} saved"
+        f"{r.skipped} not run, {unrun}"
     )
     if r.decision == "fail":
         lines += ["", f"FAIL: {', '.join(r.regressions)}"]
     elif r.decision == "pass":
         decided = any(m.verdict != "no detectable change" for m in r.metrics)
         lines += ["", "PASS: no regression" + ("" if decided else " (no detectable change)")]
+    elif limit:
+        lines += ["", "UNDECIDED: the cost limit was reached before a verdict"]
     else:
         lines += ["", "UNDECIDED: the run stopped before a verdict"]
     return "\n".join(lines) + "\n"
@@ -2070,6 +2104,7 @@ def _format_tournament(r: TournamentReport) -> str:
         "settled": "settled: every neighbour separated",
         "budget": "stopped: comparison budget spent",
         "exhausted": "stopped: no cases left for the pairs not yet separated",
+        "max_cost": f"stopped: cost limit of ${r.max_cost or 0:.4f} reached",
     }
     state = stop.get(r.stop_reason or "", r.status)
     lines = [
@@ -2077,7 +2112,8 @@ def _format_tournament(r: TournamentReport) -> str:
         f"v{r.dataset_version}  {state}",
         f"judge {judge.get('model')} on {judge.get('provider')}  alpha {r.alpha:g}  "
         f"{r.comparisons} of {r.budget} comparisons ({r.void} void), "
-        f"batches of {r.batch}, seed {r.seed}, ${r.cost_usd:.4f}",
+        f"batches of {r.batch}, seed {r.seed}, ${r.cost_usd:.4f}"
+        + ("" if r.max_cost is None else f" of ${r.max_cost:.4f}"),
         "",
         f"{'rank':<6}{'run':<34}{'label':<20}{'strength':>9}{'interval':>20}"
         f"{'win rate':>10}{'games':>7}",

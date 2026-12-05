@@ -10,6 +10,17 @@ deciding checkpoint, and what stopping saved are stored on the run
 
 The gate reads results as this process writes them, so the run is executed
 here and nowhere else: worker daemons never pick up a ``pending`` run.
+
+A cost limit (``max_cost``) stops the run too, as ``stopped_early``, when the
+next case could take spending past it. Each result's cost (target and judges)
+is counted the moment a worker finishes it, before that worker starts another
+case, and the run is stopped once what was spent plus ``concurrency`` cases at
+the dearest cost seen so far would exceed the limit: the cases still in flight
+then fit. The limit is therefore exceeded only by a case dearer than every
+one before it, or by the first ``concurrency`` cases, which start before any
+cost is known. After the stop the gate takes one more look at the cases it had
+read (``SequentialGate.look_now``); its intervals are reported and stored as
+where the money ran out, and a verdict they reach counts.
 """
 
 from __future__ import annotations
@@ -17,6 +28,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -29,6 +41,10 @@ from evalkit.report import get_run, judge_changes, scorer_names
 from evalkit.runner import CaseResult, Runner
 from evalkit.runspec import RunConfig
 from evalkit.sequential import DEFAULT_BATCH, Decision, MetricLook, SequentialGate, random_order
+
+# Why the run stopped: a verdict, the cost limit, or every case was read.
+# None when it was interrupted (Ctrl-C, shutdown).
+StopReason = Literal["decided", "max_cost", "end"]
 
 
 @dataclass(frozen=True)
@@ -54,7 +70,12 @@ class GateRunReport:
     # The cost of the skipped cases at the executed cases' mean cost.
     saved_cost_usd: float
     looks: int  # checkpoints evaluated
+    # The deciding checkpoint's intervals, or for an undecided run the last
+    # look's: where the run stood when it stopped.
     metrics: list[MetricLook]
+    stop_reason: StopReason | None = None
+    max_cost: float | None = None
+    checked_at: int | None = None  # cases of the order read for ``metrics``
 
     @property
     def regressions(self) -> list[str]:
@@ -81,9 +102,13 @@ async def gate_run(
     metrics: Sequence[str] | None = None,
     batch: int = DEFAULT_BATCH,
     allow_judge_change: bool = False,
+    max_cost: float | None = None,
 ) -> GateRunReport:
     """Create the candidate run from ``config`` in random order, execute it in
-    this process and stop it as soon as the gate against the baseline decides."""
+    this process and stop it as soon as the gate against the baseline decides,
+    or before its cost (target and judges, in USD) could exceed ``max_cost``."""
+    if max_cost is not None and not (math.isfinite(max_cost) and max_cost > 0):
+        raise InvalidInputError("max_cost must be a positive number of USD")
     if config.options.mode == "batch":
         raise InvalidInputError(
             "a sequential gate needs online execution: a batch is one request for every case"
@@ -116,52 +141,119 @@ async def gate_run(
             runqueue.cancel(session, run.id, utcnow())
             session.commit()
         raise
-    names = gate.metric_names
-    stopping = False
-
-    def on_written(results: list[CaseResult]) -> None:
-        nonlocal stopping
-        for r in results:
-            gate.observe(r.case_id, {n: aggregates.score_of(r.status, r.scores, n) for n in names})
-        gate.advance()
-        if gate.decided is not None and not stopping:
-            stopping = True
-            runner.request_stop_early(run.id)
-
-    await runner.execute_watched(run.id, on_written)
-    final = gate.final
-    total = len(setup.order)
+    watch = _Watch(runner, run.id, gate, concurrency=options.concurrency, max_cost=max_cost)
+    await runner.execute_watched(
+        run.id, watch.on_written, watch.on_result if max_cost is not None else None
+    )
+    if watch.stopped_by == "max_cost":
+        gate.look_now()
     with sessions() as session:
         stored = session.get_one(Run, run.id)
-        count, spent = session.execute(
-            select(
-                func.count(),
-                func.coalesce(func.sum(Result.cost_usd + Result.judge_cost_usd), 0.0),
-            ).where(Result.run_id == run.id)
-        ).one()
-        executed, cost = int(count), float(spent)
-        skipped = max(0, total - executed)
-        report = GateRunReport(
-            baseline=baseline_id,
-            candidate=run.id,
-            status=stored.status,
-            alpha=alpha,
-            min_effect=min_effect,
-            batch=batch,
-            confidence=1 - alpha / len(names),
-            decision=None if final is None else final.decision,
-            decided_at=None if final is None else final.cases,
-            cases_total=total,
-            executed=executed,
-            skipped=skipped,
-            cost_usd=cost,
-            saved_cost_usd=cost / executed * skipped if executed else 0.0,
-            looks=len(gate.looks),
-            metrics=[] if final is None else final.metrics,
+        report = _report(
+            session, stored, baseline_id, gate, stopped_by=watch.stopped_by, max_cost=max_cost
         )
         stored.sequential = record(report)
         session.commit()
     return report
+
+
+class _Watch:
+    """What the runner calls back with: each finished result's cost, for the
+    cost limit, and each write's saved results, for the gate."""
+
+    def __init__(
+        self,
+        runner: Runner,
+        run_id: str,
+        gate: SequentialGate,
+        *,
+        concurrency: int,
+        max_cost: float | None,
+    ) -> None:
+        self.runner = runner
+        self.run_id = run_id
+        self.gate = gate
+        self.names = gate.metric_names
+        self.concurrency = concurrency
+        self.max_cost = max_cost
+        self.stopped_by: StopReason | None = None
+        self.spent = 0.0
+        self.dearest = 0.0
+
+    def stop(self, reason: StopReason) -> None:
+        if self.stopped_by is None:
+            self.stopped_by = reason
+            self.runner.request_stop_early(self.run_id)
+
+    def on_result(self, r: CaseResult) -> None:
+        cost = r.cost_usd + r.judge_cost_usd
+        self.spent += cost
+        self.dearest = max(self.dearest, cost)
+        # Every worker may be about to start a case as dear as the dearest yet.
+        if (
+            self.max_cost is not None
+            and self.spent + self.concurrency * self.dearest > self.max_cost
+        ):
+            self.stop("max_cost")
+
+    def on_written(self, results: list[CaseResult]) -> None:
+        for r in results:
+            self.gate.observe(
+                r.case_id, {n: aggregates.score_of(r.status, r.scores, n) for n in self.names}
+            )
+        self.gate.advance()
+        if self.gate.decided is not None:
+            self.stop("decided")
+
+
+def _report(
+    session: Session,
+    stored: Run,
+    baseline_id: str,
+    gate: SequentialGate,
+    *,
+    stopped_by: StopReason | None,
+    max_cost: float | None,
+) -> GateRunReport:
+    final = gate.final
+    # Where the run stood: the verdict's checkpoint, or else the last look.
+    reached = final if final is not None else (gate.looks[-1] if gate.looks else None)
+    total = len(gate.order)
+    count, paid = session.execute(
+        select(
+            func.count(),
+            func.coalesce(func.sum(Result.cost_usd + Result.judge_cost_usd), 0.0),
+        ).where(Result.run_id == stored.id)
+    ).one()
+    executed, cost = int(count), float(paid)
+    skipped = max(0, total - executed)
+    reason = stopped_by
+    if stored.status == "completed":
+        # Every case ran, whether or not a stop was asked for in time.
+        reason = "decided" if gate.decided is not None else "end"
+    elif stored.status != "stopped_early":
+        reason = None
+    return GateRunReport(
+        baseline=baseline_id,
+        candidate=stored.id,
+        status=stored.status,
+        alpha=gate.alpha,
+        min_effect=gate.min_effect,
+        batch=gate.batch,
+        confidence=1 - gate.alpha / len(gate.metric_names),
+        decision=None if final is None else final.decision,
+        decided_at=None if final is None else final.cases,
+        cases_total=total,
+        executed=executed,
+        skipped=skipped,
+        cost_usd=cost,
+        saved_cost_usd=cost / executed * skipped if executed else 0.0,
+        looks=len(gate.looks),
+        metrics=[] if reached is None else reached.metrics,
+        stop_reason=reason,
+        max_cost=max_cost,
+        checked_at=None if reached is None else reached.cases,
+    )
 
 
 def _setup(
@@ -236,6 +328,9 @@ def record(report: GateRunReport) -> dict[str, object]:
         "cost_usd": report.cost_usd,
         "saved_cost_usd": report.saved_cost_usd,
         "looks": report.looks,
+        "stop_reason": report.stop_reason,
+        "max_cost": report.max_cost,
+        "checked_at": report.checked_at,
         "metrics": [
             {"metric": m.metric, "n": m.n, "mean": m.mean, "low": m.low, "high": m.high,
              "verdict": m.verdict}

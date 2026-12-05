@@ -369,6 +369,9 @@ class _Control:
     stop_as: str | None = None
     # Called on the event loop with the results of each write that were saved.
     on_written: Callable[[list[CaseResult]], None] | None = None
+    # Called on the event loop with each result as a worker finishes it, before
+    # it is written and before that worker starts another case.
+    on_result: Callable[[CaseResult], None] | None = None
 
 
 class Runner:
@@ -656,16 +659,23 @@ class Runner:
         return await self.execute_watched(run_id, None)
 
     async def execute_watched(
-        self, run_id: str, on_written: Callable[[list[CaseResult]], None] | None
+        self,
+        run_id: str,
+        on_written: Callable[[list[CaseResult]], None] | None,
+        on_result: Callable[[CaseResult], None] | None = None,
     ) -> ExecutionReport:
         """``execute``, calling ``on_written`` on the event loop after each write
         with the results this process saved, in the order written. A sequential
-        gate reads them to decide when to call ``request_stop_early``."""
+        gate reads them to decide when to call ``request_stop_early``.
+
+        ``on_result`` is called with each result as soon as a worker finishes it,
+        before the worker starts another case; a cost limit reads it, since a
+        stop requested there is seen before anything more is started."""
         # The lease lets its owner re-claim a run, which is how a process resumes
         # its own failed run; this set stops it from executing one run twice at once.
         if run_id in self._active:
             raise ConflictError(f"run {run_id} is already executing in this process")
-        control = _Control(asyncio.current_task(), on_written=on_written)
+        control = _Control(asyncio.current_task(), on_written=on_written, on_result=on_result)
         self._active[run_id] = control
         try:
             return await self._execute(run_id, control)
@@ -741,7 +751,13 @@ class Runner:
                 await asyncio.gather(
                     *(
                         group.create_task(
-                            self._worker(ctx, work, results, draining=control.draining)
+                            self._worker(
+                                ctx,
+                                work,
+                                results,
+                                draining=control.draining,
+                                on_result=control.on_result,
+                            )
                         )
                         for _ in range(concurrency)
                     )
@@ -783,6 +799,7 @@ class Runner:
         results: asyncio.Queue[CaseResult | None],
         *,
         draining: asyncio.Event,
+        on_result: Callable[[CaseResult], None] | None = None,
     ) -> None:
         counts = ctx.counts
         while True:
@@ -809,6 +826,8 @@ class Runner:
             result.fence = fence
             counts["errors"] += result.status == "error"
             _record(result, "cache" if result.cached else "target", ctx.target.provider)
+            if on_result is not None:
+                on_result(result)
             await results.put(result)
 
     async def _feed(

@@ -51,11 +51,21 @@ The stop. The order is settled when every pair of neighbours in the current
 ranking is separated: |theta_i - theta_j| / se >= z at 1 - alpha / (2 (N - 1))
 (two-sided, Bonferroni over the N - 1 neighbours). Otherwise the tournament
 stops when the budget of comparisons is spent, or when the pairs still
-unseparated have no cases left (``exhausted``). Equal candidates are never
+unseparated have no cases left (``exhausted``), or when the next batch could
+take the judge's cost past a limit (``max_cost``). Equal candidates are never
 separated; the standings then say which neighbours are not, and the budget
 bounds the cost. Because the intervals are approximate and are looked at
 after every batch, the procedure's accuracy is checked by simulation
 (``tests/test_tournament.py``) rather than claimed from theory.
+
+The cost limit. Nothing is known about a comparison's cost until one has been
+paid, so with a limit comparisons are judged one at a time until one costs
+something (verdicts from the cache and identical answers are free). After
+that each batch is cut to what is left of the limit divided by the dearest
+comparison so far, and the tournament stops when not even one fits. The limit
+is therefore passed only by a comparison dearer than every one before it.
+The standings, intervals and neighbour gaps at the stop are the ones stored
+and reported: what the money bought.
 
 Cases count only where both candidates have an output: a case one run failed
 on is not a comparison of the two systems' answers.
@@ -84,7 +94,7 @@ from evalkit.errors import InvalidInputError, NotFoundError, PreconditionError
 from evalkit.scorers.judge import Judgement, LLMJudge
 
 FloatArray = npt.NDArray[np.float64]
-StopReason = Literal["settled", "budget", "exhausted"]
+StopReason = Literal["settled", "budget", "exhausted", "max_cost"]
 
 DEFAULT_ALPHA = 0.05
 DEFAULT_BUDGET = 500
@@ -347,8 +357,9 @@ class Engine:
         self._exhausted.add(pair)
         return None
 
-    def next_batch(self) -> list[Match]:
-        """The next comparisons to make, or [] once the tournament has stopped."""
+    def next_batch(self, affordable: int | None = None) -> list[Match]:
+        """The next comparisons to make, at most ``affordable`` of them (what a
+        cost limit leaves room for), or [] once the tournament has stopped."""
         if self.stop_reason is not None:
             return []
         if self.settled:
@@ -358,6 +369,11 @@ class Engine:
         if room <= 0:
             self.stop_reason = "budget"
             return []
+        if affordable is not None:
+            if affordable <= 0:
+                self.stop_reason = "max_cost"
+                return []
+            room = min(room, affordable)
         wanted = []
         for i in range(self.n):
             for j in range(i + 1, self.n):
@@ -410,6 +426,23 @@ class Engine:
         return self.stop_reason
 
 
+def affordable(max_cost: float, spent: float, dearest: float) -> int:
+    """How many more comparisons a cost limit leaves room for: what is left at
+    the dearest comparison's cost, or one at a time while nothing has cost
+    anything yet."""
+    left = max_cost - spent
+    if left <= 0:
+        return 0
+    if dearest <= 0:
+        return 1
+    return math.floor(left / dearest)
+
+
+def check_max_cost(max_cost: float | None) -> None:
+    if max_cost is not None and not (math.isfinite(max_cost) and max_cost > 0):
+        raise InvalidInputError("max_cost must be a positive number of USD")
+
+
 def check_settings(candidates: int, *, alpha: float, budget: int, batch: int) -> None:
     if not 2 <= candidates <= MAX_CANDIDATES:
         raise InvalidInputError(
@@ -446,6 +479,7 @@ class TournamentReport:
     budget: int
     batch: int
     seed: int
+    max_cost: float | None
     candidates: list[Candidate]
     comparisons: int
     void: int
@@ -516,14 +550,13 @@ async def run_tournament(
     budget: int = DEFAULT_BUDGET,
     batch: int = DEFAULT_BATCH,
     seed: int | None = None,
+    max_cost: float | None = None,
 ) -> TournamentReport:
     """Rank the completed runs ``run_ids`` with ``judge`` (a pairwise judge),
-    storing the tournament after every batch."""
+    storing the tournament after every batch, and stopping before the judge's
+    cost could pass ``max_cost`` USD."""
     check_settings(len(run_ids), alpha=alpha, budget=budget, batch=batch)
-    if judge.mode != "pairwise":
-        raise InvalidInputError('a tournament needs a pairwise judge: set mode = "pairwise"')
-    if len(label) > MAX_LABEL:
-        raise InvalidInputError(f"label must be at most {MAX_LABEL} characters")
+    _check_request(judge, label, max_cost)
     seed = secrets.randbits(63) if seed is None else seed
     with sessions() as session:
         f = _load(session, run_ids)
@@ -542,7 +575,13 @@ async def run_tournament(
             dataset_id=f.dataset.id,
             run_ids=list(run_ids),
             judge=judge.identity(),
-            settings={"alpha": alpha, "budget": budget, "batch": batch, "seed": seed},
+            settings={
+                "alpha": alpha,
+                "budget": budget,
+                "batch": batch,
+                "seed": seed,
+                "max_cost": max_cost,
+            },
             status="running",
             comparisons=0,
             void=0,
@@ -559,6 +598,7 @@ async def run_tournament(
     engine = Engine(len(run_ids), available, alpha=alpha, budget=budget, batch=batch, seed=seed)
     stored: list[list[Any]] = []
     cost = 0.0
+    dearest = 0.0
 
     async def play(m: Match) -> Judgement:
         case = f.cases[m.case]
@@ -583,11 +623,14 @@ async def run_tournament(
             session.commit()
 
     try:
-        while matches := engine.next_batch():
+        while matches := engine.next_batch(
+            None if max_cost is None else affordable(max_cost, cost, dearest)
+        ):
             verdicts = await asyncio.gather(*(play(m) for m in matches))
             engine.record([(m, v.value) for m, v in zip(matches, verdicts, strict=True)])
             for m, v in zip(matches, verdicts, strict=True):
                 cost += v.cost_usd
+                dearest = max(dearest, v.cost_usd)
                 stored.append([m.a, m.b, f.cases[m.case].id, v.value])
             save("running")
     except BaseException:
@@ -606,6 +649,7 @@ async def run_tournament(
         budget=budget,
         batch=batch,
         seed=seed,
+        max_cost=max_cost,
         candidates=candidates,
         comparisons=engine.comparisons,
         void=engine.void,
@@ -614,6 +658,14 @@ async def run_tournament(
         gaps=engine.gaps(),
         separation_z=engine.z,
     )
+
+
+def _check_request(judge: LLMJudge, label: str, max_cost: float | None) -> None:
+    check_max_cost(max_cost)
+    if judge.mode != "pairwise":
+        raise InvalidInputError('a tournament needs a pairwise judge: set mode = "pairwise"')
+    if len(label) > MAX_LABEL:
+        raise InvalidInputError(f"label must be at most {MAX_LABEL} characters")
 
 
 def _standings_record(engine: Engine) -> dict[str, Any]:
@@ -656,6 +708,7 @@ def get_tournament(session: Session, tournament_id: str) -> TournamentReport:
         budget=int(t.settings["budget"]),
         batch=int(t.settings["batch"]),
         seed=int(t.settings["seed"]),
+        max_cost=_optional_float(t.settings.get("max_cost")),
         candidates=outputs,
         comparisons=t.comparisons,
         void=t.void,
@@ -664,6 +717,10 @@ def get_tournament(session: Session, tournament_id: str) -> TournamentReport:
         gaps=gaps,
         separation_z=float(record["separation_z"]),
     )
+
+
+def _optional_float(value: Any) -> float | None:
+    return None if value is None else float(value)
 
 
 def replay(t: Tournament) -> Engine:

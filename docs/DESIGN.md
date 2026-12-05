@@ -1766,6 +1766,31 @@ flight at the stop), cases never run, the cost spent and the skipped cases'
 cost at the executed cases' mean cost. A batch-mode config is refused: a
 batch is one request for every case, so there is nothing to stop.
 
+A cost limit (`--max-cost`). A team that wants an answer for at most $50
+needs the run to stop before $50, not after. The gate's results arrive in
+write batches of up to 50, which would let a limit overshoot by a whole write,
+so the runner calls back with each result the moment a worker finishes it,
+before that worker starts another case (`execute_watched(on_result=...)`).
+The callback adds the result's target and judge cost and stops the run once
+spent + concurrency x dearest > limit, where dearest is the most any one case
+has cost so far: at that point every worker may be about to start a case as
+dear as that, and the ones already in flight must still fit. A drain starts
+nothing new, so the limit is passed only by a case dearer than all before it,
+or by the first `concurrency` cases, which start before any cost is known;
+the alternative, a worst-case estimate from `max_tokens`, would stop most runs
+far short of what they could afford. Cached results cost nothing and never
+move the limit. The run ends `stopped_early`, like a decided one: the gate
+procedure is over, and resuming it would execute cases the limit was meant to
+skip. The gate then takes one more look (`SequentialGate.look_now`) at the
+whole prefix it had read, not just the last checkpoint: the confidence
+sequence is valid at every sample size simultaneously, so a look at an
+arbitrary stopping time keeps the false alarm bound, and a verdict it reaches
+counts. When it reaches none the run is undecided, and `runs.sequential`
+stores `stop_reason = "max_cost"`, the limit, the look's case count
+(`checked_at`) and its intervals, which bound the change the money could not
+rule out. A verdict reached before the limit stops the run first, at the same
+checkpoint as without one.
+
 What it costs. On 200 simulated candidates with a 20-point drop on 400
 pass/fail cases, every one fails, after 147 cases on average (median 140),
 so about 63% of the run is not paid for. The candidate is executed by the
@@ -1990,8 +2015,21 @@ the maximum is unique whatever batches the comparisons arrived in.
 
 What a tournament costs to run, apart from the judge: a refit and covariance
 at 32 candidates take 0.4 ms and 0.2 ms, and a 64-comparison step at 32
-candidates under 2 ms. A comparison budget is the only limit for now; a cost
-limit (`--max-cost`) is the next task of week 6.
+candidates under 2 ms.
+
+A cost limit (`--max-cost`). The comparison budget bounds the number of
+comparisons; the cost limit bounds dollars, which differ between comparisons
+(long answers, a cache hit, identical answers that tie for free). Before each
+batch the tournament computes how many comparisons the rest of the limit pays
+for at the dearest comparison so far (`affordable`), and the engine cuts the
+batch to that (`Engine.next_batch(affordable)`), stopping as `max_cost` when
+it is zero. Until a comparison has cost anything the cost is unknown, so
+comparisons go one at a time; a rerun served entirely from the verdict cache
+therefore runs serially, which costs a refit and a row write per comparison
+and nothing else. Spending ends within one comparison of the limit and passes
+it only if a comparison is dearer than every one before it. The limit is kept
+in the row's settings, and the standings and gaps stored at the stop are the
+ranking the money bought, with the neighbours it could not separate marked.
 
 ### Slices
 
@@ -2100,7 +2138,7 @@ the whole-dataset test, and in 500 slices 12.0 s; 10,000 cases in 20 slices,
 | Retry-After honoured | up to 120 s by default | |
 | Judge `max_tokens` | 256-16,000 | |
 | Calibration items | 5,000 | |
-| Tournament | 2-32 runs, budget 1-20,000 comparisons, batch 1-256 | Every comparison is stored in the tournament's row: 20,000 with short case ids are about 0.5 MB of JSON. |
+| Tournament | 2-32 runs, budget 1-20,000 comparisons, batch 1-256, optional cost limit in USD | Every comparison is stored in the tournament's row: 20,000 with short case ids are about 0.5 MB of JSON. |
 | Failure clustering | 5,000 cases by default, 50,000 max; k up to 50; 20 cases shown per cluster name | Vectors are held in memory as float32: 50,000 at 1536 dimensions is 293 MiB. |
 | Seed documents per generation | 10,000; 1 MiB per file, 20,000 characters per request | |
 | Cases per generation request | 50 (`per_document`, `per_call`); 100,000 per generation | |
