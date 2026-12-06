@@ -96,6 +96,11 @@ product from week 5 (#26).
   limit pays for at the dearest comparison so far (one at a time until a
   comparison has cost something) and stops as `max_cost` with the standings it
   bought; the limit is stored in the tournament's settings.
+- Validity suites (week 6, #27): `tests/test_validity.py` runs a Monte Carlo
+  suite and a Hypothesis property for each decision method against the real
+  method and a deliberately broken variant, which must fail: plans and
+  intervals that ignore pairing, a sequential gate reading cases in file
+  order, plug-in pass@k and pass^k, and a tournament ranked by win rate.
 - Cost estimates from token counts, per-provider rate limits and retries that
   honour Retry-After.
 - The CLI, an HTTP API with bearer tokens, Prometheus metrics, JSON logs with

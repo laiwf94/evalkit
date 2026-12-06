@@ -1970,8 +1970,9 @@ exact. The tournament's claim is therefore an empirical one, checked by
 simulation rather than derived: at the defaults, six candidates whose
 neighbours win 62% to 38% (10% of verdicts ties) come out in the true order
 in 200 of 200 simulated tournaments, all settled, after 814 comparisons on
-average (median 810, 95th percentile 1,000). Task 8 of week 6 adds the
-broken variants that must fail the same suites.
+average (median 810, 95th percentile 1,000). The same simulation, ranked
+by raw win rates instead, recovers the order in only 24% of trials (see
+"Validity suites" below).
 
 The choice of pairs. Neighbours in the current ranking decide whether the
 order is right, but a three-way near tie involves non-neighbours too, so the
@@ -2030,6 +2031,62 @@ and nothing else. Spending ends within one comparison of the limit and passes
 it only if a comparison is dearer than every one before it. The limit is kept
 in the row's settings, and the standings and gaps stored at the stop are the
 ranking the money bought, with the neighbours it could not separate marked.
+
+### Validity suites
+
+Each statistical method above rests on a claim that a unit test of its
+arithmetic cannot check: the plan's size gives the power it promises, the
+sequential gate's false alarm rate stays at alpha however often it looks, the
+paired interval is as wide as the difference's real uncertainty, pass@k is
+unbiased, the tournament finds the true order. Those claims are checked by
+simulation, and a simulation that the method passes is only evidence if it
+could have failed. So `tests/test_validity.py` writes each check as a suite,
+a function of an implementation, and runs it twice: on the library's method,
+which must pass, and on a broken variant made of the same parts with one
+thing wrong, which must fail. Each method has a Monte Carlo suite and a
+Hypothesis property; properties are run with `hypothesis.find`, which must
+find no counterexample for the real method and must find one for the broken
+variant.
+
+The broken variants are the mistakes each method exists to avoid, and the
+data are built to have what real evaluation data have and those mistakes
+ignore: cases of very different difficulty, shared by both runs, and
+datasets stored grouped by category.
+
+| Method | Broken variant | Monte Carlo suite: real / broken | Property the broken variant fails |
+|---|---|---|---|
+| `evalkit plan` | SD of two unpaired runs | power at the planned size 81.8% / 100%, at the planned MDE 80.0% / 100% (band 77% to 83%) | the plan ignores a per-case shift shared by both runs |
+| Paired intervals | each run draws its own cases | one sample per case: coverage 95.5% / 100%, width over the true spread 1.02 / 2.05; four samples: 99.0% / 100%, 1.31 / 3.64 | the interval ignores a per-case shift shared by both runs |
+| `evalkit gate-run` | file order | false alarms over 1,000 null runs 0.2% / 50.9% (bound 5%); a 20-point drop caught 99.5% / 99.5% | each case lands in the first quarter of the order a quarter of the time, wherever it sits in the file |
+| pass@k, pass^k | c / n plugged in | bias over 2,000 runs within 1.4 SE / 23 to 52 SE (bound 4) | the exact expectation over Binomial(n, p) is the true value |
+| `evalkit tournament` | raw win rates | true order recovered in 100% / 23.5% of 200 trials (bound 95%) | results equal to their expectation under any schedule are ranked in the true order |
+
+The width ratio is the interval's mean width over 2 x 1.96 x the standard
+deviation of the estimate across the simulations, the width a correct 95%
+interval needs. Coverage alone cannot catch an unpaired interval, because an
+interval twice too wide covers more, not less; the ratio does. The two-level
+interval for sampled runs is allowed up to 1.4, since it knowingly counts
+within-case noise a little twice (see "Repeated samples").
+
+The null for the sequential gate is a candidate 15 points worse on the
+first half of the dataset and 15 points better on the second: equal over the
+dataset, which is the question the gate answers. Read in random order, every
+prefix is a fair sample of both halves and the gate fails 0.2% of such runs.
+Read in file order, the first 200 cases are a real regression of that
+prefix, and the confidence sequence, correct for what it is given, stops on
+it in half the runs. That is why a gate-run always executes in
+`random_order`.
+
+The win-rate failure is the adaptive pair choice working as intended: the
+leader spends most of its games against the runner-up, where it wins barely
+more than half, while a middling candidate that meets weaker ones looks as
+good. Bradley-Terry weighs each result by the strength of the opponent, so
+the schedule cannot move it.
+
+All suites are seeded and deterministic and take about 50 seconds together.
+The bands are wide enough that the real method passes for the right reason
+(a binomial band of z = 3.29 around the nominal rate, or a ratio between
+0.85 and 1.15) and the broken variants miss them by a wide margin.
 
 ### Slices
 
