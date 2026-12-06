@@ -2088,6 +2088,59 @@ The bands are wide enough that the real method passes for the right reason
 (a binomial band of z = 3.29 around the nominal rate, or a ratio between
 0.85 and 1.15) and the broken variants miss them by a wide margin.
 
+### The decision-statistics demo
+
+`examples/decisions/demo.sh` runs the methods above in the order a team would
+meet them: a pilot, a plan, the planned comparison, a gate-run on a build that
+broke, and a tournament. Like the other demos it reaches its models as an
+`openai_compat` provider pointing at a standard-library fake
+(`examples/decisions/server.py`), so every call goes through the provider
+client, the limiters and the caches, and the judge receives evalkit's real
+pairwise prompt.
+
+The fake's assistants answer three-digit sums, which makes every score
+checkable and every model's accuracy a parameter. What the methods depend on
+is the pairing, so the fake is built to have it: each question has one
+difficulty that every model shares, and a model is right when the difficulty
+is under its skill. With only that, a build 5 points worse would be wrong on
+a superset of the better build's errors, and every difference would point the
+same way, which no real pair of runs does. So on 10% of questions, a
+different 10% per model, the model draws its own difficulty. The pilot's
+difference SD is then 37 points with a correlation of 0.48 between the runs,
+in the range real pilots show, and the plan's size is a few hundred cases
+rather than the thousands an unpaired plan would ask for.
+
+The pilot and the planned run are two versions of one dataset, `sums`: the
+pilot's 60 questions are version 1, and the demo imports the first N
+questions of a 600-question file as version 2 once `evalkit plan` has given
+N. The run configs name the dataset without a version, so the same four
+configs run on the pilot and then on the planned size. The plan's N is read
+from its JSON, so a change to the planner shows up as a different planned
+size, and the script checks only what the plan promises: Monte Carlo power
+within 3 points of 80%, and a size the file can supply.
+
+Every answer takes 100 ms. Without that the fake answers all 471 cases in
+about a second, before the gate's first look: the gate reads results only
+after the runner has saved them, in write batches of up to 50 that linger
+200 ms, so on an instant target the whole run is in flight or written by the
+time a checkpoint decides, and stopping saves nothing. With a model's latency
+the gate decides at its second checkpoint (40 cases) and about 120 cases have
+been started by then; the other 350 are never run. Real models answer in
+seconds, where the gap between a decision and the stop is a few batches of
+`concurrency` cases.
+
+The tournament's candidates show part of their working ("units: 7 + 9 = 16;
+...") before the sum, the better ones more often, and the judge prefers a
+right sum and then more working. A judge that only told right from wrong
+would tie whenever both candidates are right, which for candidates 6 points
+apart is about 80% of comparisons. Ties carry half a win to each side, so
+neighbours would sit at about 53% against each other; in a trial the
+tournament had not separated any neighbour after 3,000 comparisons. Judges
+of open-ended answers rarely tie that often, and with the working the
+neighbours win 59% to 67% of comparisons and the tournament settles after
+544. The candidates are named after trees so that their order is not in the
+labels, and the matrix lists them shuffled.
+
 ### Slices
 
 A regression confined to one category is diluted by every other case: in the

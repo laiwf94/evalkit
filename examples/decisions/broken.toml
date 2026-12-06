@@ -1,0 +1,25 @@
+# A build that broke (assistant-3): right on fewer than half the questions.
+# demo.sh runs it with evalkit gate-run, which stops as soon as that is clear.
+#
+#   evalkit run examples/decisions/broken.toml
+label = "broken"
+
+[dataset]
+name = "sums"
+
+[target]
+type = "prompt"
+provider = "dec-fake"
+model = "assistant-3"
+system = "You add numbers. Answer with the sum."
+template = "{{ question }}"
+max_tokens = 64
+
+[[scorers]]
+type = "numeric"
+name = "correct"
+
+[options]
+concurrency = 16
+order = "random"
+seed = 7

@@ -1,0 +1,24 @@
+# The build in production (assistant-1).
+#
+#   evalkit run examples/decisions/production.toml
+label = "production"
+
+[dataset]
+name = "sums"
+
+[target]
+type = "prompt"
+provider = "dec-fake"
+model = "assistant-1"
+system = "You add numbers. Answer with the sum."
+template = "{{ question }}"
+max_tokens = 64
+
+[[scorers]]
+type = "numeric"
+name = "correct"
+
+[options]
+concurrency = 16
+order = "random"
+seed = 7

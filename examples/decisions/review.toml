@@ -1,0 +1,25 @@
+# The build under review (assistant-2): 5 points less accurate, a regression
+# the plan sizes the dataset to catch.
+#
+#   evalkit run examples/decisions/review.toml
+label = "review"
+
+[dataset]
+name = "sums"
+
+[target]
+type = "prompt"
+provider = "dec-fake"
+model = "assistant-2"
+system = "You add numbers. Answer with the sum."
+template = "{{ question }}"
+max_tokens = 64
+
+[[scorers]]
+type = "numeric"
+name = "correct"
+
+[options]
+concurrency = 16
+order = "random"
+seed = 7

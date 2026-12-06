@@ -1,0 +1,41 @@
+# EVALKIT_PRICES_FILE for the decision-statistics demo. The fake server has no
+# published prices; these make the cost and savings columns show something.
+[prices.dec-fake.assistant-1]
+input = 3.00
+output = 15.00
+
+[prices.dec-fake.assistant-2]
+input = 3.00
+output = 15.00
+
+[prices.dec-fake.assistant-3]
+input = 3.00
+output = 15.00
+
+[prices.dec-fake.cedar]
+input = 3.00
+output = 15.00
+
+[prices.dec-fake.alder]
+input = 3.00
+output = 15.00
+
+[prices.dec-fake.maple]
+input = 3.00
+output = 15.00
+
+[prices.dec-fake.rowan]
+input = 3.00
+output = 15.00
+
+[prices.dec-fake.birch]
+input = 3.00
+output = 15.00
+
+[prices.dec-fake.hazel]
+input = 3.00
+output = 15.00
+
+[prices.dec-fake.judge-1]
+input = 1.00
+output = 5.00

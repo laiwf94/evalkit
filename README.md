@@ -28,6 +28,7 @@ $ uv sync
 $ ./examples/demo.sh                 # no API key needed: fake targets, throwaway SQLite
 $ ./examples/rag/demo.sh             # a RAG pipeline against local fakes
 $ ./examples/datasets/demo.sh        # generated cases, annotators, a slice gate and clusters
+$ ./examples/decisions/demo.sh       # plan a dataset's size, stop a broken build early, rank six runs
 ```
 
 The demo runs a baseline and two candidates on a bundled 120-case dataset. The
@@ -1258,6 +1259,62 @@ gaps at the stop are stored and printed (`stopped: cost limit of $... reached`).
 whose neighbours win 62% of comparisons against each other, all 200 settle in
 the true order, after 814 comparisons on average (`tests/test_tournament.py`).
 
+### Decision statistics end to end
+
+[examples/decisions/demo.sh](examples/decisions/demo.sh) puts planning,
+sequential gating and tournaments together on one dataset of three-digit
+sums. Every model is a fake in
+[examples/decisions/server.py](examples/decisions/server.py), reached through
+an ordinary `openai_compat` provider, so it needs no API key. Each question
+has a difficulty shared by every model, and a model is right when the
+difficulty is below its skill (except on 10% of questions, where it draws its
+own), so two runs are paired the way real ones are. Every answer takes 100 ms.
+
+1. **Pilot.** 60 questions (`pilot.jsonl`, dataset `sums` version 1) on the
+   build in production (`assistant-1`, skill 86%) and the build under review
+   (`assistant-2`, 81%). Both get 51 right: the pilot shows no difference,
+   but the eight questions they disagree on give the noise.
+2. **Plan.** `evalkit plan --effect 0.05` asks for 471 cases to catch a
+   5-point drop with 80% power, and replaying the gate on resampled pilots
+   gives 80.8% power at that size. The minimum detectable effect at the
+   pilot's size is 15.8 points.
+3. **Planned run.** The first 471 of the 600 questions in `sums.jsonl` become
+   version 2. On them the build under review is 24 questions (5.1 points)
+   worse, and `evalkit gate` fails it (p = 0.0004, exit 1).
+4. **gate-run.** A broken build (`assistant-3`, 45%) goes through
+   `evalkit gate-run` against the planned production run. The gate decides
+   after 40 cases. With cases in flight, about 120 of 471 were run and 350
+   never were, and the report gives what they would have cost.
+5. **Tournament.** Six candidates (`candidates.toml`, a matrix over six
+   models) answer the 471 questions. The better ones are more often right and
+   show more of their working. `evalkit tournament` with a pairwise judge
+   (`judge.toml`: the right sum wins, then more working) settles after 544
+   comparisons in the server's true order, cedar, alder, maple, rowan, birch,
+   hazel, with every neighbour separated.
+
+```console
+$ ./examples/decisions/demo.sh
+...
+== Plan: how many cases catch a 5-point drop with 80% power
+metric            pairs    diff  SD diff  corr     MDE  effect    cases  simulated  MC power
+correct              60   +0.0%    36.8%  0.48   15.8%    5.0%      471        462     80.8%
+...
+== Gate the build under review on the planned size: the 5-point regression is caught
+metric              base    cand     diff                95% CI   p (adj)    d_z     MDE  verdict
+correct            84.9%   79.8%    -5.1%          [-7.6, -2.5]    0.0004  -0.18    3.9%  worse
+...
+decided after 40 of 471 cases
+executed 118 of 471 cases, $0.0110; 353 not run, about $0.0329 saved
+...
+tournament 4217f669...  six  on sums v2  settled: every neighbour separated
+judge judge-1 on dec-fake  alpha 0.05  544 of 2000 comparisons (0 void), batches of 8, seed 1, $0.2540
+```
+
+The script checks each outcome: the simulated power within 3 points of 80%,
+the gate's exit code 1, a `stopped_early` run with cases not run, and the
+tournament's order. CI runs it on every push. `tests/test_decisions_demo.py`
+drives the same configs through the CLI with exact values.
+
 ## Prompt registry
 
 Prompts can live in evalkit instead of in each config. Every push of a prompt
@@ -1515,6 +1572,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Three providers end to end | `tests/test_providers_end_to_end.py` serves strict fake Claude, OpenAI, Gemini and grader APIs on local sockets and drives the CLI (the matrix run as a child process) through `examples/providers` unchanged: each provider gets exactly its 120 requests with the registry prompt, token counts and costs match each provider's price list, the judge is called once per distinct answer and only on the grader, the frontier and both paired steps match the known accuracies, and a promoted prompt version runs, leaves the matrix runs on version 1 and passes the gate as better. |
 | A booking agent end to end | `tests/test_booking_end_to_end.py` serves the reference agent and its `--skip-lookup` twin on local sockets and drives the CLI through `examples/agents` unchanged. 50 dialogues with a scripted user end on goal reached, give-up or the turn limit. A run SIGKILLed mid-dialogue in a child process resumes with every outcome, step and turn equal to an uninterrupted run, the agent answers each step once over both processes, and at least one dialogue is finished from where the kill left it. The blind agent confirms as many bookings and fails the gate on `tool_calls` (-54%). |
 | A RAG pipeline end to end | `tests/test_rag_demo.py` serves `examples/rag/server.py` on a local socket and drives the CLI through `examples/rag` unchanged. Every case stores the recorded ranking and an answer copied from an answering document among its top 3; on the regressed retriever the eight questions that lose that document score 0 on `answer_completeness` and `context_recall`, mean recall@3 is exactly 5/9, the RAG report attributes all eight to a retrieval miss, and the gate fails on recall@3, nDCG@5 and answer completeness. A rerun sends nothing to the fakes. |
+| Decision statistics end to end | `tests/test_decisions_demo.py` serves `examples/decisions/server.py` on a local socket and drives the CLI through `examples/decisions` unchanged. The 60-case pilot has both builds at 51 of 60 with 8 disagreements, and the plan asks for exactly 471 cases at a simulated power within 3 points of 80%; on those 471 the build under review is exactly 24 questions worse and the gate fails it. gate-run on the broken build stops at the checkpoint of 40 cases with most cases never run. The six candidates score what the server says, the tournament settles in the true order after 544 comparisons, and the same tournament again sends nothing to the fakes and costs nothing. |
 | Slices | `tests/test_slices.py` plants a regression in one tag: two fake runs at 80% accuracy whose differences cancel over 400 cases (-1.0%, no detectable change), while the 40 `billing` cases lose 25 and win none. `--by tag` finds billing worse and `--require-slice billing` fails the gate; splits and regions, which dilute it, pass. Holm-adjusted p-values equal Holm over the tested pairs (Hypothesis), 40 null slices report a false regression in at most 2 of 20 trials, too-small slices are left out of the family and fail a rule that requires them, and on two dataset versions the slices cover only the unchanged cases. With pass/fail scores, one region of 50 among 20 that loses 60% of its passing cases is found worse in all 20 trials (40%: 15 of 20, near the edge of what 20 Holm-corrected tests can see), the gate requiring it fails exactly when it is found, and with nothing planted `any_slice` fails at most 2 of 20 trials. |
 | Near-duplicates | `tests/test_dedupe.py` checks shingles and exact Jaccard values worked out by hand, MinHash estimates on sets of known overlap (within four standard errors) and their bias over 300 random pairs (under 0.01), batched signatures equal to the minimum computed directly (Hypothesis, including sets larger than a block), the band layout's curve, and 60 planted one-word edits among 400 random texts: every one is found, pointing at its original, and no random text is flagged. On real texts with random word edits, four shingling settings keep the estimate within four standard errors of the exact Jaccard (Hypothesis, derandomised); every reported duplicate's similarity is too, pairs four standard errors above the threshold are always caught and pairs below never; and the share of pairs of known similarity that become LSH candidates follows 1 - (1 - s^r)^b at seven points from 0.5 to 0.9. |
 | Generation and review | `tests/test_generate.py` drives a scripted model through three documents: an empty case is invalid, a near-copy of a dataset case, an exact repeat and a near-repeat in one reply are marked duplicate of the right case, a refusal, a cut-off reply, a reply off the schema and a failed call are errors for their document, and a rerun is served from the cache. Approval makes one edit version, re-checks against cases added since, forces named duplicates in, creates a missing dataset, recovers when the edit went in but the drafts were not marked, and retries a conflicting writer; through the CLI and the API too. |

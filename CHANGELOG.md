@@ -101,6 +101,15 @@ product from week 5 (#26).
   method and a deliberately broken variant, which must fail: plans and
   intervals that ignore pairing, a sequential gate reading cases in file
   order, plug-in pass@k and pass^k, and a tournament ranked by win rate.
+- The decision-statistics demo (week 6, #27): `examples/decisions/demo.sh`,
+  run in CI, takes a 60-case pilot of a build 5 points worse than production,
+  plans 471 cases for 80% power (80.8% by simulation), catches the 5.1-point
+  regression on those cases with `evalkit gate`, stops a broken build with
+  `evalkit gate-run` after a decision at 40 cases with most cases never run,
+  and ranks six candidates with `evalkit tournament`, which settles in the
+  true order after 544 comparisons. Every model is a standard-library fake
+  (`examples/decisions/server.py`) reached as an `openai_compat` provider;
+  `tests/test_decisions_demo.py` checks each step against exact values.
 - Cost estimates from token counts, per-provider rate limits and retries that
   honour Retry-After.
 - The CLI, an HTTP API with bearer tokens, Prometheus metrics, JSON logs with

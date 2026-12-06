@@ -1,0 +1,10 @@
+# The pairwise judge of evalkit tournament: given a question and two answers, it
+# prefers the one with the right sum.
+#
+#   evalkit tournament RUN RUN ... --judge examples/decisions/judge.toml
+[judge]
+provider = "dec-fake"
+model = "judge-1"
+mode = "pairwise"
+max_tokens = 256
+rubric = "The response gives the correct sum of the two numbers in the question; between two correct responses, the one that shows more of the column additions is better."

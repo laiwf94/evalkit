@@ -1,0 +1,35 @@
+# The tournament's six candidates: the same prompt on six models, one child run
+# each (labelled candidates[NAME]), ranked by demo.sh with evalkit tournament
+# and judge.toml. The candidates show some of their working, so the judge can
+# prefer one right answer to another.
+#
+#   evalkit run examples/decisions/candidates.toml
+label = "candidates"
+
+[dataset]
+name = "sums"
+
+[target]
+type = "prompt"
+provider = "dec-fake"
+model = "cedar"
+system = "You add numbers. Answer with the sum."
+template = "{{ question }}"
+max_tokens = 64
+
+[[scorers]]
+type = "numeric"
+name = "correct"
+
+[matrix]
+model = [
+  { model = "hazel", name = "hazel" },
+  { model = "maple", name = "maple" },
+  { model = "cedar", name = "cedar" },
+  { model = "birch", name = "birch" },
+  { model = "alder", name = "alder" },
+  { model = "rowan", name = "rowan" },
+]
+
+[options]
+concurrency = 16
