@@ -8,7 +8,12 @@ loopback address. Errors have one shape with stable codes:
     {"error": {"code": "invalid_argument", "message": "...", "request_id": "..."}}
 
 invalid_argument 400, unauthenticated 401, not_found 404, conflict 409,
-failed_precondition 412, payload_too_large 413, internal 500, unavailable 503.
+failed_precondition 412, payload_too_large 413, unsupported_media_type 415,
+internal 500, unavailable 503.
+
+``POST /v1/traces`` is an OTLP/HTTP trace receiver for JSON bodies
+(``evalkit.otlp``, ``evalkit.traces``); point an OpenTelemetry exporter's
+traces endpoint at it with the same bearer token.
 
 Submitted runs go into the run queue as ``queued``. Worker daemons
 (``evalkit worker``) execute them, and so does a worker inside this process
@@ -28,6 +33,7 @@ import logging
 import re
 import time
 import uuid
+import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
@@ -100,6 +106,7 @@ from evalkit.generate import (
     reject,
 )
 from evalkit.logs import configure_logging, log_context, scrubber
+from evalkit.otlp import OtlpError, parse_export
 from evalkit.power import DEFAULT_POWER, DEFAULT_SIMULATIONS
 from evalkit.prompts import (
     Resolved,
@@ -115,9 +122,11 @@ from evalkit.prompts import (
 )
 from evalkit.providers.anthropic import ClaudeClient
 from evalkit.providers.registry import ANTHROPIC, ProviderRegistry
+from evalkit.redaction import Redactor
 from evalkit.report import compare_runs, plan_runs, samples_report, summarize
 from evalkit.runner import Runner
 from evalkit.runspec import RunConfig
+from evalkit.traces import Ingestor
 from evalkit.worker import Worker, listen_url
 
 log = logging.getLogger("evalkit.api")
@@ -282,6 +291,7 @@ class Services:
     sessions: sessionmaker[Session]
     runner: Runner
     worker: Worker | None
+    traces: Ingestor
 
     def wake(self) -> None:
         if self.worker is not None:
@@ -740,6 +750,68 @@ async def put_prompt_label(
     return await _in_session(svc, store)
 
 
+def _gunzip(body: bytes, limit: int, request_id: str) -> bytes | JSONResponse:
+    """Decompress a gzip body, refusing more than ``limit`` bytes of output
+    without producing them (a small body can expand a thousandfold)."""
+    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        out = inflater.decompress(body, limit + 1)
+    except zlib.error:
+        return _error(400, "invalid_argument", "body is not valid gzip", request_id)
+    if len(out) > limit or inflater.unconsumed_tail:
+        return _error(
+            413, "payload_too_large", f"body is larger than {limit} bytes unzipped", request_id
+        )
+    if not inflater.eof:
+        return _error(400, "invalid_argument", "gzip body is truncated", request_id)
+    return out
+
+
+@router.post("/traces", response_model=None)
+async def post_traces(request: Request, svc: Svc) -> JSONResponse:
+    """OTLP/HTTP JSON export: stores the spans it keeps and answers with an
+    ``ExportTraceServiceResponse``, whose ``partialSuccess`` counts the spans
+    it rejected. Sending a request again stores nothing new."""
+    request_id = _request_id(request.scope)
+    media = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if media != "application/json":
+        return _error(
+            415,
+            "unsupported_media_type",
+            "send OTLP/HTTP with Content-Type application/json (protobuf is not accepted yet)",
+            request_id,
+        )
+    body = await request.body()
+    encoding = request.headers.get("content-encoding", "identity").strip().lower()
+    if encoding == "gzip":
+        unzipped = _gunzip(body, svc.settings.max_body_bytes, request_id)
+        if isinstance(unzipped, JSONResponse):
+            return unzipped
+        body = unzipped
+    elif encoding not in ("", "identity"):
+        return _error(
+            415, "unsupported_media_type", "Content-Encoding must be gzip or identity", request_id
+        )
+
+    def store() -> dict[str, Any]:
+        try:
+            parsed = parse_export(body)
+        except OtlpError as exc:
+            raise InvalidInputError(str(exc)) from None
+        result = svc.traces.ingest(parsed)
+        for outcome, n in (
+            ("stored", result.stored),
+            ("duplicate", result.duplicates),
+            ("sampled_out", result.sampled_out),
+            ("rejected", len(result.rejected)),
+        ):
+            if n:
+                metrics.SPANS.labels(outcome).inc(n)
+        return result.partial_success()
+
+    return JSONResponse(await asyncio.to_thread(store))
+
+
 @router.post("/runs", status_code=202)
 async def create_run(config: RunConfig, svc: Svc) -> dict[str, Any]:
     run = await asyncio.to_thread(svc.runner.create_run, config, queued=True)
@@ -1129,7 +1201,12 @@ async def _invalid(request: Request, exc: Exception) -> JSONResponse:
 
 async def _http_error(request: Request, exc: Exception) -> JSONResponse:
     http = cast(StarletteHTTPException, exc)
-    codes = {404: "not_found", 405: "method_not_allowed", 413: "payload_too_large"}
+    codes = {
+        404: "not_found",
+        405: "method_not_allowed",
+        413: "payload_too_large",
+        415: "unsupported_media_type",
+    }
     code = codes.get(http.status_code, "invalid_argument")
     return _error(http.status_code, code, str(http.detail), _request_id(request.scope))
 
@@ -1163,7 +1240,8 @@ def create_app(
             drain_seconds=settings.drain_seconds,
             listen=listen_url(settings.database_url),
         )
-    svc = Services(settings, sessions, runner, worker)
+    ingestor = Ingestor(sessions, settings.traces, Redactor(settings.redaction))
+    svc = Services(settings, sessions, runner, worker, ingestor)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:

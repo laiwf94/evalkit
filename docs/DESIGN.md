@@ -2218,6 +2218,80 @@ the whole-dataset test, and in 500 slices 12.0 s; 10,000 cases in 20 slices,
 | A process prices a run's models differently from when it was created | The run is refused with `failed_precondition`, naming each model's old and new price and table version, so one run is never costed at two prices. |
 | A provider moved after a run was recorded | The run is refused (it fails with `failed_precondition`) rather than answered by another server under the old identity. |
 
+## Production traces
+
+`POST /v1/traces` is an OTLP/HTTP receiver for the JSON encoding
+(`evalkit.otlp`), so any OpenTelemetry SDK or collector can send to it with
+no evalkit code. Protobuf needs either a generated-code dependency or a
+hand-written decoder; it arrives with the faster ingestion path in week 15,
+and until then it is refused with 415 rather than misread.
+
+**Parsing without protobuf.** The JSON encoding has its own rules: ids are hex
+(not base64), enums are integers (some exporters send their names, also
+accepted), and 64-bit integers may be strings. A body that is not an export
+request is refused whole (400). A malformed span (bad id, end before start, a
+value of the wrong type) is rejected alone and reported in OTLP's
+`partialSuccess` with its index in the request, and the rest are stored: an
+exporter cannot fix one span by retrying, so failing the batch would lose the
+good ones. Sizes are bounded per span (256 attributes, 256 events, 128 links,
+64 KiB per string, nesting 8 deep) by cutting, not refusing, except nesting.
+Strings are made storable as they are parsed: NUL, which PostgreSQL text
+cannot hold, and lone UTF-16 surrogates, which JSON allows and UTF-8 cannot
+encode, become U+FFFD.
+
+**The GenAI conventions** are read into columns because they are what later
+stages query: online evaluators filter on operation, provider and model, and
+score `input_text` (the last user message) against `output_text` (the
+model's text). The conventions have changed shape twice, and all three shapes
+are in production use, so all three are read, newest first. Messages are
+reduced to role and text, with tool calls and results rendered one line
+each; the raw attributes and events are kept beside them.
+
+**Sampling** is a function of the trace id, not a coin flip per span: the low
+56 bits, which W3C trace context level 2 requires to be random, are compared
+with `rate x 2^56`. Every span of a trace gets the same answer in whichever
+request and on whichever instance it arrives, so a stored trace is whole, and
+raising the rate only adds traces. Head sampling in the SDK is still the
+cheaper place to drop traffic; this is for services that cannot change it.
+
+**Redaction before storage.** The `Redactor` that guards run outputs runs over
+every string a span carries, keys and ids excepted, and `drop_attributes`
+removes whole attributes (an authorization header) before they are written.
+Counts of what was replaced are stored per span, over every field.
+
+**Idempotent writes.** `(day, trace_id, span_id)` is the primary key and
+inserts skip existing rows, so an exporter's retry, or the same batch sent by
+two collectors, stores each span once. The `traces` row (start, end, span and
+error counts, tokens, root name and service) is folded from the spans that
+were new in the same statement, so retries never inflate it. The root may
+arrive last, in another service's batch: the summary takes its name and
+service when it does.
+
+**PostgreSQL: day partitions and COPY.** `spans` and `traces` are
+range-partitioned by `day`, the UTC day of each span's start. Retention then
+drops a day's two tables instead of deleting millions of rows and vacuuming,
+and queries over recent traffic prune to a few partitions. Partitions are
+made on first use under an advisory lock (`CREATE TABLE IF NOT EXISTS ...
+PARTITION OF`), remembered per process, and made again if an insert finds
+one gone. Because each day is a table, spans older than `max_age_days` or
+more than a day in the future are rejected: otherwise one request with
+made-up timestamps could create thousands of tables. Rows go to a temporary
+staging table with a single `COPY`, and one statement moves them into `spans`
+with `ON CONFLICT DO NOTHING ... RETURNING` and folds what was returned into
+`traces` with an upsert. That is one round trip for the data and one for the
+merge, however many spans a request carries. A trace that crosses midnight
+has a summary row on each day; readers group by `trace_id`. SQLite has no
+partitions or COPY; it gets the same rows from multi-row `INSERT ... ON
+CONFLICT DO NOTHING RETURNING` in chunks of 500, and the e2e tests check the
+two backends store identical rows for the same requests.
+
+`benchmarks/ingest.py` sends synthetic agent traffic (a root and two model
+calls per trace, with messages to redact) through the API in requests of
+600 spans. On a 4-core 2.3 GHz Xeon cloud container: 5,700 spans per second
+end to end on PostgreSQL 16 and 2,300 on SQLite. Parsing runs at 31,000 per
+second and the PostgreSQL write at 29,000; redaction, at about 9,000, is the
+slowest stage, which is where week 15's 20,000 spans per second has to start.
+
 ## Limits
 
 | Limit | Value | Why |
@@ -2259,6 +2333,9 @@ the whole-dataset test, and in 500 slices 12.0 s; 10,000 cases in 20 slices,
 | Response cache | unbounded by default; `EVALKIT_CACHE_MAX_AGE`, `EVALKIT_CACHE_MAX_BYTES` | Swept hourly by workers when set. |
 | Cached output kept inline | under 64 KiB when a blob store is configured | `EVALKIT_BLOB_MIN_BYTES`. |
 | Unreferenced blob kept | 1 hour | Covers the gap between writing a blob and committing its row. |
+| Spans per trace export request | 50,000; the request body is capped by `EVALKIT_MAX_BODY_BYTES` before and after gunzip | |
+| Per span | 256 attributes, 256 events, 128 links, 64 KiB per string, 1,000 list items, nesting 8 | Longer values are cut and marked, not refused. |
+| Span start time | within `max_age_days` (30 default, 3,650 max) of now, at most a day ahead | Each day is a partition on PostgreSQL. |
 
 ## Running it as a shared service
 

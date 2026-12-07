@@ -79,3 +79,9 @@ BLOB_FAILURES = Counter(
     ["reason"],
     registry=REGISTRY,
 )
+SPANS = Counter(
+    "evalkit_spans_total",
+    "Ingested spans by outcome: stored, duplicate, sampled_out or rejected.",
+    ["outcome"],
+    registry=REGISTRY,
+)

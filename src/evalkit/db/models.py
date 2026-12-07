@@ -3,13 +3,14 @@ parts whose shape belongs to the application (case inputs, specs, scores)."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     Double,
     Float,
@@ -659,3 +660,80 @@ class AnnotationAssignment(Base):
     label: Mapped[Any] = mapped_column(JSON, nullable=True)
     note: Mapped[str] = mapped_column(Text, default="")
     submitted_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+
+class Trace(Base):
+    """One trace on one day (``evalkit.traces``): what its stored spans add up to.
+
+    Keyed by the UTC day of each span's start, like ``spans``, so a trace that
+    crosses midnight has a row for each day; readers group by ``trace_id``.
+    ``root_name`` is set once the span without a parent arrives, and
+    ``service`` is then the root's service, before that the first one seen.
+    On PostgreSQL the table is partitioned by ``day``.
+    """
+
+    __tablename__ = "traces"
+    __table_args__ = (
+        Index("ix_traces_trace", "trace_id"),
+        Index("ix_traces_service", "service", "start_ns"),
+    )
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    trace_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    service: Mapped[str] = mapped_column(String(256))
+    root_name: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    start_ns: Mapped[int] = mapped_column(BigInteger)
+    end_ns: Mapped[int] = mapped_column(BigInteger)
+    span_count: Mapped[int] = mapped_column(Integer)
+    error_count: Mapped[int] = mapped_column(Integer)
+    input_tokens: Mapped[int] = mapped_column(BigInteger)
+    output_tokens: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column()
+    updated_at: Mapped[datetime] = mapped_column()
+
+
+class TraceSpan(Base):
+    """One ingested span, sampled and redacted before it was written.
+
+    ``(day, trace_id, span_id)`` is the key, so sending a span again stores
+    nothing. The GenAI columns are filled for spans that follow the GenAI
+    semantic conventions; ``messages`` holds their ``system``, ``input`` and
+    ``output`` messages and ``redactions`` what redaction replaced. Times are
+    nanoseconds since the Unix epoch, as OTLP sends them. On PostgreSQL the
+    table is partitioned by ``day``.
+    """
+
+    __tablename__ = "spans"
+    __table_args__ = (
+        Index("ix_spans_trace", "trace_id"),
+        Index("ix_spans_service", "service", "start_ns"),
+    )
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    trace_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    span_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    parent_span_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    name: Mapped[str] = mapped_column(String(1024))
+    kind: Mapped[str] = mapped_column(String(16))
+    service: Mapped[str] = mapped_column(String(256))
+    scope: Mapped[str] = mapped_column(String(256))
+    start_ns: Mapped[int] = mapped_column(BigInteger)
+    end_ns: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(8))
+    status_message: Mapped[str] = mapped_column(Text)
+    operation: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    provider: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    request_model: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    response_model: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    finish_reasons: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
+    input_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    output_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    messages: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    attributes: Mapped[dict[str, Any]] = mapped_column()
+    resource: Mapped[dict[str, Any]] = mapped_column()
+    events: Mapped[list[Any]] = mapped_column()
+    links: Mapped[list[Any]] = mapped_column()
+    redactions: Mapped[dict[str, Any]] = mapped_column()
+    ingested_at: Mapped[datetime] = mapped_column()

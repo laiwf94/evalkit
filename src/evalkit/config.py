@@ -29,6 +29,7 @@ a silent precedence rule.
     EVALKIT_BLOB_REGION         S3 signing region (default us-east-1)
     EVALKIT_BLOB_MIN_BYTES      cached outputs this long go to the blob store (default 64 KiB)
     EVALKIT_BLOB_GRACE          garbage collection keeps unreferenced blobs this new (default 1h)
+    EVALKIT_TRACES_FILE         TOML [traces] table: sampling, dropped attributes, accepted age
     EVALKIT_PROVIDERS_FILE      TOML [providers.<name>] tables: OpenAI-compatible and Gemini
                                 servers judges may call (see ``evalkit.providers.registry``)
     ANTHROPIC_API_KEY           Claude API key (secret)
@@ -66,6 +67,7 @@ from evalkit.pricing import ModelPrice, PriceBook
 from evalkit.providers.registry import PROVIDER_NAME, ProviderConfig, builtin_providers
 from evalkit.redaction import RedactionConfig
 from evalkit.targets.http import HttpEndpoint
+from evalkit.traces import TraceConfig
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 
@@ -96,6 +98,7 @@ class Settings(BaseModel):
     gemini_api_key: SecretStr | None = None
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     redaction: RedactionConfig = RedactionConfig()
+    traces: TraceConfig = TraceConfig()
     # A model's price for every provider, or a provider's own {model: price} table.
     prices: dict[str, ModelPrice | dict[str, ModelPrice]] = Field(default_factory=dict)
     http_endpoints: dict[str, HttpEndpoint] = Field(default_factory=dict)
@@ -204,6 +207,9 @@ class Settings(BaseModel):
         redaction_file = env.get("EVALKIT_REDACTION_FILE", "").strip()
         if redaction_file:
             values["redaction"] = load_toml_table(redaction_file, "redaction")
+        traces_file = env.get("EVALKIT_TRACES_FILE", "").strip()
+        if traces_file:
+            values["traces"] = load_toml_table(traces_file, "traces")
         prices_file = env.get("EVALKIT_PRICES_FILE", "").strip()
         if prices_file:
             values["prices"] = load_toml_table(prices_file, "prices")

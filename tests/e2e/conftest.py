@@ -38,6 +38,14 @@ def docker_available() -> bool:
 
 @pytest.fixture(scope="session")
 def postgres_url() -> Iterator[str]:
+    # A server you already run (an empty database) instead of a container.
+    given = os.environ.get("EVALKIT_TEST_POSTGRES_URL", "").strip()
+    if given:
+        engine = make_engine(given)
+        upgrade(engine)
+        engine.dispose()
+        yield given
+        return
     if not docker_available():
         pytest.skip("Docker is not available")
     # The reaper container is not needed: the context manager below removes the

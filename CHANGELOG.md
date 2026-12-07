@@ -438,3 +438,26 @@ product from week 5 (#26).
   model is a fake in `examples/datasets/server.py`, so it needs no key.
   `tests/test_datasets_demo.py` checks each step against values worked out
   from the documents.
+
+### Production traces (#28, in progress)
+
+- **OTLP/HTTP receiver.** `POST /v1/traces` accepts OpenTelemetry trace
+  exports in JSON (gzip or not) behind the API's bearer tokens and answers
+  with OTLP's `ExportTraceServiceResponse`; malformed spans are rejected one
+  by one in `partialSuccess` and the rest stored. Protobuf is refused with 415.
+- **GenAI semantic conventions** (`src/evalkit/otlp.py`, no protobuf
+  dependency): operation, provider, request and response models, token
+  usage, finish reasons and messages, from the current
+  `gen_ai.*.messages` attributes, the older per-message events or indexed
+  prompt and completion attributes.
+- **Storage** (`src/evalkit/traces.py`, migration 0023): `spans` and a
+  per-trace, per-day `traces` summary, range-partitioned by day on
+  PostgreSQL with partitions created on first use, written through a `COPY`
+  into a staging table and one merge statement. Writes are idempotent, so
+  exporter retries store nothing new. Sampling is decided per trace from its
+  id (`sample_rate`, `service_sample_rates`), redaction and `drop_attributes`
+  run before storage, and spans outside `max_age_days` are refused
+  (`EVALKIT_TRACES_FILE`). `evalkit_spans_total` counts stored, duplicate,
+  sampled-out and rejected spans.
+- `benchmarks/ingest.py`: 5,700 spans per second end to end on PostgreSQL on
+  four cores, against the week's 2,000 target.

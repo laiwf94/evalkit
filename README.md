@@ -1533,12 +1533,42 @@ Every `/v1` route takes `Authorization: Bearer <token>`.
 | `POST /v1/matrices` | Queue every run of a config with a `matrix`. 202 with the matrix id and run summaries. |
 | `GET /v1/matrices/{id}[?metric=&latency=p95]` | The matrix report: variants, frontier, paired steps. |
 | `POST /v1/compare` | Paired comparison of two runs (on two versions of a dataset: over the cases both have unchanged, reported in `dataset_change`), and per slice with `slices` (`by`, `min_slice_size`, `require`, `any_slice`); `passed` and `failures` say whether the gate passes. |
+| `POST /v1/traces` | OTLP/HTTP trace export in JSON (`Content-Type: application/json`, optionally gzip). Spans are sampled per trace, redacted and stored once; the answer is OTLP's `ExportTraceServiceResponse`, with `partialSuccess` counting the spans it rejected. 415 for protobuf. |
 | `GET /healthz`, `GET /metrics` | Health (no auth, checks the database) and Prometheus metrics. |
 
 Errors look like `{"error":{"code":"invalid_argument","message":"...","request_id":"..."}}`
 with stable codes: `invalid_argument` 400, `unauthenticated` 401, `not_found`
 404, `conflict` 409, `failed_precondition` 412, `payload_too_large` 413,
-`internal` 500, `unavailable` 503.
+`unsupported_media_type` 415, `internal` 500, `unavailable` 503.
+
+### Production traces
+
+Point an OpenTelemetry exporter at the server with the same bearer token, in
+JSON (protobuf is refused with 415 for now):
+
+```console
+$ export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://evalkit.internal/v1/traces
+$ export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/json
+$ export OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer $EVALKIT_TOKEN"
+```
+
+Spans that follow the OpenTelemetry GenAI semantic conventions are stored with
+their operation, provider, models, token counts, finish reasons and messages
+(current `gen_ai.input.messages`/`gen_ai.output.messages` attributes, the older
+per-message events, or indexed `gen_ai.prompt.N.*` attributes), and every span
+with its attributes, events, links and resource. A resent request stores
+nothing new. Everything stored goes through the same redaction as run outputs
+first. `EVALKIT_TRACES_FILE` takes a `[traces]` table:
+
+```toml
+[traces]
+sample_rate = 0.2                            # per trace, from its id: never half a trace
+drop_attributes = ["http.request.header.*"]  # exact keys, or prefixes ending in *
+max_age_days = 30                            # spans older than this are rejected
+
+[traces.service_sample_rates]
+checkout = 1.0
+```
 
 ## Tests
 
@@ -1559,6 +1589,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Repeated samples | `tests/test_repeated.py` checks pass@k and pass^k against the binomial formulas in exact fractions for every n up to 12, values worked out by hand (2 passes in 5: pass@2 0.7, pass^2 0.1) and their unbiasedness (the expected estimate over Binomial(n, p) is exactly 1 - (1 - p)^k and p^k, while plugging in c / n is biased), and stays finite at 1,000 samples. Consistency matches a brute-force pair count (Hypothesis) and equals the agreement rate for pass/fail. The two-level bootstrap equals the ordinary one with one sample per case, never mixes samples across cases, and over 300 simulated runs covers the true mean 96.7% of the time for a nominal 95%, where pooling the samples as independent cases covers 78.7%; the paired form covers zero for equal systems and is far narrower than two independent intervals. `tests/test_samples.py` runs `samples = 3` and 4 through the runner: every (case, sample) is executed and saved exactly once, also after a drain and resume and with two runners sharing the run; leases put every first sample before any second; each sample has its own cache entry, a rerun replays all of them and sample 0 keys equal the keys from before samples existed; batch mode sends one request per sample; score arrays and comparisons use per-case means; migration 0020 upgrades and downgrades with data. `tests/test_sample_summary.py` checks that a sampled run's summary equals `evalkit.repeated` over the scores read straight from its result rows, whether completed, still running or recompacted after 0021, and at another resample count; that `evalkit run verify` catches and repairs a tampered sample matrix or summary; that the paired two-level interval in a comparison equals the bootstrap over matrices built from the rows, for two sampled runs, a sampled and a single-sample run, and two dataset versions; that large runs fall back to the case bootstrap and say so; and the CLI, API and migration 0021. |
 | Tournaments | `tests/test_tournament.py` checks the Bradley-Terry fit against values worked out by hand (3 wins in 4 plus the virtual tie: strengths +-log(7/3)/2, and the standard error of their difference 1/sqrt(5 x 0.7 x 0.3)), that it solves the score equations from any start (Hypothesis), and that every accelerated MM cycle increases the likelihood. Batches are dealt evenly over the open pairs, never repeat a case for a pair and skip cases a run has no output for; the budget stop is exact, a cost limit stops with its standings once not one more comparison fits (spending within one comparison of the limit and never past it, one comparison at a time while nothing has cost anything), void verdicts count against it, a pair of equal candidates does not hold up the others, and a tournament stops `exhausted` when its open pairs run out of cases. Over 200 simulated tournaments of six candidates (neighbours 62% to 38%, 10% judge ties, shuffled indexes) all 200 settle in the true order. Over stored runs with a content-aware fake judge it ranks three runs correctly, stores and replays every comparison, reruns free from the verdict cache, ties identical answers without a judge call, and keeps an interrupted tournament's comparisons; the CLI is tested end to end. |
 | Validity suites | `tests/test_validity.py` runs each decision method's Monte Carlo suite and a Hypothesis property twice: on the real method, which must pass, and on a broken variant, which must fail. Planning from an unpaired SD gives 100% power where 80% was promised (the real plan: 81.8% at the planned size, 80.0% at the planned MDE, over 1,000 runs of the real gate); an unpaired interval is 2 to 3.6 times as wide as the difference's real spread (the paired one 1.02, and 1.31 for sampled runs); a gate-run reading a dataset stored by category in file order fails 50.9% of 1,000 equal candidates (random order: 0.2%); plug-in pass@k and pass^k are off by 23 to 52 standard errors (the unbiased estimators within 1.4); ranking a tournament by win rate finds the true order in 23.5% of 200 trials (Bradley-Terry: 100%). See docs/DESIGN.md, "Validity suites". |
+| Traces | `tests/test_otlp.py` parses full export requests, every attribute value type, enum names and numbers, ids, times, events and links, and refuses each malformed field of a span alone (its index reported, the rest of the request stored) and each malformed request whole; GenAI messages are read from all three conventions, with tool calls and results rendered. Hypothesis: arbitrary bodies raise only the parser's own error, and a span corrupted at random never takes its neighbours with it. `tests/test_traces.py`: sampling keeps the configured fraction of 20,000 random traces within four standard deviations and never half a trace across batches; a resent request stores nothing and leaves the per-trace summary unchanged; a late root sets the trace's name and service; a trace across midnight has a row per day; every string stored (name, status, attributes, events, links, resource, messages) is redacted; the receiver answers like an OTLP collector, takes gzip and refuses a gzip bomb. `tests/e2e/test_traces_postgres.py` runs the same requests through PostgreSQL's COPY path and SQLite's and gets identical rows, checks one partition per day, recreates a partition dropped under a running process, and has eight instances store 1,800 overlapping spans at once with each stored exactly once. |
 | Hashing and redaction | Hypothesis: the dataset hash ignores key order, whitespace and line order but changes with any field; generated emails and Luhn-valid card numbers are always removed; redaction is idempotent. A catastrophic regex is stopped by its time limit. |
 | Worker daemons | On PostgreSQL, an API that only queues and four `evalkit worker` processes share an 800-case run; one is SIGKILLed and the others finish it with every case recorded once. A cancel reaches workers by notification in well under the 20 s their heartbeat would take, a SIGTERMed worker exits 0 after handing its cases to the other, and eight threads taking slots at once on a run capped at three get exactly three. In-process tests cover priority order, caps, drains that finish in-flight cases and drains that time out. |
 | Crash safety | A CLI run on PostgreSQL is killed with SIGKILL mid-run; a resume joins at once and takes the dead process's cases over when their leases expire, with every case recorded exactly once. Four processes share one run on PostgreSQL and one is SIGKILLed: the other three finish it, each case recorded and paid for once. Eight threads claiming at once get disjoint batches. In-process tests interrupt runs, take cases over from under a running process (its late results are refused) and check that finished work is saved and not repeated. |
@@ -1588,6 +1619,7 @@ $ uv run pip-audit
 $ uv run python benchmarks/run.py
 $ uv run python benchmarks/summary.py --cases 1000000   # summary on a huge run
 $ uv run python benchmarks/clusters.py --cases 20000    # failure clustering on planted groups
+$ uv run python benchmarks/ingest.py --spans 100000     # OTLP spans per second through the API
 ```
 
 ## Speed
@@ -1661,6 +1693,8 @@ src/evalkit/estimate.py    cost estimates from token counts
 src/evalkit/ratelimit.py   GCRA limiter, cool-downs, retries
 src/evalkit/ratelimit_pg.py  the same limiter shared through PostgreSQL
 src/evalkit/redaction.py   PII redaction
+src/evalkit/otlp.py        OTLP/HTTP JSON trace parsing and the GenAI semantic conventions
+src/evalkit/traces.py      trace storage: per-trace sampling, redaction, day partitions, COPY writes
 src/evalkit/api.py         HTTP API
 src/evalkit/cli.py         command line
 src/evalkit/db/            SQLAlchemy models and Alembic migrations
