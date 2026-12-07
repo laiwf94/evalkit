@@ -37,6 +37,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from evalkit import __version__, aggregates, blobs, cache, runqueue
+from evalkit import online as online_eval
 from evalkit.annotation import (
     Agreement,
     Claim,
@@ -92,7 +93,13 @@ from evalkit.datasets import (
 from evalkit.db import make_engine, make_session_factory, upgrade
 from evalkit.db.models import Matrix, Run, utcnow
 from evalkit.embeddings import EmbeddingStore
-from evalkit.errors import ConflictError, EvalkitError, NotFoundError, PreconditionError
+from evalkit.errors import (
+    ConflictError,
+    EvalkitError,
+    InvalidInputError,
+    NotFoundError,
+    PreconditionError,
+)
 from evalkit.estimate import MatrixEstimate, estimate, estimate_matrix
 from evalkit.frontier import MatrixReport, matrix_report
 from evalkit.gate_run import GateRunReport, gate_run
@@ -112,6 +119,7 @@ from evalkit.generate import (
 )
 from evalkit.logs import configure_logging, scrubber
 from evalkit.matrix import child_runs, resolve_matrix
+from evalkit.online import OnlineScorer
 from evalkit.power import DEFAULT_POWER, DEFAULT_SIMULATIONS, MetricPlan, parse_effects
 from evalkit.prompts import (
     LabelMove,
@@ -478,6 +486,14 @@ async def cmd_worker(args: argparse.Namespace, app: App) -> int:
     if slots < 1:
         raise CliError("a worker needs at least one run slot (--runs)", EXIT_INPUT)
     runner = app.runner(allow_import_paths=False)
+    online = None
+    if app.settings.online.evaluators and not args.no_online:
+        try:
+            online = OnlineScorer(
+                app.sessions, app.settings.online, app.providers(), owner=runner.owner
+            )
+        except InvalidInputError as exc:
+            raise CliError(f"online evaluators: {exc.message}", EXIT_INPUT) from None
     worker = Worker(
         app.sessions,
         runner,
@@ -485,6 +501,7 @@ async def cmd_worker(args: argparse.Namespace, app: App) -> int:
         poll_seconds=app.settings.worker_poll_seconds,
         drain_seconds=app.settings.drain_seconds,
         listen=listen_url(app.settings.database_url),
+        online=online,
     )
     stop = asyncio.Event()
 
@@ -497,7 +514,8 @@ async def cmd_worker(args: argparse.Namespace, app: App) -> int:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, on_signal)
-    _err(f"worker {worker.id} started with {slots} run slot(s)")
+    scoring = f" and {len(online.scorers)} online evaluator(s)" if online else ""
+    _err(f"worker {worker.id} started with {slots} run slot(s){scoring}")
     try:
         await worker.serve(stop)
     finally:
@@ -505,6 +523,47 @@ async def cmd_worker(args: argparse.Namespace, app: App) -> int:
             loop.remove_signal_handler(sig)
     _err(f"worker {worker.id} stopped")
     return EXIT_OK
+
+
+async def cmd_online(args: argparse.Namespace, app: App) -> int:
+    """``evalkit online status``: each online evaluator's backlog, outcomes today,
+    spend against its daily budget and scoring lag."""
+    config = app.settings.online
+    if not config.evaluators:
+        raise CliError("no online evaluators are configured (EVALKIT_ONLINE_FILE)", EXIT_INPUT)
+    ledger = online_eval.BudgetLedger(app.sessions)
+    with app.sessions() as session:
+        found = online_eval.status(session, config, ledger, utcnow())
+    _emit(app.out, [s.record() for s in found], args.json, _format_online)
+    return EXIT_OK
+
+
+def _seconds_text(value: float | None) -> str:
+    if value is None:
+        return "-"
+    if value < 120:
+        return f"{value:.1f}s"
+    if value < 7200:
+        return f"{value / 60:.1f}m"
+    return f"{value / 3600:.1f}h"
+
+
+def _format_online(records: list[dict[str, Any]]) -> str:
+    lines = []
+    for r in records:
+        today = r["today"]
+        done = ", ".join(f"{n} {state}" for state, n in sorted(today.items())) or "nothing"
+        mean = "-" if r["mean_today"] is None else f"{r['mean_today']:.3f}"
+        lines.append(
+            f"{r['evaluator']} (sample {r['sample_rate']:.1%})\n"
+            f"  queued    {r['pending']}, oldest {_seconds_text(r['oldest_pending_seconds'])}\n"
+            f"  today     {done}; mean score {mean}\n"
+            f"  budget    ${r['spent_usd']:.4f} spent, ${r['reserved_usd']:.4f} reserved "
+            f"of ${r['budget_usd']:g}; {r['refused_calls']} calls refused\n"
+            f"  lag       p50 {_seconds_text(r['lag_p50_seconds'])}, "
+            f"p95 {_seconds_text(r['lag_p95_seconds'])} over the last {r['lag_sample']} scores\n"
+        )
+    return "".join(lines)
 
 
 async def cmd_cache(args: argparse.Namespace, app: App) -> int:
@@ -1301,6 +1360,11 @@ def build_parser() -> argparse.ArgumentParser:
     work.add_argument(
         "--runs", type=int, help="runs to execute at once (default EVALKIT_MAX_ACTIVE_RUNS)"
     )
+    work.add_argument(
+        "--no-online",
+        action="store_true",
+        help="do not score production spans for the online evaluators of EVALKIT_ONLINE_FILE",
+    )
     work.set_defaults(handler=cmd_worker)
 
     show = with_json(sub.add_parser("show", help="summarise a run"))
@@ -1738,6 +1802,14 @@ def _add_maintenance_commands(sub: Any) -> None:
     log.add_argument("--version", type=int, help="only this version and its ancestors")
     log.add_argument("--json", action="store_true", help="print JSON instead of a table")
     ds.set_defaults(handler=cmd_dataset)
+
+    online_cmd = sub.add_parser("online", help="online evaluation of production traces")
+    online_sub = online_cmd.add_subparsers(dest="online_command", required=True)
+    online_status = online_sub.add_parser(
+        "status", help="backlog, outcomes today, spend and lag of each online evaluator"
+    )
+    online_status.add_argument("--json", action="store_true", help="print JSON instead of text")
+    online_cmd.set_defaults(handler=cmd_online)
 
     cache_cmd = sub.add_parser("cache", help="bound the response cache and check blobs")
     cache_sub = cache_cmd.add_subparsers(dest="cache_command", required=True)

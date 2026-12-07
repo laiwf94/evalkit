@@ -13,6 +13,10 @@ Every span is new, so every request writes; nothing is sampled out.
 
 Exits 1 if the end-to-end rate is under ``--min-rate`` (2,000 spans per
 second, the week 7 target for one instance).
+
+``--online RATE`` adds an online evaluator that selects every model call and
+samples RATE of the traces, so the timings include queueing those spans for
+scoring in the same transaction (nothing is scored here).
 """
 
 from __future__ import annotations
@@ -137,6 +141,9 @@ def main() -> None:
     parser.add_argument("--spans", type=int, default=30_000)
     parser.add_argument("--batch", type=int, default=600, help="spans per request")
     parser.add_argument("--min-rate", type=float, default=2_000.0)
+    parser.add_argument(
+        "--online", type=float, metavar="RATE", help="queue RATE of traces for an evaluator"
+    )
     args = parser.parse_args()
     per_request = max(1, args.batch // 3)
     requests = max(1, args.spans // (per_request * 3))
@@ -151,7 +158,17 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         url = os.environ.get("EVALKIT_BENCH_DATABASE_URL", f"sqlite:///{Path(tmp) / 'ingest.db'}")
-        settings = Settings.from_env({"EVALKIT_API_TOKENS": TOKEN, "EVALKIT_MAX_ACTIVE_RUNS": "0"})
+        env = {"EVALKIT_API_TOKENS": TOKEN, "EVALKIT_MAX_ACTIVE_RUNS": "0"}
+        if args.online is not None:
+            online = Path(tmp) / "online.toml"
+            online.write_text(
+                "[online]\n[[online.evaluators]]\nname = 'bench'\n"
+                f"sample_rate = {args.online}\ndaily_budget_usd = 1\n"
+                "filter = { operations = ['chat'] }\n"
+                "scorer = { type = 'regex', pattern = 'order' }\n"
+            )
+            env["EVALKIT_ONLINE_FILE"] = str(online)
+        settings = Settings.from_env(env)
         # Fresh trace ids for each pass, so every pass writes every span.
         base = int.from_bytes(os.urandom(5)) << 16
 
@@ -165,7 +182,12 @@ def main() -> None:
         parsed = [parse_export(b) for b in stages]
         t1 = time.perf_counter()
         engine = make_engine(url)
-        ingestor = Ingestor(make_session_factory(engine), settings.traces, Redactor())
+        ingestor = Ingestor(
+            make_session_factory(engine),
+            settings.traces,
+            Redactor(),
+            evaluators=settings.online.evaluators,
+        )
         rows = [[ingestor.row(s, datetime.now(UTC)) for s in p.spans] for p in parsed]
         t2 = time.perf_counter()
         for batch in rows:
@@ -175,6 +197,8 @@ def main() -> None:
 
     backend = url.split(":", 1)[0]
     print(f"{backend}: {spans:,} spans in {requests} requests of {per_request * 3} spans")
+    if args.online is not None:
+        print(f"  online evaluator        {args.online:.0%} of traces queued")
     print(f"  request bodies          {size / requests / 1024:8.1f} KiB each")
     print(f"  end to end              {rate:10,.0f} spans/s")
     print(f"  OTLP JSON parsing       {spans / (t1 - t0):10,.0f} spans/s")

@@ -106,6 +106,7 @@ from evalkit.generate import (
     reject,
 )
 from evalkit.logs import configure_logging, log_context, scrubber
+from evalkit.online import OnlineScorer
 from evalkit.otlp import OtlpError, parse_export
 from evalkit.power import DEFAULT_POWER, DEFAULT_SIMULATIONS
 from evalkit.prompts import (
@@ -807,6 +808,8 @@ async def post_traces(request: Request, svc: Svc) -> JSONResponse:
         ):
             if n:
                 metrics.SPANS.labels(outcome).inc(n)
+        if result.queued:
+            metrics.ONLINE_QUEUED.inc(result.queued)
         return result.partial_success()
 
     return JSONResponse(await asyncio.to_thread(store))
@@ -1232,6 +1235,9 @@ def create_app(
     )
     worker = None
     if settings.max_active_runs:
+        online = None
+        if settings.online.evaluators:
+            online = OnlineScorer(sessions, settings.online, providers, owner=runner.owner)
         worker = Worker(
             sessions,
             runner,
@@ -1239,8 +1245,14 @@ def create_app(
             poll_seconds=settings.worker_poll_seconds,
             drain_seconds=settings.drain_seconds,
             listen=listen_url(settings.database_url),
+            online=online,
         )
-    ingestor = Ingestor(sessions, settings.traces, Redactor(settings.redaction))
+    ingestor = Ingestor(
+        sessions,
+        settings.traces,
+        Redactor(settings.redaction),
+        evaluators=settings.online.evaluators,
+    )
     svc = Services(settings, sessions, runner, worker, ingestor)
 
     @asynccontextmanager

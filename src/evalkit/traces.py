@@ -44,6 +44,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from evalkit.db.models import Trace, TraceSpan
+from evalkit.online import OnlineEvaluator, SpanKey, enqueue, queue_rows
 from evalkit.otlp import Parsed, Rejected, Span
 from evalkit.redaction import Redactor
 
@@ -136,6 +137,7 @@ class IngestResult:
     stored: int = 0
     duplicates: int = 0
     sampled_out: int = 0
+    queued: int = 0  # online evaluation rows queued for the new spans
     rejected: list[Rejected] = field(default_factory=list)
 
     def partial_success(self) -> dict[str, Any]:
@@ -160,11 +162,14 @@ class Ingestor:
         config: TraceConfig | None = None,
         redactor: Redactor | None = None,
         *,
+        evaluators: Sequence[OnlineEvaluator] = (),
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.sessions = sessions
         self.config = config or TraceConfig()
         self.redactor = redactor or Redactor()
+        # Online evaluators: new spans they select are queued as they are stored.
+        self.evaluators = tuple(evaluators)
         self.clock = clock
         self._partitions: set[date] = set()
         self._exact_drops = {k for k in self.config.drop_attributes if not k.endswith("*")}
@@ -196,7 +201,7 @@ class Ingestor:
         # parse rejections and window rejections are found in different passes.
         result.rejected.sort(key=lambda r: r.index)
         if rows:
-            result.stored = self.write(rows)
+            result.stored, result.queued = self.write(rows)
         result.duplicates = len(rows) - result.stored
         return result
 
@@ -267,31 +272,41 @@ class Ingestor:
             if key not in self._exact_drops and not key.startswith(self._prefix_drops or ("\0",))
         }
 
-    def write(self, rows: Sequence[dict[str, Any]]) -> int:
-        """Store ``rows``; returns how many were new."""
+    def write(self, rows: Sequence[dict[str, Any]]) -> tuple[int, int]:
+        """Store ``rows``, and queue the new ones online evaluators select, in
+        one transaction. Returns how many spans were new and how many
+        evaluation rows were queued."""
         with self.sessions() as session:
             if session.get_bind().dialect.name == "postgresql":
                 return self._write_postgres(session, rows)
-            stored = self._write_sqlite(session, rows)
+            new = self._write_sqlite(session, rows)
+            queued = self._enqueue(session, rows, new)
             session.commit()
-            return stored
+            return len(new), queued
+
+    def _enqueue(self, session: Session, rows: Sequence[dict[str, Any]], new: set[SpanKey]) -> int:
+        if not self.evaluators or not new:
+            return 0
+        now = rows[0]["ingested_at"]
+        return enqueue(session, queue_rows(self.evaluators, rows, new, now))
 
     # PostgreSQL ------------------------------------------------------------
 
-    def _write_postgres(self, session: Session, rows: Sequence[dict[str, Any]]) -> int:
+    def _write_postgres(self, session: Session, rows: Sequence[dict[str, Any]]) -> tuple[int, int]:
         days = {row["day"] for row in rows}
         self.ensure_partitions(session, days)
         try:
-            stored = _copy_and_merge(session, rows)
+            new = _copy_and_merge(session, rows)
         except psycopg.errors.CheckViolation:
             # A day's partition was dropped after this process created it
             # (retention, or another instance's operator): make it again.
             session.rollback()
             self._partitions.clear()
             self.ensure_partitions(session, days)
-            stored = _copy_and_merge(session, rows)
+            new = _copy_and_merge(session, rows)
+        queued = self._enqueue(session, rows, new)
         session.commit()
-        return stored
+        return len(new), queued
 
     def ensure_partitions(self, session: Session, days: Iterable[date]) -> None:
         missing = sorted(set(days) - self._partitions)
@@ -308,7 +323,7 @@ class Ingestor:
 
     # SQLite ----------------------------------------------------------------
 
-    def _write_sqlite(self, session: Session, rows: Sequence[dict[str, Any]]) -> int:
+    def _write_sqlite(self, session: Session, rows: Sequence[dict[str, Any]]) -> set[SpanKey]:
         new: list[Any] = []
         for start in range(0, len(rows), _SQLITE_CHUNK):
             stmt = (
@@ -318,6 +333,7 @@ class Ingestor:
                 .returning(
                     TraceSpan.day,
                     TraceSpan.trace_id,
+                    TraceSpan.span_id,
                     TraceSpan.parent_span_id,
                     TraceSpan.name,
                     TraceSpan.service,
@@ -330,7 +346,7 @@ class Ingestor:
             )
             new.extend(session.execute(stmt).all())
         if not new:
-            return 0
+            return set()
         summaries: dict[tuple[date, str], dict[str, Any]] = {}
         now = rows[0]["ingested_at"]
         for s in sorted(new, key=lambda s: (s.parent_span_id is not None, s.start_ns)):
@@ -376,7 +392,7 @@ class Ingestor:
             },
         )
         session.execute(upsert, list(summaries.values()))
-        return len(new)
+        return {(s.day, s.trace_id, s.span_id) for s in new}
 
 
 def partition_ddl(table: str, day: date) -> str:
@@ -392,14 +408,14 @@ def partition_ddl(table: str, day: date) -> str:
 _STAGE = "CREATE TEMP TABLE IF NOT EXISTS spans_stage (LIKE spans) ON COMMIT DELETE ROWS"
 _COLUMN_LIST = ", ".join(SPAN_COLUMNS)
 # Data-modifying CTEs always run, so "merged" folds the new spans into the
-# summaries although the outer query only counts them. A span already stored
+# summaries although the outer query only lists their keys. A span already stored
 # is not RETURNed by the first insert and counts nowhere.
 _MERGE = f"""
 WITH new AS (
     INSERT INTO spans ({_COLUMN_LIST})
     SELECT {_COLUMN_LIST} FROM spans_stage
     ON CONFLICT DO NOTHING
-    RETURNING day, trace_id, parent_span_id, name, service, start_ns, end_ns, status,
+    RETURNING day, trace_id, span_id, parent_span_id, name, service, start_ns, end_ns, status,
               input_tokens, output_tokens, ingested_at
 ), merged AS (
     INSERT INTO traces AS t (day, trace_id, service, root_name, start_ns, end_ns, span_count,
@@ -425,11 +441,11 @@ WITH new AS (
         output_tokens = t.output_tokens + excluded.output_tokens,
         updated_at = excluded.updated_at
 )
-SELECT count(*) FROM new
+SELECT day, trace_id, span_id FROM new
 """  # noqa: S608 - only constant column names are interpolated
 
 
-def _copy_and_merge(session: Session, rows: Sequence[dict[str, Any]]) -> int:
+def _copy_and_merge(session: Session, rows: Sequence[dict[str, Any]]) -> set[SpanKey]:
     raw = session.connection().connection.driver_connection
     if not isinstance(raw, psycopg.Connection):
         raise TypeError("trace ingestion on PostgreSQL needs the psycopg driver")
@@ -446,8 +462,7 @@ def _copy_and_merge(session: Session, rows: Sequence[dict[str, Any]]) -> int:
                     ]
                 )
         cur.execute(_MERGE)
-        found = cur.fetchone()
-    return int(found[0]) if found else 0
+        return {(day, trace_id, span_id) for day, trace_id, span_id in cur.fetchall()}
 
 
 def _redact_value(value: Any, redact: Callable[[str], str]) -> Any:

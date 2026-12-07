@@ -1418,7 +1418,7 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit run CONFIG [--label L]` | Run an evaluation; prints the summary. |
 | `evalkit run --resume RUN_ID` | Continue an interrupted or crashed run, or the unfinished runs of a matrix. |
 | `evalkit run CONFIG --queue` | Queue the run for worker daemons and exit. |
-| `evalkit worker [--runs N]` | Execute queued runs until SIGTERM, then drain. |
+| `evalkit worker [--runs N] [--no-online]` | Execute queued runs, and score production spans for online evaluators, until SIGTERM, then drain. |
 | `evalkit cancel RUN_ID` | Cancel a queued or running run. |
 | `evalkit show RUN` | Summary of a run. |
 | `evalkit run verify RUN_ID [--repair]` | Recompute a run's aggregates and score arrays from its results; exit 3 on any difference, or rewrite them with `--repair`. |
@@ -1451,6 +1451,7 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit tools check SANDBOX` | Validate a tool sandbox and its fixtures; print its identity. |
 | `evalkit tools record SANDBOX CALLS [-o FILE] [--refresh]` | Record the tools' real answers to a JSONL list of calls as fixtures; exit 3 if any call failed. |
 | `evalkit agent conformance ENDPOINT --sandbox FILE [--task T]... [--max-steps N] [--strict]` | Probe an agent on the session protocol; exit 1 if a check fails (or warns, with `--strict`). |
+| `evalkit online status` | Each online evaluator's queued spans, outcomes today, spend against its daily budget and scoring lag. |
 | `evalkit cache sweep [--max-age 30d] [--max-size 20GiB] [--dry-run]` | Delete old and least recently used cache entries (and, by age, cached embeddings), then unreferenced blobs. |
 | `evalkit cache scrub` | Read every blob and check it against its digest; exit 3 if any is corrupt. |
 | `evalkit serve`, `evalkit db upgrade` | Run the API; migrate PostgreSQL. |
@@ -1570,6 +1571,58 @@ max_age_days = 30                            # spans older than this are rejecte
 checkout = 1.0
 ```
 
+### Online evaluators
+
+An online evaluator scores a sample of the production spans as they arrive,
+with any scorer a run config accepts. `EVALKIT_ONLINE_FILE` takes an
+`[online]` table, read by the API (which queues spans as it stores them) and
+by every worker (which scores them):
+
+```toml
+[online]
+concurrency = 8          # scorers at once per worker
+batch_size = 32          # spans claimed at once
+
+[[online.evaluators]]
+name = "helpful"
+sample_rate = 0.05       # of stored traces: every matching span of a sampled trace
+daily_budget_usd = 5.0   # per UTC day, shared by all workers; never exceeded
+filter = { services = ["support-bot"], operations = ["chat"], models = ["claude-*"] }
+scorer = { type = "judge", rubric = "Is the answer correct, polite and on topic?", model = "claude-haiku-5-5", max_tokens = 512 }
+```
+
+A filter can also name spans (`names`, exact or `prefix*`), `statuses`
+(`unset`, `ok`, `error`) and `attributes` (exact values). Only spans with
+output text are scored unless `require_output = false`.
+
+A new span is queued in the transaction that stores it, so a retried export
+never queues it twice. Workers (`evalkit worker`, or the API's embedded
+worker when `EVALKIT_MAX_ACTIVE_RUNS` is above 0) claim queued spans with
+`SKIP LOCKED` and score them next to their runs; `--no-online` turns that off
+for a worker. Before each model call a judge makes, the most that call could
+cost is reserved from the evaluator's budget for the day, and the call is not
+made if it does not fit: the span is recorded as `over_budget` and costs
+nothing. Each span ends `scored`, `unscorable` (the scorer gave no value),
+`over_budget` or `failed`.
+
+Here 400 synthetic traces were stored, a regex evaluator sampling 25% of them
+queued 184 model calls, and a worker had scored 160 when the command ran (a
+regex makes no model calls, so nothing was spent):
+
+```console
+$ evalkit online status
+polite (sample 25.0%)
+  queued    24, oldest 1.0s
+  today     160 scored; mean score 0.500
+  budget    $0.0000 spent, $0.0000 reserved of $5; 0 calls refused
+  lag       p50 0.8s, p95 0.9s over the last 160 scores
+```
+
+`/metrics` has `evalkit_online_backlog`, `evalkit_online_oldest_pending_seconds`,
+`evalkit_online_lag_seconds`, `evalkit_online_scores_total{outcome}`,
+`evalkit_online_cost_usd_total`, `evalkit_online_budget_refusals_total` and
+`evalkit_online_queued_total`.
+
 ## Tests
 
 No test calls the real API. The Claude client is exercised through the real SDK
@@ -1590,6 +1643,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Tournaments | `tests/test_tournament.py` checks the Bradley-Terry fit against values worked out by hand (3 wins in 4 plus the virtual tie: strengths +-log(7/3)/2, and the standard error of their difference 1/sqrt(5 x 0.7 x 0.3)), that it solves the score equations from any start (Hypothesis), and that every accelerated MM cycle increases the likelihood. Batches are dealt evenly over the open pairs, never repeat a case for a pair and skip cases a run has no output for; the budget stop is exact, a cost limit stops with its standings once not one more comparison fits (spending within one comparison of the limit and never past it, one comparison at a time while nothing has cost anything), void verdicts count against it, a pair of equal candidates does not hold up the others, and a tournament stops `exhausted` when its open pairs run out of cases. Over 200 simulated tournaments of six candidates (neighbours 62% to 38%, 10% judge ties, shuffled indexes) all 200 settle in the true order. Over stored runs with a content-aware fake judge it ranks three runs correctly, stores and replays every comparison, reruns free from the verdict cache, ties identical answers without a judge call, and keeps an interrupted tournament's comparisons; the CLI is tested end to end. |
 | Validity suites | `tests/test_validity.py` runs each decision method's Monte Carlo suite and a Hypothesis property twice: on the real method, which must pass, and on a broken variant, which must fail. Planning from an unpaired SD gives 100% power where 80% was promised (the real plan: 81.8% at the planned size, 80.0% at the planned MDE, over 1,000 runs of the real gate); an unpaired interval is 2 to 3.6 times as wide as the difference's real spread (the paired one 1.02, and 1.31 for sampled runs); a gate-run reading a dataset stored by category in file order fails 50.9% of 1,000 equal candidates (random order: 0.2%); plug-in pass@k and pass^k are off by 23 to 52 standard errors (the unbiased estimators within 1.4); ranking a tournament by win rate finds the true order in 23.5% of 200 trials (Bradley-Terry: 100%). See docs/DESIGN.md, "Validity suites". |
 | Traces | `tests/test_otlp.py` parses full export requests, every attribute value type, enum names and numbers, ids, times, events and links, and refuses each malformed field of a span alone (its index reported, the rest of the request stored) and each malformed request whole; GenAI messages are read from all three conventions, with tool calls and results rendered. Hypothesis: arbitrary bodies raise only the parser's own error, and a span corrupted at random never takes its neighbours with it. `tests/test_traces.py`: sampling keeps the configured fraction of 20,000 random traces within four standard deviations and never half a trace across batches; a resent request stores nothing and leaves the per-trace summary unchanged; a late root sets the trace's name and service; a trace across midnight has a row per day; every string stored (name, status, attributes, events, links, resource, messages) is redacted; the receiver answers like an OTLP collector, takes gzip and refuses a gzip bomb. `tests/e2e/test_traces_postgres.py` runs the same requests through PostgreSQL's COPY path and SQLite's and gets identical rows, checks one partition per day, recreates a partition dropped under a running process, and has eight instances store 1,800 overlapping spans at once with each stored exactly once. |
+| Online evaluators | `tests/test_online.py`: filters match on each field, prefixes and exact attribute types; sampling picks 5% of 20,000 traces within half a point, the same traces every time, independently for two evaluators and of the ingestion sample. Spans are queued in the write that stores them, once, only for sampled traces and matching spans. Claims are disjoint and oldest first; an expired claim is taken over with a higher fence and the stalled worker's score is refused; a stopped worker gives its spans back. Reservations never pass the limit, sixteen threads racing for a budget that fits seven get exactly seven, a new UTC day starts from nothing, and the reservation bound is at least the cost of the same tokens however they are cached. Calls refused by the budget send nothing; failures that cannot have been billed are refunded and the rest (timeouts, server errors, cancellations) are charged in full. Forty spans against a $0.05 budget score until the money runs out, record the rest as over budget, spend at most $0.05, and score again the next day. `tests/e2e/test_online_postgres.py` queues through the COPY path (the same rows as SQLite, nothing again when four instances resend the request), has eight workers claim 300 spans in disjoint batches, has 32 threads race to create and reserve from one budget row (exactly 11 of 9,000 micro-dollars fit 100,000), and has four workers score 60 spans at once within a $0.06 budget. |
 | Hashing and redaction | Hypothesis: the dataset hash ignores key order, whitespace and line order but changes with any field; generated emails and Luhn-valid card numbers are always removed; redaction is idempotent. A catastrophic regex is stopped by its time limit. |
 | Worker daemons | On PostgreSQL, an API that only queues and four `evalkit worker` processes share an 800-case run; one is SIGKILLed and the others finish it with every case recorded once. A cancel reaches workers by notification in well under the 20 s their heartbeat would take, a SIGTERMed worker exits 0 after handing its cases to the other, and eight threads taking slots at once on a run capped at three get exactly three. In-process tests cover priority order, caps, drains that finish in-flight cases and drains that time out. |
 | Crash safety | A CLI run on PostgreSQL is killed with SIGKILL mid-run; a resume joins at once and takes the dead process's cases over when their leases expire, with every case recorded exactly once. Four processes share one run on PostgreSQL and one is SIGKILLed: the other three finish it, each case recorded and paid for once. Eight threads claiming at once get disjoint batches. In-process tests interrupt runs, take cases over from under a running process (its late results are refused) and check that finished work is saved and not repeated. |
@@ -1695,6 +1749,8 @@ src/evalkit/ratelimit_pg.py  the same limiter shared through PostgreSQL
 src/evalkit/redaction.py   PII redaction
 src/evalkit/otlp.py        OTLP/HTTP JSON trace parsing and the GenAI semantic conventions
 src/evalkit/traces.py      trace storage: per-trace sampling, redaction, day partitions, COPY writes
+src/evalkit/online.py      online evaluators: span filters, queueing at ingestion, SKIP LOCKED claims,
+                           daily budgets reserved before each judge call, lag and backlog
 src/evalkit/api.py         HTTP API
 src/evalkit/cli.py         command line
 src/evalkit/db/            SQLAlchemy models and Alembic migrations

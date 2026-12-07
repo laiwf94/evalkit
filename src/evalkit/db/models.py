@@ -737,3 +737,60 @@ class TraceSpan(Base):
     links: Mapped[list[Any]] = mapped_column()
     redactions: Mapped[dict[str, Any]] = mapped_column()
     ingested_at: Mapped[datetime] = mapped_column()
+
+
+class OnlineScore(Base):
+    """One span an online evaluator will score, is scoring or has scored
+    (``evalkit.online``).
+
+    A row is queued in the transaction that stores its span, so nothing is
+    scanned to find new work. ``state`` is ``pending`` until a worker claims
+    the row (``claimed``: ``owner``, ``expires_at`` and a new ``fence``), and
+    then one of ``scored``, ``unscorable`` (the scorer could not give a
+    value), ``over_budget`` (the evaluator's daily budget refused a judge
+    call) or ``failed``. ``enqueued_at`` is when the span was stored, so
+    ``scored_at - enqueued_at`` is the scoring lag.
+    """
+
+    __tablename__ = "online_scores"
+    __table_args__ = (
+        Index("ix_online_scores_queue", "state", "enqueued_at"),
+        Index("ix_online_scores_window", "evaluator", "scored_at"),
+    )
+
+    evaluator: Mapped[str] = mapped_column(String(48), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    trace_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    span_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    state: Mapped[str] = mapped_column(String(16))
+    enqueued_at: Mapped[datetime] = mapped_column()
+    owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    fence: Mapped[int] = mapped_column(Integer, default=0)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    value: Mapped[float | None] = mapped_column(Double, nullable=True)
+    detail: Mapped[str] = mapped_column(Text, default="")
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Double, default=0.0)
+    scored_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+
+class OnlineBudget(Base):
+    """One online evaluator's spend on one UTC day, in micro-dollars.
+
+    Every judge call first moves its most possible cost into ``reserved`` with
+    a conditional UPDATE that only succeeds while ``spent + reserved`` stays
+    within the limit, and afterwards moves the reservation to ``spent`` at what
+    the call actually cost. Integers keep the sums exact.
+    """
+
+    __tablename__ = "online_budgets"
+
+    evaluator: Mapped[str] = mapped_column(String(48), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    spent_micros: Mapped[int] = mapped_column(BigInteger, default=0)
+    reserved_micros: Mapped[int] = mapped_column(BigInteger, default=0)
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    refused: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)

@@ -26,6 +26,10 @@ store is configured, the worker also sweeps the response cache and collects
 unreferenced blobs every ``EVALKIT_CACHE_SWEEP_SECONDS`` (``cache.maintain``).
 On PostgreSQL an advisory lock lets one worker at a time do it.
 
+When online evaluators are configured (``EVALKIT_ONLINE_FILE``) and the worker
+is given an ``OnlineScorer``, it also scores queued production spans
+(``evalkit.online``) alongside its runs; stopping gives back the spans it holds.
+
 A worker started inside the API process (``EVALKIT_MAX_ACTIVE_RUNS`` slots) is
 the same class, so a single ``evalkit serve`` still executes what it accepts.
 """
@@ -44,6 +48,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from evalkit import cache, metrics, runqueue
 from evalkit.db.models import utcnow
 from evalkit.logs import log_context
+from evalkit.online import OnlineScorer
 from evalkit.runner import Runner, wait_for_any
 
 log = logging.getLogger(__name__)
@@ -75,6 +80,7 @@ class Worker:
         drain_seconds: float,
         listen: str | None = None,
         heartbeat_seconds: float | None = None,
+        online: OnlineScorer | None = None,
     ) -> None:
         if slots < 1:
             raise ValueError("a worker needs at least one slot")
@@ -87,6 +93,7 @@ class Worker:
         self.listen = listen
         self.ttl = runner.lease_ttl
         self.heartbeat_seconds = heartbeat_seconds or self.ttl.total_seconds() / 3
+        self.online = online
         self.listening = asyncio.Event()
         self._wake = asyncio.Event()
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -123,6 +130,8 @@ class Worker:
             background.append(asyncio.create_task(self._maintain_cache(), name="worker-cache"))
         if self.listen is not None:
             background.append(asyncio.create_task(self._listen(self.listen), name="worker-listen"))
+        if self.online is not None:
+            background.append(asyncio.create_task(self.online.serve(stop), name="worker-online"))
         log.info("worker started", extra={"worker": self.id, "slots": self.slots})
         try:
             while not stop.is_set():

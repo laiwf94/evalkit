@@ -66,6 +66,7 @@ class ErrorKind(StrEnum):
     SAFETY_BLOCK = "safety_block"  # the provider's own filter blocked the prompt or answer
     MALFORMED_RESPONSE = "malformed_response"  # an answer that cannot be parsed
     UNSUPPORTED = "unsupported"  # the provider does not offer the operation
+    BUDGET = "budget"  # evalkit's own spending limit refused the call; nothing was sent
     UNKNOWN = "unknown"  # anything else
 
     @property

@@ -85,3 +85,46 @@ SPANS = Counter(
     ["outcome"],
     registry=REGISTRY,
 )
+ONLINE_QUEUED = Counter(
+    "evalkit_online_queued_total",
+    "Spans queued for online evaluators as they were stored (one per evaluator).",
+    registry=REGISTRY,
+)
+ONLINE_SCORES = Counter(
+    "evalkit_online_scores_total",
+    "Spans scored by online evaluators, by outcome: scored, unscorable, over_budget, failed, "
+    "or refused (another worker had taken the span over).",
+    ["evaluator", "outcome"],
+    registry=REGISTRY,
+)
+ONLINE_LAG = Histogram(
+    "evalkit_online_lag_seconds",
+    "Time from a span being stored to its online score being saved.",
+    ["evaluator"],
+    buckets=(1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 4 * 3600, 86400),
+    registry=REGISTRY,
+)
+ONLINE_BACKLOG = Gauge(
+    "evalkit_online_backlog",
+    "Spans queued or being scored for an online evaluator.",
+    ["evaluator"],
+    registry=REGISTRY,
+)
+ONLINE_OLDEST = Gauge(
+    "evalkit_online_oldest_pending_seconds",
+    "Age of the oldest span still waiting for an online evaluator.",
+    ["evaluator"],
+    registry=REGISTRY,
+)
+ONLINE_COST = Counter(
+    "evalkit_online_cost_usd_total",
+    "Spend of online evaluators' model calls in US dollars.",
+    ["evaluator"],
+    registry=REGISTRY,
+)
+ONLINE_REFUSED = Counter(
+    "evalkit_online_budget_refusals_total",
+    "Online judge calls not made because the evaluator's daily budget could not cover them.",
+    ["evaluator"],
+    registry=REGISTRY,
+)

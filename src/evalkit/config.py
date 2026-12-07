@@ -30,6 +30,8 @@ a silent precedence rule.
     EVALKIT_BLOB_MIN_BYTES      cached outputs this long go to the blob store (default 64 KiB)
     EVALKIT_BLOB_GRACE          garbage collection keeps unreferenced blobs this new (default 1h)
     EVALKIT_TRACES_FILE         TOML [traces] table: sampling, dropped attributes, accepted age
+    EVALKIT_ONLINE_FILE         TOML [online] table: evaluators that score stored spans, each
+                                with a filter, a sample rate, a daily budget and a scorer
     EVALKIT_PROVIDERS_FILE      TOML [providers.<name>] tables: OpenAI-compatible and Gemini
                                 servers judges may call (see ``evalkit.providers.registry``)
     ANTHROPIC_API_KEY           Claude API key (secret)
@@ -63,6 +65,7 @@ from pydantic import (
 )
 
 from evalkit.blobs import BlobStore, open_store
+from evalkit.online import OnlineConfig
 from evalkit.pricing import ModelPrice, PriceBook
 from evalkit.providers.registry import PROVIDER_NAME, ProviderConfig, builtin_providers
 from evalkit.redaction import RedactionConfig
@@ -99,6 +102,7 @@ class Settings(BaseModel):
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     redaction: RedactionConfig = RedactionConfig()
     traces: TraceConfig = TraceConfig()
+    online: OnlineConfig = OnlineConfig()
     # A model's price for every provider, or a provider's own {model: price} table.
     prices: dict[str, ModelPrice | dict[str, ModelPrice]] = Field(default_factory=dict)
     http_endpoints: dict[str, HttpEndpoint] = Field(default_factory=dict)
@@ -204,15 +208,15 @@ class Settings(BaseModel):
             if key is not None:
                 values[field] = SecretStr(key)
 
-        redaction_file = env.get("EVALKIT_REDACTION_FILE", "").strip()
-        if redaction_file:
-            values["redaction"] = load_toml_table(redaction_file, "redaction")
-        traces_file = env.get("EVALKIT_TRACES_FILE", "").strip()
-        if traces_file:
-            values["traces"] = load_toml_table(traces_file, "traces")
-        prices_file = env.get("EVALKIT_PRICES_FILE", "").strip()
-        if prices_file:
-            values["prices"] = load_toml_table(prices_file, "prices")
+        for var, table in (
+            ("EVALKIT_REDACTION_FILE", "redaction"),
+            ("EVALKIT_TRACES_FILE", "traces"),
+            ("EVALKIT_ONLINE_FILE", "online"),
+            ("EVALKIT_PRICES_FILE", "prices"),
+        ):
+            path = env.get(var, "").strip()
+            if path:
+                values[table] = load_toml_table(path, table)
         endpoints_file = env.get("EVALKIT_HTTP_TARGETS_FILE", "").strip()
         if endpoints_file:
             values["http_endpoints"] = _endpoints(env, load_toml_table(endpoints_file, "endpoints"))

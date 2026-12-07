@@ -461,3 +461,15 @@ product from week 5 (#26).
   sampled-out and rejected spans.
 - `benchmarks/ingest.py`: 5,700 spans per second end to end on PostgreSQL on
   four cores, against the week's 2,000 target.
+- **Online evaluators** (`src/evalkit/online.py`, migration 0024,
+  `EVALKIT_ONLINE_FILE`): each names a span filter (services, names,
+  operations, models, statuses, attributes), a per-trace sample rate, a daily
+  budget and any scorer. New spans they select are queued in the transaction
+  that stores them; workers claim them with `SKIP LOCKED`, fenced and renewed
+  by a heartbeat, and score them beside their runs (`evalkit worker
+  --no-online` opts out). Every model call first reserves its most possible
+  cost from the evaluator's budget for the UTC day, so concurrent workers
+  never spend past it; refused spans are recorded `over_budget`. `evalkit
+  online status` and new metrics report the backlog, the oldest queued span,
+  outcomes, spend and scoring lag. `benchmarks/ingest.py --online RATE`
+  measures ingestion with spans being queued.

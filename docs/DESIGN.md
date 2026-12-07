@@ -2292,6 +2292,97 @@ end to end on PostgreSQL 16 and 2,300 on SQLite. Parsing runs at 31,000 per
 second and the PostgreSQL write at 29,000; redaction, at about 9,000, is the
 slowest stage, which is where week 15's 20,000 spans per second has to start.
 
+### Online evaluation
+
+Online evaluators (`evalkit.online`) score a sample of stored spans with the
+same scorers runs use. The design follows from three requirements: no span is
+scored twice or forgotten, many workers share the work without a coordinator,
+and an evaluator's daily budget is a hard limit, not a target.
+
+**Queueing in the write.** A span is queued (a `pending` row in
+`online_scores`, keyed by evaluator and span) in the transaction that stores
+it. The trace write already learns which spans were new (the `RETURNING` of
+its `ON CONFLICT DO NOTHING` insert, on both backends), so queueing costs one
+batched insert of the selected rows and no later scan. The alternative, a
+poller reading `spans` past a high-water mark, misses rows: concurrent
+transactions commit out of order, so a row can become visible behind a mark
+that has already moved past it. Queueing at ingestion also means an exporter's
+retry, which stores nothing new, queues nothing new, and a span that was
+sampled out or redacted away is never scored. The cost on the ingest benchmark
+(PostgreSQL, 600-span requests) is 5,500 spans per second end to end without
+an evaluator, 4,900 with one sampling 5% of traces, and 3,900 when every
+model call is queued.
+
+**Sampling** hashes the evaluator name with the trace id (BLAKE2b, 64 bits)
+and compares it with `rate x 2^64`. Per trace, so a sampled trace has all its
+matching spans scored and none of an unsampled one's; by name, so two
+evaluators at 5% choose independent traces rather than the same ones. It
+deliberately does not reuse the trace-id bits that ingestion sampling reads:
+with ingestion at 10% the stored traces all have those bits below 0.1, and a
+5% evaluator reading them would score half of what was stored.
+
+**Claims** work like case leases: an `UPDATE ... WHERE key IN (SELECT ...
+ORDER BY enqueued_at LIMIT n FOR UPDATE SKIP LOCKED)` in a materialised CTE
+takes the oldest unclaimed rows, so concurrent workers take disjoint batches
+without waiting, and sets an owner, an expiry and a fence token. A heartbeat
+renews the claims every third of `lease_seconds`. A claim that expires (the
+worker died) is taken over with a higher fence, and the stalled worker's
+result is refused because results are written only where owner and fence
+still match. A worker that is stopping hands its unfinished rows back at once
+without counting the attempt. A row claimed `max_attempts` times without a
+result is marked failed: a span that crashes the worker each time must not
+take the fleet down with it, one worker at a time.
+
+**Scoring in the worker pool.** The scoring loop runs inside each worker
+daemon, beside its runs, with `concurrency` scorers at a time; scaling
+online evaluation is adding workers. The case a scorer sees is built from the
+span: `input_text` (else the input messages, else the span name) as input,
+`output_text` as output, no reference answer. Scorers that need a reference
+report the span unscorable rather than inventing one.
+
+**Budgets reserved before each call.** A judge call cannot be priced until it
+returns, and concurrent workers would all see the same remaining money, so
+checking spend before calling would overshoot by up to one call per worker.
+Instead every model call a scorer makes goes through `BudgetedProvider`,
+which first adds the most that call could cost to `reserved` in the
+evaluator's row of `online_budgets` for the current UTC day, with an UPDATE
+that succeeds only if `spent + reserved + cost <= limit`. PostgreSQL
+re-evaluates that condition on the newest row version after waiting for the
+row lock, and SQLite takes the database write lock, so no two reservations
+can both use the same headroom. After the call the reservation is replaced
+by the actual cost. Amounts are integer micro-dollars, so the sums are exact.
+
+The bound has to be a true upper bound, or the budget is only approximate.
+Input is counted as one token per UTF-8 byte (byte-level BPE never produces
+more tokens than bytes), plus 16 per message for the chat format and, for
+structured output, the schema's bytes and 1,024 tokens for the instructions a
+provider adds; it is priced as prompt-cache writes, the dearest kind of input
+(1.25 times the input rate), and at the long-context rates when the bound
+passes the threshold. Output is `max_tokens`, which includes thinking on
+every provider evalkit supports. Server-side fallbacks are turned off for
+these calls, because a fallback answer is billed in addition to the refused
+one. For a judge with a 2 KB prompt and `max_tokens = 512` the bound is a few
+times the typical cost; the reservation is returned within the call, so the
+only effect is that the last calls of a day are refused a little early.
+
+Failures settle by what they could have cost. Rate limits, overload, auth,
+invalid requests and connection failures were not billed and are refunded;
+timeouts, server errors, cancellations and anything unexpected may have been,
+and keep the whole reservation. A process that dies between reserving and
+settling leaves its reservation counted against that day. All three errors
+are on the side of spending less than the budget, never more.
+
+A call the budget refuses raises a non-retryable `ProviderError` of kind
+`budget` before anything is sent; the judge reports it like any failed call,
+and the span is recorded as `over_budget`, so the queue drains instead of
+growing until midnight. The next UTC day has a new row and a full budget.
+
+**Lag** is `scored_at - enqueued_at`. Workers export it as a histogram, with
+the backlog and the age of the oldest queued span as gauges, and
+`evalkit online status` computes the same figures from the database (p50 and
+p95 over each evaluator's latest 1,000 scores), so a worker fleet without a
+scraper can still be watched.
+
 ## Limits
 
 | Limit | Value | Why |
@@ -2336,6 +2427,8 @@ slowest stage, which is where week 15's 20,000 spans per second has to start.
 | Spans per trace export request | 50,000; the request body is capped by `EVALKIT_MAX_BODY_BYTES` before and after gunzip | |
 | Per span | 256 attributes, 256 events, 128 links, 64 KiB per string, 1,000 list items, nesting 8 | Longer values are cut and marked, not refused. |
 | Span start time | within `max_age_days` (30 default, 3,650 max) of now, at most a day ahead | Each day is a partition on PostgreSQL. |
+| Online evaluators | 64; one scorer each; budget up to $1,000,000 a day | |
+| Online claims | batch 1-1,000 (32 default), 1-256 scorers at once (8), lease 2-3,600 s (120), 1-20 attempts (3) | A lease outlives a judge call with its retries; attempts stop a span that kills its worker. |
 
 ## Running it as a shared service
 
