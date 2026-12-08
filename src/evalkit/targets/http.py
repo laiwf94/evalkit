@@ -97,6 +97,40 @@ async def system_resolver(host: str, port: int) -> list[str]:
     return [str(info[4][0]) for info in infos]
 
 
+async def pinned_address(
+    host: str, port: int, *, resolver: Resolver, allow_private: bool, what: str
+) -> str:
+    """The address to connect to for ``host``: resolved once and, unless
+    ``allow_private``, refused when any answer is not public. The caller connects
+    to this literal and sends ``host`` as the Host header and TLS server name, so
+    a DNS answer that changes after the check is never used. ``what`` names the
+    destination in errors."""
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        candidates = [str(literal)]
+    else:
+        try:
+            candidates = await resolver(host, port)
+        except OSError as exc:
+            raise TargetError(f"cannot resolve {host}: {exc}", retryable=True) from None
+    if not candidates:
+        raise TargetError(f"{host} has no addresses", retryable=True)
+    addresses = [ipaddress.ip_address(a.split("%")[0]) for a in candidates]
+    if not allow_private:
+        blocked = [str(a) for a in addresses if not is_public(a)]
+        if blocked:
+            raise TargetError(
+                f"{what} resolves to a non-public address "
+                f"({', '.join(blocked)}); set allow_private for this endpoint to permit it",
+                retryable=False,
+            )
+    first = addresses[0]
+    return f"[{first}]" if first.version == 6 else str(first)
+
+
 class HttpTarget(Target):
     def __init__(
         self,
@@ -128,30 +162,13 @@ class HttpTarget(Target):
         )
 
     async def _pinned_address(self) -> str:
-        try:
-            literal = ipaddress.ip_address(self._host)
-        except ValueError:
-            literal = None
-        if literal is not None:
-            candidates = [str(literal)]
-        else:
-            try:
-                candidates = await self._resolver(self._host, self._port)
-            except OSError as exc:
-                raise TargetError(f"cannot resolve {self._host}: {exc}", retryable=True) from None
-        if not candidates:
-            raise TargetError(f"{self._host} has no addresses", retryable=True)
-        addresses = [ipaddress.ip_address(a.split("%")[0]) for a in candidates]
-        if not self.endpoint.allow_private:
-            blocked = [str(a) for a in addresses if not is_public(a)]
-            if blocked:
-                raise TargetError(
-                    f"endpoint {self.spec.endpoint!r} resolves to a non-public address "
-                    f"({', '.join(blocked)}); set allow_private for this endpoint to permit it",
-                    retryable=False,
-                )
-        first = addresses[0]
-        return f"[{first}]" if first.version == 6 else str(first)
+        return await pinned_address(
+            self._host,
+            self._port,
+            resolver=self._resolver,
+            allow_private=self.endpoint.allow_private,
+            what=f"endpoint {self.spec.endpoint!r}",
+        )
 
     async def generate(self, case: Case) -> Generation:
         document = await self.post({"input": case.input})

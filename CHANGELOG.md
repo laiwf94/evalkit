@@ -473,3 +473,17 @@ product from week 5 (#26).
   online status` and new metrics report the backlog, the oldest queued span,
   outcomes, spend and scoring lag. `benchmarks/ingest.py --online RATE`
   measures ingestion with spans being queued.
+- **Drift alerts** (`src/evalkit/drift.py`, `src/evalkit/alerts.py`,
+  migration 0025, `EVALKIT_DRIFT_FILE`): monitors aggregate an online
+  evaluator's scores, or a sample of span inputs as an embedding centroid,
+  per epoch-aligned window, standardise each window against a rolling
+  baseline that includes between-window variance, and run CUSUM on the
+  result. An alarm opens one alert per monitor, written with its webhook
+  deliveries in the window's transaction under a fenced monitor lease;
+  dispatchers in every worker send HMAC-SHA256-signed POSTs with retries,
+  backoff and `Retry-After`, never a resolution before its alert, through
+  the SSRF checks of HTTP targets. An alert resolves after three windows
+  back in control. `evalkit drift status|reset` and `evalkit alerts
+  list|resolve|silence|silences|unsilence`; silences hold notifications for
+  matching monitors. `evalkit.alerts.verify_signature` is the receiver's
+  check. HTTP targets' address pinning is now a shared function.

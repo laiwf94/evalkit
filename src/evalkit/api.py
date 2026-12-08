@@ -52,6 +52,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from evalkit import metrics, runqueue
+from evalkit.alerts import Dispatcher
 from evalkit.annotation import STATUSES as TASK_STATUSES
 from evalkit.annotation import (
     QueueSpec,
@@ -95,6 +96,7 @@ from evalkit.db.models import (
     as_utc,
     utcnow,
 )
+from evalkit.drift import DriftWatcher
 from evalkit.errors import EvalkitError, InvalidInputError, NotFoundError
 from evalkit.frontier import matrix_report
 from evalkit.generate import (
@@ -1238,6 +1240,14 @@ def create_app(
         online = None
         if settings.online.evaluators:
             online = OnlineScorer(sessions, settings.online, providers, owner=runner.owner)
+        drift = None
+        if settings.drift.monitors:
+            drift = DriftWatcher(sessions, settings.drift, providers, owner=runner.owner)
+        dispatcher = None
+        if settings.drift.webhooks:
+            dispatcher = Dispatcher(
+                sessions, settings.drift.webhooks, settings.drift.delivery, owner=runner.owner
+            )
         worker = Worker(
             sessions,
             runner,
@@ -1246,6 +1256,8 @@ def create_app(
             drain_seconds=settings.drain_seconds,
             listen=listen_url(settings.database_url),
             online=online,
+            drift=drift,
+            alerts=dispatcher,
         )
     ingestor = Ingestor(
         sessions,

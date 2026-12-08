@@ -37,6 +37,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from evalkit import __version__, aggregates, blobs, cache, runqueue
+from evalkit import alerts as alerting
+from evalkit import drift as drift_mon
 from evalkit import online as online_eval
 from evalkit.annotation import (
     Agreement,
@@ -494,6 +496,23 @@ async def cmd_worker(args: argparse.Namespace, app: App) -> int:
             )
         except InvalidInputError as exc:
             raise CliError(f"online evaluators: {exc.message}", EXIT_INPUT) from None
+    drift = None
+    dispatcher = None
+    if not args.no_drift:
+        if app.settings.drift.monitors:
+            try:
+                drift = drift_mon.DriftWatcher(
+                    app.sessions, app.settings.drift, app.providers(), owner=runner.owner
+                )
+            except InvalidInputError as exc:
+                raise CliError(f"drift monitors: {exc.message}", EXIT_INPUT) from None
+        if app.settings.drift.webhooks:
+            dispatcher = alerting.Dispatcher(
+                app.sessions,
+                app.settings.drift.webhooks,
+                app.settings.drift.delivery,
+                owner=runner.owner,
+            )
     worker = Worker(
         app.sessions,
         runner,
@@ -502,6 +521,8 @@ async def cmd_worker(args: argparse.Namespace, app: App) -> int:
         drain_seconds=app.settings.drain_seconds,
         listen=listen_url(app.settings.database_url),
         online=online,
+        drift=drift,
+        alerts=dispatcher,
     )
     stop = asyncio.Event()
 
@@ -515,6 +536,8 @@ async def cmd_worker(args: argparse.Namespace, app: App) -> int:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, on_signal)
     scoring = f" and {len(online.scorers)} online evaluator(s)" if online else ""
+    if drift is not None:
+        scoring += f" and {len(app.settings.drift.monitors)} drift monitor(s)"
     _err(f"worker {worker.id} started with {slots} run slot(s){scoring}")
     try:
         await worker.serve(stop)
@@ -536,6 +559,122 @@ async def cmd_online(args: argparse.Namespace, app: App) -> int:
         found = online_eval.status(session, config, ledger, utcnow())
     _emit(app.out, [s.record() for s in found], args.json, _format_online)
     return EXIT_OK
+
+
+async def cmd_drift(args: argparse.Namespace, app: App) -> int:
+    """``evalkit drift status``: each monitor's detector state and latest
+    windows. ``evalkit drift reset NAME``: forget its baseline and learn again."""
+    config = app.settings.drift
+    if not config.monitors:
+        raise CliError("no drift monitors are configured (EVALKIT_DRIFT_FILE)", EXIT_INPUT)
+    if args.drift_command == "reset":
+        with app.sessions() as session:
+            found = drift_mon.reset(session, args.name, config, utcnow())
+            session.commit()
+        if not found:
+            raise CliError(f"monitor {args.name} has not processed any window yet", EXIT_INPUT)
+        app.out.write(f"monitor {args.name} reset; it learns a new baseline from now\n")
+        return EXIT_OK
+    with app.sessions() as session:
+        found_status = drift_mon.status(session, config)
+    _emit(app.out, found_status, args.json, _format_drift)
+    return EXIT_OK
+
+
+def _num(value: float | None, digits: int = 3) -> str:
+    return "-" if value is None else f"{value:.{digits}f}"
+
+
+def _format_drift(records: list[dict[str, Any]]) -> str:
+    lines = []
+    for r in records:
+        alert = f"; alert {r['alert']} firing" if r["alert"] else ""
+        lines.append(
+            f"{r['monitor']} ({r['kind']} of {r['watches']}): {r['status']}{alert}\n"
+            f"  cusum     hi {r['cusum_hi']:.2f}, lo {r['cusum_lo']:.2f} (alarm above {r['h']:g}); "
+            f"baseline of {r['baseline_windows']} windows; next window {r['next_window'] or '-'}\n"
+        )
+        if r["last_error"]:
+            lines.append(f"  error     {r['last_error']}\n")
+        for w in r["windows"]:
+            lines.append(
+                f"  {w['start']}  n {w['n']:>6}  value {_num(w['value'], 4):>8}  "
+                f"z {_num(w['z'], 2):>7}  {w['status']}\n"
+            )
+    return "".join(lines)
+
+
+async def cmd_alerts(args: argparse.Namespace, app: App) -> int:
+    """List alerts, silence monitors and resolve alerts by hand."""
+    now = utcnow()
+    command = args.alerts_command
+    with app.sessions() as session:
+        if command == "list":
+            found = alerting.list_alerts(session, include_resolved=args.all, limit=args.limit)
+            counts = alerting.delivery_counts(session, [a.id for a in found])
+            records = [alerting.alert_record(a) | {"deliveries": counts[a.id]} for a in found]
+            _emit(app.out, records, args.json, _format_alerts)
+            return EXIT_OK
+        if command == "silence":
+            duration = _option(args.duration, parse_duration, "--for")
+            if duration is None:
+                raise CliError("--for is required", EXIT_INPUT)
+            try:
+                row = alerting.add_silence(
+                    session, args.pattern, timedelta(seconds=duration), args.reason, now
+                )
+            except ValueError as exc:
+                raise CliError(str(exc), EXIT_INPUT) from None
+            session.commit()
+            app.out.write(f"silence {row.id}: {row.pattern} until {row.ends_at.isoformat()}\n")
+            return EXIT_OK
+        if command == "silences":
+            records = [
+                {
+                    "id": s.id,
+                    "pattern": s.pattern,
+                    "starts_at": s.starts_at.isoformat(),
+                    "ends_at": s.ends_at.isoformat(),
+                    "reason": s.reason,
+                }
+                for s in alerting.active_silences(session, now)
+            ]
+            _emit(app.out, records, args.json, _format_silences)
+            return EXIT_OK
+        if command == "unsilence":
+            if not alerting.lift_silence(session, args.id, now):
+                raise CliError(f"no active silence {args.id}", EXIT_INPUT)
+            session.commit()
+            app.out.write(f"silence {args.id} lifted\n")
+            return EXIT_OK
+        resolved = drift_mon.resolve_manually(session, args.id, app.settings.drift, args.note, now)
+        if resolved is None:
+            raise CliError(f"no firing alert {args.id}", EXIT_INPUT)
+        session.commit()
+    app.out.write(f"alert {args.id} resolved; monitor {resolved.monitor} re-armed\n")
+    return EXIT_OK
+
+
+def _format_alerts(records: list[dict[str, Any]]) -> str:
+    if not records:
+        return "no alerts\n"
+    lines = []
+    for r in records:
+        sent = ", ".join(f"{n} {state}" for state, n in sorted(r["deliveries"].items())) or "none"
+        until = f" to {r['resolved_at']} ({r['resolved_by']})" if r["resolved_at"] else ""
+        lines.append(
+            f"{r['id']}  {r['monitor']}  {r['state']}  {r['opened_at']}{until}\n"
+            f"  {r['summary']}\n  notifications: {sent}\n"
+        )
+    return "".join(lines)
+
+
+def _format_silences(records: list[dict[str, Any]]) -> str:
+    if not records:
+        return "no active silences\n"
+    return "".join(
+        f"{r['id']}  {r['pattern']}  until {r['ends_at']}  {r['reason']}\n" for r in records
+    )
 
 
 def _seconds_text(value: float | None) -> str:
@@ -1365,6 +1504,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="do not score production spans for the online evaluators of EVALKIT_ONLINE_FILE",
     )
+    work.add_argument(
+        "--no-drift",
+        action="store_true",
+        help="do not run the drift monitors or send alert notifications (EVALKIT_DRIFT_FILE)",
+    )
     work.set_defaults(handler=cmd_worker)
 
     show = with_json(sub.add_parser("show", help="summarise a run"))
@@ -1401,6 +1545,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_generate_commands(sub)
     _add_annotate_commands(sub)
     _add_maintenance_commands(sub)
+    _add_drift_commands(sub)
     _add_tools_commands(sub)
     _add_agent_commands(sub)
     sub.add_parser("serve", help="run the HTTP API (EVALKIT_HOST, EVALKIT_PORT)")
@@ -1769,6 +1914,43 @@ def _add_annotate_commands(sub: Any) -> None:
     exp.add_argument("queue")
     exp.add_argument("-o", "--output")
     ann.set_defaults(handler=cmd_annotate)
+
+
+def _add_drift_commands(sub: Any) -> None:
+    drift_cmd = sub.add_parser("drift", help="drift monitors on production traffic")
+    drift_sub = drift_cmd.add_subparsers(dest="drift_command", required=True)
+    drift_status = drift_sub.add_parser(
+        "status", help="each monitor's detector state and latest windows"
+    )
+    drift_status.add_argument("--json", action="store_true", help="print JSON instead of text")
+    drift_reset = drift_sub.add_parser(
+        "reset", help="forget a monitor's baseline and learn a new one from now"
+    )
+    drift_reset.add_argument("name")
+    drift_cmd.set_defaults(handler=cmd_drift)
+
+    alerts_cmd = sub.add_parser("alerts", help="drift alerts, silences and notifications")
+    alerts_sub = alerts_cmd.add_subparsers(dest="alerts_command", required=True)
+    alerts_list = alerts_sub.add_parser("list", help="firing alerts (--all: resolved ones too)")
+    alerts_list.add_argument("--all", action="store_true", help="include resolved alerts")
+    alerts_list.add_argument("--limit", type=int, default=100, help="at most this many")
+    alerts_list.add_argument("--json", action="store_true", help="print JSON instead of text")
+    alerts_silence = alerts_sub.add_parser(
+        "silence", help="send no notifications for matching monitors for a while"
+    )
+    alerts_silence.add_argument("pattern", help="a monitor name, a prefix ending in '*', or '*'")
+    alerts_silence.add_argument("--for", dest="duration", required=True, help="e.g. 2h or 3d")
+    alerts_silence.add_argument("--reason", default="", help="why, for whoever looks next")
+    alerts_silences = alerts_sub.add_parser("silences", help="active silences")
+    alerts_silences.add_argument("--json", action="store_true", help="print JSON instead of text")
+    alerts_unsilence = alerts_sub.add_parser("unsilence", help="end a silence now")
+    alerts_unsilence.add_argument("id")
+    alerts_resolve = alerts_sub.add_parser(
+        "resolve", help="resolve a firing alert by hand and re-arm its monitor"
+    )
+    alerts_resolve.add_argument("id")
+    alerts_resolve.add_argument("--note", default="", help="recorded with the resolution")
+    alerts_cmd.set_defaults(handler=cmd_alerts)
 
 
 def _add_maintenance_commands(sub: Any) -> None:

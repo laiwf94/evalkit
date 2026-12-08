@@ -128,3 +128,35 @@ ONLINE_REFUSED = Counter(
     ["evaluator"],
     registry=REGISTRY,
 )
+DRIFT_WINDOWS = Counter(
+    "evalkit_drift_windows_total",
+    "Windows a drift monitor has processed, by the detector's state after each: learning, ok, "
+    "alarm or skipped (too few samples).",
+    ["monitor", "status"],
+    registry=REGISTRY,
+)
+DRIFT_CUSUM = Gauge(
+    "evalkit_drift_cusum",
+    "A drift monitor's one-sided CUSUM statistics after its latest window (side: hi or lo).",
+    ["monitor", "side"],
+    registry=REGISTRY,
+)
+DRIFT_Z = Gauge(
+    "evalkit_drift_z",
+    "The standardised deviation of a drift monitor's latest window from its baseline.",
+    ["monitor"],
+    registry=REGISTRY,
+)
+ALERTS = Counter(
+    "evalkit_alerts_total",
+    "Alerts raised (firing) and resolved, by monitor.",
+    ["monitor", "event"],
+    registry=REGISTRY,
+)
+ALERT_DELIVERIES = Counter(
+    "evalkit_alert_deliveries_total",
+    "Webhook delivery attempts by outcome: delivered, retry, failed, silenced, or refused "
+    "(another dispatcher had taken the delivery over).",
+    ["webhook", "outcome"],
+    registry=REGISTRY,
+)

@@ -2383,6 +2383,99 @@ the backlog and the age of the oldest queued span as gauges, and
 p95 over each evaluator's latest 1,000 scores), so a worker fleet without a
 scraper can still be watched.
 
+### Drift detection and alerts
+
+Drift monitors (`evalkit.drift`) turn scored and stored traffic into one
+number per window and decide when that number has moved; alerts
+(`evalkit.alerts`) make sure each move is announced once, to every webhook,
+in order.
+
+**Windows** are fixed and aligned to the Unix epoch, so every worker agrees
+on their bounds without coordinating. Score windows bucket by `scored_at`, on
+the `(evaluator, scored_at)` index the queue already has: a closed window
+only waits out commits in flight (`settle_seconds`), whereas bucketing by
+arrival would leave a window open for as long as the scoring backlog. The
+aggregate is three sums in one query (count, sum, sum of squares), so a
+window costs the same at ten scores or a million. Input windows read spans
+by start time within the day partitions they touch; the sample is the
+`sample_size` spans with the smallest hash of monitor, trace and span,
+chosen while streaming the keys, so it is uniform, the same on every run,
+and only the chosen texts are read and embedded (through the embedding cache).
+
+**The baseline** is the latest 24 windows that were in control. Windows
+during an alarm, and windows more than `h` off on their own, are left out,
+so a drop never becomes the reference it is measured against; under no drift
+a window that far off is too rare for leaving it out to bias the mean.
+
+**Standardising scores.** A window mean's spread is not just sampling noise.
+Production traffic changes from hour to hour (a different mix of users and
+questions), and at a few hundred scores a window that variation is larger
+than the sampling noise. Standardising by `s / sqrt(n)` alone turns it into a
+stream of false alarms (one per 40 windows in the simulation in
+`tests/test_drift.py`). So the scale is `sqrt(s2/n + tau2 + s2/N + tau2/W)`:
+sampling noise, between-window variance `tau2` estimated by the method of
+moments over the baseline (the variance of the window means beyond what their
+sampling noise explains, floored at zero), and the uncertainty of the
+baseline mean itself. That gives about one false alarm per 400 windows at the
+defaults. A daily cycle is a different problem: consecutive windows in its
+trough are all low, which is exactly what CUSUM accumulates. Seasonal
+baselines (the same hour on earlier days) would need weeks of history before
+watching; daily windows, or a larger `k`, are the documented answer for now.
+
+**Inputs** are compared as centroids of unit-length embeddings: the
+window's against the sum of the baseline's. The spread to judge that
+distance against comes from the baseline itself, as each baseline window's
+distance from the centroid of the others (leave-one-out), which accounts for
+the embedding model, the sample size and the natural topic mix without a
+threshold to tune per model.
+
+**CUSUM** rather than a threshold per window: a threshold low enough to see
+a one-standard-deviation shift in one window fires on ordinary noise every
+few days, while the cumulative sum `max(0, S + deviation - k)` ignores
+isolated windows and adds up a sustained shift. With `k = 0.5` and `h = 5` a
+shift of one standard deviation alarms after about ten windows on average and
+a shift of three after about three. In alarm the sums stop; each window within
+`k` of the baseline counts towards `resolve_windows`, and a bad window resets
+that count, so a recovering metric does not flap.
+
+**Exactly one alert.** Workers take a monitor under a lease in
+`drift_monitors` (owner, expiry, fence), as online scores are claimed. Each
+window is one transaction: the fenced update of the monitor's state (which
+also takes its row lock), the window's row, and any alert with its
+deliveries. A worker whose lease was taken over, or whose monitor was
+resolved by hand meanwhile (which bumps the fence), writes nothing. On top of
+that, `alerts.open_key` is unique while an alert fires, and the insert runs
+in a savepoint, so even a second opener that got past the lease could only
+fail its own insert. Changing a monitor's settings (its fingerprint) resolves
+a firing alert and relearns from the windows in reach.
+
+**An outbox for notifications.** Sending a webhook inside the transaction
+that raised the alert would either announce alerts that then roll back or
+lose ones that commit while the receiver is down. Deliveries are rows written
+in that transaction, claimed later by dispatchers with `FOR UPDATE SKIP
+LOCKED` under a fenced lease, and retried with exponential backoff (jitter
+from a hash of the delivery and attempt, so it is reproducible) and
+`Retry-After`. A delivery waits while an earlier one for the same alert and
+webhook is undelivered, so a receiver never sees a resolution before the
+alert. Delivery is at least once: a dispatcher that dies after the POST and
+before recording it sends again, with the same `Evalkit-Delivery` id for the
+receiver to deduplicate.
+
+**Signatures** follow the scheme receivers already know from payment and
+source-control webhooks: HMAC-SHA256 over `"<timestamp>." + body`, the
+timestamp in the header, and a five-minute tolerance against replays.
+Several `v1` values are accepted so a secret can be rotated without a gap.
+The body is fixed when the alert is raised, so every retry is byte-identical
+and only the timestamp and signature change. Webhook URLs come from operator
+configuration and go through the same address checks and pinning as HTTP
+targets.
+
+**Silences** are checked when a delivery is due, not when the alert is
+raised: an alert raised before a maintenance window and retried during it
+is held, and one raised during it is recorded but not sent. They never stop
+alerts from being raised or resolved, so `evalkit alerts list` stays a true
+record.
+
 ## Limits
 
 | Limit | Value | Why |
@@ -2429,6 +2522,8 @@ scraper can still be watched.
 | Span start time | within `max_age_days` (30 default, 3,650 max) of now, at most a day ahead | Each day is a partition on PostgreSQL. |
 | Online evaluators | 64; one scorer each; budget up to $1,000,000 a day | |
 | Online claims | batch 1-1,000 (32 default), 1-256 scorers at once (8), lease 2-3,600 s (120), 1-20 attempts (3) | A lease outlives a judge call with its retries; attempts stop a span that kills its worker. |
+| Drift monitors | 64; windows 60 s to 7 days (1 h); baseline 2-2,000 windows (24, watching from 6); 200 windows a check; input samples 2-5,000 (200) | A check is bounded however far behind a monitor is; a sample is embedded in a few requests. |
+| Webhooks and alerts | 32 webhooks; 1-50 attempts (8), backoff up to a day (10 s doubling, capped at 1 h); silences up to 365 days; summaries 2,000 characters | Retries outlast a receiver's deploy without retrying for ever. |
 
 ## Running it as a shared service
 

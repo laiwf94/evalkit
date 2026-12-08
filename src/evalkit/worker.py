@@ -29,6 +29,9 @@ On PostgreSQL an advisory lock lets one worker at a time do it.
 When online evaluators are configured (``EVALKIT_ONLINE_FILE``) and the worker
 is given an ``OnlineScorer``, it also scores queued production spans
 (``evalkit.online``) alongside its runs; stopping gives back the spans it holds.
+Given a ``DriftWatcher`` it processes closed windows of the drift monitors of
+``EVALKIT_DRIFT_FILE`` (``evalkit.drift``), and given a ``Dispatcher`` it sends
+due alert notifications to their webhooks (``evalkit.alerts``).
 
 A worker started inside the API process (``EVALKIT_MAX_ACTIVE_RUNS`` slots) is
 the same class, so a single ``evalkit serve`` still executes what it accepts.
@@ -46,7 +49,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from evalkit import cache, metrics, runqueue
+from evalkit.alerts import Dispatcher
 from evalkit.db.models import utcnow
+from evalkit.drift import DriftWatcher
 from evalkit.logs import log_context
 from evalkit.online import OnlineScorer
 from evalkit.runner import Runner, wait_for_any
@@ -81,6 +86,8 @@ class Worker:
         listen: str | None = None,
         heartbeat_seconds: float | None = None,
         online: OnlineScorer | None = None,
+        drift: DriftWatcher | None = None,
+        alerts: Dispatcher | None = None,
     ) -> None:
         if slots < 1:
             raise ValueError("a worker needs at least one slot")
@@ -94,6 +101,8 @@ class Worker:
         self.ttl = runner.lease_ttl
         self.heartbeat_seconds = heartbeat_seconds or self.ttl.total_seconds() / 3
         self.online = online
+        self.drift = drift
+        self.alerts = alerts
         self.listening = asyncio.Event()
         self._wake = asyncio.Event()
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -132,6 +141,10 @@ class Worker:
             background.append(asyncio.create_task(self._listen(self.listen), name="worker-listen"))
         if self.online is not None:
             background.append(asyncio.create_task(self.online.serve(stop), name="worker-online"))
+        if self.drift is not None:
+            background.append(asyncio.create_task(self.drift.serve(stop), name="worker-drift"))
+        if self.alerts is not None:
+            background.append(asyncio.create_task(self.alerts.serve(stop), name="worker-alerts"))
         log.info("worker started", extra={"worker": self.id, "slots": self.slots})
         try:
             while not stop.is_set():

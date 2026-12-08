@@ -1418,7 +1418,7 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit run CONFIG [--label L]` | Run an evaluation; prints the summary. |
 | `evalkit run --resume RUN_ID` | Continue an interrupted or crashed run, or the unfinished runs of a matrix. |
 | `evalkit run CONFIG --queue` | Queue the run for worker daemons and exit. |
-| `evalkit worker [--runs N] [--no-online]` | Execute queued runs, and score production spans for online evaluators, until SIGTERM, then drain. |
+| `evalkit worker [--runs N] [--no-online] [--no-drift]` | Execute queued runs, score production spans for online evaluators, run drift monitors and send alert notifications, until SIGTERM, then drain. |
 | `evalkit cancel RUN_ID` | Cancel a queued or running run. |
 | `evalkit show RUN` | Summary of a run. |
 | `evalkit run verify RUN_ID [--repair]` | Recompute a run's aggregates and score arrays from its results; exit 3 on any difference, or rewrite them with `--repair`. |
@@ -1452,6 +1452,9 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit tools record SANDBOX CALLS [-o FILE] [--refresh]` | Record the tools' real answers to a JSONL list of calls as fixtures; exit 3 if any call failed. |
 | `evalkit agent conformance ENDPOINT --sandbox FILE [--task T]... [--max-steps N] [--strict]` | Probe an agent on the session protocol; exit 1 if a check fails (or warns, with `--strict`). |
 | `evalkit online status` | Each online evaluator's queued spans, outcomes today, spend against its daily budget and scoring lag. |
+| `evalkit drift status [--json]`, `evalkit drift reset NAME` | Each drift monitor's state, CUSUM and latest windows; forget a monitor's baseline so it learns the current level. |
+| `evalkit alerts list [--all]`, `evalkit alerts resolve ID [--note N]` | Firing (or all) alerts with their notification states; resolve one by hand and re-arm its monitor. |
+| `evalkit alerts silence PATTERN --for 2h [--reason R]`, `evalkit alerts silences`, `evalkit alerts unsilence ID` | Send no notifications for matching monitors (a name, `prefix*` or `*`) for a while; list and end silences. |
 | `evalkit cache sweep [--max-age 30d] [--max-size 20GiB] [--dry-run]` | Delete old and least recently used cache entries (and, by age, cached embeddings), then unreferenced blobs. |
 | `evalkit cache scrub` | Read every blob and check it against its digest; exit 3 if any is corrupt. |
 | `evalkit serve`, `evalkit db upgrade` | Run the API; migrate PostgreSQL. |
@@ -1623,6 +1626,85 @@ polite (sample 25.0%)
 `evalkit_online_cost_usd_total`, `evalkit_online_budget_refusals_total` and
 `evalkit_online_queued_total`.
 
+### Drift alerts
+
+Drift monitors watch production traffic window by window and raise an alert,
+sent as a signed webhook, when it moves. `EVALKIT_DRIFT_FILE` takes a
+`[drift]` table, read by every worker:
+
+```toml
+[drift]
+window_seconds = 3600    # windows aligned to the epoch
+settle_seconds = 60      # wait this long after a window ends before reading it
+
+[drift.webhooks.oncall]
+url = "https://hooks.example.com/evalkit"
+secret_env = "EVALKIT_ONCALL_SECRET"   # the variable (or _FILE) holding the signing secret
+
+[[drift.monitors]]
+kind = "score"           # an online evaluator's mean score
+name = "helpful_drop"
+evaluator = "helpful"
+direction = "decrease"   # or "increase", "both"
+webhooks = ["oncall"]
+
+[[drift.monitors]]
+kind = "input"           # where the inputs sit in embedding space
+name = "new_topics"
+filter = { services = ["support-bot"], operations = ["chat"] }
+provider = "openai"
+model = "text-embedding-3-small"
+sample_size = 200        # inputs embedded per window, chosen by hash
+webhooks = ["oncall"]
+```
+
+Each window is compared with a baseline of the last 24 windows that were in
+control. A score window is standardised by the sampling noise of its scores
+plus the ordinary hour-to-hour variation the baseline shows; an input window
+by how far its centroid lies from the baseline's, against how far the
+baseline's own windows lie from one another. A CUSUM over those values alarms
+when it passes `h` (5 by default, with allowance `k` = 0.5), which catches a
+sustained shift of a standard deviation within a few windows and a single odd
+window not at all. The alarm opens one alert, whichever worker sees it, and
+the alert resolves after `resolve_windows` (3) windows back within `k`. A new
+monitor reads back 24 windows, so with history it can watch from its first
+check.
+
+Every webhook delivery is a POST of the alert as JSON with
+`Evalkit-Event` (`alert.firing` or `alert.resolved`), `Evalkit-Delivery` (the
+same on every retry) and `Evalkit-Signature: t=<unix seconds>,v1=<hex
+HMAC-SHA256 of "<t>." + body>`. Receivers check it with
+`evalkit.alerts.verify_signature(secret, header, body)`, which also refuses
+signatures more than five minutes old. 408, 429 and 5xx answers and network
+failures are retried with exponential backoff up to `[drift.delivery]
+max_attempts` (8); a resolution is never sent before its alert. Webhook URLs
+get the same SSRF checks as HTTP targets.
+
+Here an evaluator's pass rate fell from 0.8 to 0.65 at 12:00; the monitor
+alarmed on the second window:
+
+```console
+$ evalkit drift status
+helpful_drop (score of helpful): alarm; alert 1edfefc6f27d4b42ac7079dbe2b3bda5 firing
+  cusum     hi 0.00, lo 10.88 (alarm above 5); baseline of 12 windows; next window 2026-12-16T00:00:00Z
+  2026-12-15T23:00:00Z  n    200  value   0.6000  z   -7.14  alarm
+  ...
+  2026-12-15T13:00:00Z  n    200  value   0.6200  z   -6.45  alarm
+  2026-12-15T12:00:00Z  n    200  value   0.6500  z   -5.42  ok
+
+$ evalkit alerts list
+1edfefc6f27d4b42ac7079dbe2b3bda5  helpful_drop  firing  2026-12-16T00:02:00Z
+  helpful scores fell to a mean of 0.620 over 200 spans (2026-12-15T13:00:00Z to 2026-12-15T14:00:00Z); baseline 0.807
+  notifications: 1 pending
+```
+
+`evalkit alerts silence 'helpful*' --for 2h` holds notifications during a
+planned change (the alerts are still recorded); `evalkit alerts resolve ID`
+closes one by hand and re-arms the monitor, and `evalkit drift reset NAME`
+accepts a new level as normal. `/metrics` has `evalkit_drift_cusum{side}`,
+`evalkit_drift_z`, `evalkit_drift_windows_total{status}`,
+`evalkit_alerts_total{event}` and `evalkit_alert_deliveries_total{outcome}`.
+
 ## Tests
 
 No test calls the real API. The Claude client is exercised through the real SDK
@@ -1644,6 +1726,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Validity suites | `tests/test_validity.py` runs each decision method's Monte Carlo suite and a Hypothesis property twice: on the real method, which must pass, and on a broken variant, which must fail. Planning from an unpaired SD gives 100% power where 80% was promised (the real plan: 81.8% at the planned size, 80.0% at the planned MDE, over 1,000 runs of the real gate); an unpaired interval is 2 to 3.6 times as wide as the difference's real spread (the paired one 1.02, and 1.31 for sampled runs); a gate-run reading a dataset stored by category in file order fails 50.9% of 1,000 equal candidates (random order: 0.2%); plug-in pass@k and pass^k are off by 23 to 52 standard errors (the unbiased estimators within 1.4); ranking a tournament by win rate finds the true order in 23.5% of 200 trials (Bradley-Terry: 100%). See docs/DESIGN.md, "Validity suites". |
 | Traces | `tests/test_otlp.py` parses full export requests, every attribute value type, enum names and numbers, ids, times, events and links, and refuses each malformed field of a span alone (its index reported, the rest of the request stored) and each malformed request whole; GenAI messages are read from all three conventions, with tool calls and results rendered. Hypothesis: arbitrary bodies raise only the parser's own error, and a span corrupted at random never takes its neighbours with it. `tests/test_traces.py`: sampling keeps the configured fraction of 20,000 random traces within four standard deviations and never half a trace across batches; a resent request stores nothing and leaves the per-trace summary unchanged; a late root sets the trace's name and service; a trace across midnight has a row per day; every string stored (name, status, attributes, events, links, resource, messages) is redacted; the receiver answers like an OTLP collector, takes gzip and refuses a gzip bomb. `tests/e2e/test_traces_postgres.py` runs the same requests through PostgreSQL's COPY path and SQLite's and gets identical rows, checks one partition per day, recreates a partition dropped under a running process, and has eight instances store 1,800 overlapping spans at once with each stored exactly once. |
 | Online evaluators | `tests/test_online.py`: filters match on each field, prefixes and exact attribute types; sampling picks 5% of 20,000 traces within half a point, the same traces every time, independently for two evaluators and of the ingestion sample. Spans are queued in the write that stores them, once, only for sampled traces and matching spans. Claims are disjoint and oldest first; an expired claim is taken over with a higher fence and the stalled worker's score is refused; a stopped worker gives its spans back. Reservations never pass the limit, sixteen threads racing for a budget that fits seven get exactly seven, a new UTC day starts from nothing, and the reservation bound is at least the cost of the same tokens however they are cached. Calls refused by the budget send nothing; failures that cannot have been billed are refunded and the rest (timeouts, server errors, cancellations) are charged in full. Forty spans against a $0.05 budget score until the money runs out, record the rest as over budget, spend at most $0.05, and score again the next day. `tests/e2e/test_online_postgres.py` queues through the COPY path (the same rows as SQLite, nothing again when four instances resend the request), has eight workers claim 300 spans in disjoint batches, has 32 threads race to create and reserve from one budget row (exactly 11 of 9,000 micro-dollars fit 100,000), and has four workers score 60 spans at once within a $0.06 budget. |
+| Drift and alerts | `tests/test_drift.py` checks the baseline against values worked out by hand (two windows of four at 0.5 and 0.7: mean 0.6, between-window variance 0; three of 100 at 0.6, 0.8 and 0.7: tau² 0.0096), each CUSUM step and both directions, and the leave-one-out centroid distances. Over 4,608 stationary windows whose true rate wanders by 0.03 from hour to hour the detector raises about one false alarm per 400 windows, while standardising by sampling noise alone raises one per 40. A pass rate falling from 0.8 to 0.65 alarms on its second window, raises exactly one alert whose webhook carries a valid signature, and resolves after three good windows; two workers racing for the monitor process each window once; a worker that loses its lease writes nothing; reconfiguring a monitor resolves its alert and relearns; a hand resolution re-arms it. Questions shifting from billing to shipping alarm on the first shifted window through real span storage and a bag-of-words embedder. `tests/test_alerts.py` checks the HMAC against a direct computation, replays, rotation and malformed headers; one firing alert per monitor even when the existence check is bypassed; deliveries pinned to the checked address, retried with the computed backoff (`Retry-After` honoured), failed at once on 4xx and redirects, never sent before their alert fired, silenced while a silence matches, and refused to a stale claim. `tests/e2e/test_drift_postgres.py`: eight threads opening the same alert at once make one, six dispatchers claim 120 deliveries in disjoint batches, and four workers racing in five-window steps process 24 windows once each with one alert. |
 | Hashing and redaction | Hypothesis: the dataset hash ignores key order, whitespace and line order but changes with any field; generated emails and Luhn-valid card numbers are always removed; redaction is idempotent. A catastrophic regex is stopped by its time limit. |
 | Worker daemons | On PostgreSQL, an API that only queues and four `evalkit worker` processes share an 800-case run; one is SIGKILLed and the others finish it with every case recorded once. A cancel reaches workers by notification in well under the 20 s their heartbeat would take, a SIGTERMed worker exits 0 after handing its cases to the other, and eight threads taking slots at once on a run capped at three get exactly three. In-process tests cover priority order, caps, drains that finish in-flight cases and drains that time out. |
 | Crash safety | A CLI run on PostgreSQL is killed with SIGKILL mid-run; a resume joins at once and takes the dead process's cases over when their leases expire, with every case recorded exactly once. Four processes share one run on PostgreSQL and one is SIGKILLed: the other three finish it, each case recorded and paid for once. Eight threads claiming at once get disjoint batches. In-process tests interrupt runs, take cases over from under a running process (its late results are refused) and check that finished work is saved and not repeated. |
@@ -1751,6 +1834,10 @@ src/evalkit/otlp.py        OTLP/HTTP JSON trace parsing and the GenAI semantic c
 src/evalkit/traces.py      trace storage: per-trace sampling, redaction, day partitions, COPY writes
 src/evalkit/online.py      online evaluators: span filters, queueing at ingestion, SKIP LOCKED claims,
                            daily budgets reserved before each judge call, lag and backlog
+src/evalkit/drift.py       drift monitors: windowed score aggregates and input centroids, a baseline
+                           with between-window variance, CUSUM, fenced monitor leases
+src/evalkit/alerts.py      alerts: one per incident, an outbox of HMAC-signed webhook deliveries,
+                           retries with backoff, ordering, silences
 src/evalkit/api.py         HTTP API
 src/evalkit/cli.py         command line
 src/evalkit/db/            SQLAlchemy models and Alembic migrations

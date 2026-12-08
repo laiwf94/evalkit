@@ -794,3 +794,132 @@ class OnlineBudget(Base):
     calls: Mapped[int] = mapped_column(Integer, default=0)
     refused: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class DriftMonitor(Base):
+    """One drift monitor's detector state (``evalkit.drift``).
+
+    ``next_start`` is the first window not yet processed. ``status`` is
+    ``learning`` until the baseline has enough windows, then ``ok`` or
+    ``alarm``; ``cusum_hi`` and ``cusum_lo`` are the two one-sided CUSUM
+    statistics and ``clear_windows`` counts in-control windows since an alarm.
+    A worker processes a monitor under a lease (``owner``, ``expires_at``,
+    ``fence``); every write checks the fence, so a worker whose lease was taken
+    over, or a manual resolution that bumped the fence, cannot overwrite the
+    state. ``fingerprint`` covers the settings the statistics depend on: when
+    it changes the monitor starts learning again.
+    """
+
+    __tablename__ = "drift_monitors"
+
+    name: Mapped[str] = mapped_column(String(48), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16))
+    next_start: Mapped[datetime] = mapped_column()
+    cusum_hi: Mapped[float] = mapped_column(Double, default=0.0)
+    cusum_lo: Mapped[float] = mapped_column(Double, default=0.0)
+    clear_windows: Mapped[int] = mapped_column(Integer, default=0)
+    owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    fence: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class DriftWindow(Base):
+    """What one closed window of one monitor added up to, and what the detector
+    made of it. ``value`` is the window's statistic (the mean score, or the
+    distance of the window's input centroid from the baseline's), ``z`` its
+    standardised deviation from the baseline and ``status`` the detector's
+    state after it (``skipped`` when it had fewer than ``min_samples``).
+    ``baseline`` marks windows later windows may use as their reference."""
+
+    __tablename__ = "drift_windows"
+
+    monitor: Mapped[str] = mapped_column(String(48), primary_key=True)
+    start: Mapped[datetime] = mapped_column(primary_key=True)
+    end: Mapped[datetime] = mapped_column()
+    n: Mapped[int] = mapped_column(Integer)
+    mean: Mapped[float | None] = mapped_column(Double, nullable=True)
+    sd: Mapped[float | None] = mapped_column(Double, nullable=True)
+    value: Mapped[float | None] = mapped_column(Double, nullable=True)
+    z: Mapped[float | None] = mapped_column(Double, nullable=True)
+    cusum_hi: Mapped[float] = mapped_column(Double)
+    cusum_lo: Mapped[float] = mapped_column(Double)
+    status: Mapped[str] = mapped_column(String(16))
+    baseline: Mapped[bool] = mapped_column(Boolean)
+    centroid: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    dims: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Double, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Alert(Base):
+    """An alert raised by a drift monitor (``evalkit.alerts``).
+
+    ``open_key`` is the monitor's name while the alert fires and NULL once it
+    is resolved; its unique constraint allows one firing alert per monitor,
+    however many workers try to open one."""
+
+    __tablename__ = "alerts"
+    __table_args__ = (
+        UniqueConstraint("open_key", name="uq_alerts_open_key"),
+        Index("ix_alerts_monitor", "monitor", "opened_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    monitor: Mapped[str] = mapped_column(String(48))
+    open_key: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    state: Mapped[str] = mapped_column(String(16))
+    summary: Mapped[str] = mapped_column(Text)
+    details: Mapped[dict[str, Any]] = mapped_column()
+    opened_at: Mapped[datetime] = mapped_column()
+    resolved_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    resolution: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
+class AlertDelivery(Base):
+    """One webhook notification of one alert event, written in the transaction
+    that raised or resolved the alert (an outbox). ``body`` is the exact JSON
+    sent on every attempt; ``state`` is ``pending`` (``next_at`` says when),
+    ``claimed`` by a dispatcher under a fenced lease, then ``delivered``,
+    ``failed`` or ``silenced``."""
+
+    __tablename__ = "alert_deliveries"
+    __table_args__ = (
+        Index("ix_alert_deliveries_queue", "state", "next_at"),
+        Index("ix_alert_deliveries_alert", "alert_id", "webhook", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    alert_id: Mapped[str] = mapped_column(String(32), ForeignKey("alerts.id", ondelete="CASCADE"))
+    webhook: Mapped[str] = mapped_column(String(64))
+    event: Mapped[str] = mapped_column(String(32))
+    body: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(16))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_at: Mapped[datetime] = mapped_column()
+    owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    fence: Mapped[int] = mapped_column(Integer, default=0)
+    last_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column()
+    finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+
+class AlertSilence(Base):
+    """While ``starts_at <= now < ends_at``, notifications for monitors that
+    ``pattern`` matches (a name, a ``prefix*`` or ``*``) are recorded as
+    ``silenced`` instead of being sent. Alerts are still raised and resolved."""
+
+    __tablename__ = "alert_silences"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    pattern: Mapped[str] = mapped_column(String(49))
+    starts_at: Mapped[datetime] = mapped_column()
+    ends_at: Mapped[datetime] = mapped_column()
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column()

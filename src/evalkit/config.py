@@ -32,6 +32,9 @@ a silent precedence rule.
     EVALKIT_TRACES_FILE         TOML [traces] table: sampling, dropped attributes, accepted age
     EVALKIT_ONLINE_FILE         TOML [online] table: evaluators that score stored spans, each
                                 with a filter, a sample rate, a daily budget and a scorer
+    EVALKIT_DRIFT_FILE          TOML [drift] table: drift monitors on online scores and span
+                                inputs, and the signed webhooks their alerts go to (each
+                                webhook's secret_env names the variable holding its secret)
     EVALKIT_PROVIDERS_FILE      TOML [providers.<name>] tables: OpenAI-compatible and Gemini
                                 servers judges may call (see ``evalkit.providers.registry``)
     ANTHROPIC_API_KEY           Claude API key (secret)
@@ -65,6 +68,7 @@ from pydantic import (
 )
 
 from evalkit.blobs import BlobStore, open_store
+from evalkit.drift import DriftConfig, ScoreMonitor
 from evalkit.online import OnlineConfig
 from evalkit.pricing import ModelPrice, PriceBook
 from evalkit.providers.registry import PROVIDER_NAME, ProviderConfig, builtin_providers
@@ -103,6 +107,7 @@ class Settings(BaseModel):
     redaction: RedactionConfig = RedactionConfig()
     traces: TraceConfig = TraceConfig()
     online: OnlineConfig = OnlineConfig()
+    drift: DriftConfig = DriftConfig()
     # A model's price for every provider, or a provider's own {model: price} table.
     prices: dict[str, ModelPrice | dict[str, ModelPrice]] = Field(default_factory=dict)
     http_endpoints: dict[str, HttpEndpoint] = Field(default_factory=dict)
@@ -115,6 +120,17 @@ class Settings(BaseModel):
     blob_region: str = Field(default="us-east-1", pattern=r"^[a-z0-9-]{1,64}$")
     blob_min_bytes: int = Field(default=64 * 1024, ge=0)
     blob_grace_seconds: float = Field(default=3600.0, ge=0)
+
+    @model_validator(mode="after")
+    def _drift_evaluators(self) -> Settings:
+        known = {e.name for e in self.online.evaluators}
+        for m in self.drift.monitors:
+            if isinstance(m, ScoreMonitor) and m.evaluator not in known:
+                raise ValueError(
+                    f"drift monitor {m.name} watches {m.evaluator}, which is not an online "
+                    "evaluator (EVALKIT_ONLINE_FILE)"
+                )
+        return self
 
     @property
     def cache_limited(self) -> bool:
@@ -220,6 +236,9 @@ class Settings(BaseModel):
         endpoints_file = env.get("EVALKIT_HTTP_TARGETS_FILE", "").strip()
         if endpoints_file:
             values["http_endpoints"] = _endpoints(env, load_toml_table(endpoints_file, "endpoints"))
+        drift_file = env.get("EVALKIT_DRIFT_FILE", "").strip()
+        if drift_file:
+            values["drift"] = _drift(env, load_toml_table(drift_file, "drift"))
         providers_file = env.get("EVALKIT_PROVIDERS_FILE", "").strip()
         if providers_file:
             values["providers"] = _providers(env, load_toml_table(providers_file, "providers"))
@@ -331,6 +350,34 @@ def _endpoints(env: Mapping[str, str], table: dict[str, object]) -> dict[str, ob
             resolved[header] = value
         endpoint["secret_headers"] = resolved
         out[name] = endpoint
+    return out
+
+
+def _drift(env: Mapping[str, str], table: dict[str, object]) -> dict[str, object]:
+    """The drift table with each webhook's ``secret_env`` resolved to its secret."""
+    out = dict(table)
+    hooks = out.get("webhooks", {})
+    if not isinstance(hooks, dict):
+        raise ConfigError("drift.webhooks must be a table of webhook tables")
+    resolved: dict[str, object] = {}
+    for name, raw in hooks.items():
+        if not isinstance(raw, dict):
+            raise ConfigError(f"drift.webhooks.{name} must be a table")
+        hook = dict(raw)
+        if "secret" in hook:
+            raise ConfigError(
+                f"drift.webhooks.{name}: give the secret with secret_env, "
+                "the variable that holds it"
+            )
+        var = hook.pop("secret_env", None)
+        if not isinstance(var, str) or not var:
+            raise ConfigError(f"drift.webhooks.{name}: secret_env is required")
+        secret = read_secret(env, var)
+        if secret is None:
+            raise ConfigError(f"drift.webhooks.{name}: set {var} or {var}_FILE")
+        hook["secret"] = secret
+        resolved[name] = hook
+    out["webhooks"] = resolved
     return out
 
 
