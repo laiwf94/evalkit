@@ -496,3 +496,17 @@ product from week 5 (#26).
   distinct input, marked as duplicates of cases already in the dataset, and
   skipped when already promoted. `--dry-run` previews; stored promotions are
   reviewed with `evalkit drafts`.
+- **Tracing SDK** (`sdk/python/evalkit_trace`, the `evalkit-trace` package,
+  standard library only): `@trace` for functions, coroutines and (async)
+  generators, `span()` for `with` and `async with`, the current span in a
+  `ContextVar` (threads, tasks, copied contexts), W3C `traceparent`
+  `inject`/`extract`, head sampling by the receiver's trace-id rule, and a
+  bounded queue drained in batches by one thread that drops and counts
+  rather than blocks. Export is OTLP/HTTP JSON with gzip, retries on 429,
+  502-504 and connection errors with jittered backoff and `Retry-After`,
+  and reads `partialSuccess`. `wrap_anthropic` (`messages.create`, raw
+  streams and `messages.stream`, sync and async) and `wrap_openai` (any
+  OpenAI-compatible `chat.completions.create`) record GenAI spans with
+  messages, tokens and finish reasons. Configured by `configure()` or the
+  standard `OTEL_*` variables. `benchmarks/trace_sdk.py` measures what it
+  costs the application.

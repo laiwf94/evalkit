@@ -1575,6 +1575,45 @@ max_age_days = 30                            # spans older than this are rejecte
 checkout = 1.0
 ```
 
+### The Python tracing SDK
+
+`sdk/python/evalkit_trace` is a tracing SDK that needs only the standard
+library: `pip install ./sdk/python`, or copy the package. It records model
+calls with the GenAI conventions above, so their spans can be scored, watched
+for drift and promoted with nothing more to set up:
+
+```python
+import anthropic
+import evalkit_trace as et
+
+et.configure("https://evalkit.internal/v1/traces", token=EVALKIT_TOKEN, service_name="support-bot")
+client = et.wrap_anthropic(anthropic.Anthropic())  # or et.wrap_openai(openai_client)
+
+
+@et.trace(kind="server")
+def answer(question: str) -> str:
+    with et.span("retrieve") as s:
+        s.set_attribute("retrieval.k", 5)
+    reply = client.messages.create(
+        model="claude-haiku-5-5", max_tokens=512, messages=[{"role": "user", "content": question}]
+    )
+    return reply.content[0].text
+```
+
+`@et.trace` works on functions, coroutines and (async) generators, and
+`capture_args`/`capture_result` record arguments and return values as JSON.
+`et.span()` works with `with` and `async with`. The current span follows
+threads' and tasks' contexts, and `et.inject`/`et.extract` carry it between
+services as a W3C `traceparent`. The wrappers cover plain calls, streams
+(`stream=True`, and `messages.stream` for anthropic), sync and async clients
+and failures. Without `configure`, the standard `OTEL_EXPORTER_OTLP_*`,
+`OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER*` and `OTEL_BSP_*` variables are
+read; `EVALKIT_TRACE_TOKEN` adds the bearer token and
+`EVALKIT_TRACE_CAPTURE_CONTENT=false` keeps prompts and completions out of
+spans. With no endpoint configured, tracing is off. Spans are sent in
+batches from one background thread. When the queue is full, new spans are
+dropped and counted (`et.get_tracer().stats()`) instead of blocking.
+
 ### Online evaluators
 
 An online evaluator scores a sample of the production spans as they arrive,
@@ -1787,6 +1826,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Traces | `tests/test_otlp.py` parses full export requests, every attribute value type, enum names and numbers, ids, times, events and links, and refuses each malformed field of a span alone (its index reported, the rest of the request stored) and each malformed request whole; GenAI messages are read from all three conventions, with tool calls and results rendered. Hypothesis: arbitrary bodies raise only the parser's own error, and a span corrupted at random never takes its neighbours with it. `tests/test_traces.py`: sampling keeps the configured fraction of 20,000 random traces within four standard deviations and never half a trace across batches; a resent request stores nothing and leaves the per-trace summary unchanged; a late root sets the trace's name and service; a trace across midnight has a row per day; every string stored (name, status, attributes, events, links, resource, messages) is redacted; the receiver answers like an OTLP collector, takes gzip and refuses a gzip bomb. `tests/e2e/test_traces_postgres.py` runs the same requests through PostgreSQL's COPY path and SQLite's and gets identical rows, checks one partition per day, recreates a partition dropped under a running process, and has eight instances store 1,800 overlapping spans at once with each stored exactly once. |
 | Online evaluators | `tests/test_online.py`: filters match on each field, prefixes and exact attribute types; sampling picks 5% of 20,000 traces within half a point, the same traces every time, independently for two evaluators and of the ingestion sample. Spans are queued in the write that stores them, once, only for sampled traces and matching spans. Claims are disjoint and oldest first; an expired claim is taken over with a higher fence and the stalled worker's score is refused; a stopped worker gives its spans back. Reservations never pass the limit, sixteen threads racing for a budget that fits seven get exactly seven, a new UTC day starts from nothing, and the reservation bound is at least the cost of the same tokens however they are cached. Calls refused by the budget send nothing; failures that cannot have been billed are refunded and the rest (timeouts, server errors, cancellations) are charged in full. Forty spans against a $0.05 budget score until the money runs out, record the rest as over budget, spend at most $0.05, and score again the next day. `tests/e2e/test_online_postgres.py` queues through the COPY path (the same rows as SQLite, nothing again when four instances resend the request), has eight workers claim 300 spans in disjoint batches, has 32 threads race to create and reserve from one budget row (exactly 11 of 9,000 micro-dollars fit 100,000), and has four workers score 60 spans at once within a $0.06 budget. |
 | Drift and alerts | `tests/test_drift.py` checks the baseline against values worked out by hand (two windows of four at 0.5 and 0.7: mean 0.6, between-window variance 0; three of 100 at 0.6, 0.8 and 0.7: tau² 0.0096), each CUSUM step and both directions, and the leave-one-out centroid distances. Over 4,608 stationary windows whose true rate wanders by 0.03 from hour to hour the detector raises about one false alarm per 400 windows, while standardising by sampling noise alone raises one per 40. A pass rate falling from 0.8 to 0.65 alarms on its second window, raises exactly one alert whose webhook carries a valid signature, and resolves after three good windows; two workers racing for the monitor process each window once; a worker that loses its lease writes nothing; reconfiguring a monitor resolves its alert and relearns; a hand resolution re-arms it. Questions shifting from billing to shipping alarm on the first shifted window through real span storage and a bag-of-words embedder. `tests/test_alerts.py` checks the HMAC against a direct computation, replays, rotation and malformed headers; one firing alert per monitor even when the existence check is bypassed; deliveries pinned to the checked address, retried with the computed backoff (`Retry-After` honoured), failed at once on 4xx and redirects, never sent before their alert fired, silenced while a silence matches, and refused to a stale claim. `tests/e2e/test_drift_postgres.py`: eight threads opening the same alert at once make one, six dispatchers claim 120 deliveries in disjoint batches, and four workers racing in five-window steps process 24 windows once each with one alert. |
+| Tracing SDK | `tests/test_trace_sdk.py` reads everything the SDK sends with the receiver's own parser. It covers every attribute type (int64 overflow, NaN, bytes, nested maps), bounds and copies at set time, status and end rules, and exceptions. Spans nest through threads, copied contexts and asyncio tasks, and through all four kinds of decorated callable, including `send`, `throw` and early `close`. Sampling 20,000 traces at 25% stays within four standard deviations and agrees with the receiver trace by trace, and traces stay whole. Other tests check `traceparent` round trips and refusals, batches that fill or time out, a full queue that drops without blocking, failed and partly refused exports, shutdown that drains or gives up, retries with `Retry-After` cut short by shutdown, and every configuration variable with bad values. `tests/test_trace_sdk_wrappers.py` runs the real anthropic SDK against a fake API (tool calls, images, thinking, cache tokens, errors, raw and managed streams, sync and async) and an OpenAI-shaped client (tool calls, streamed tool arguments, failures mid-stream). It then starts the API under uvicorn and sends 25 traced requests over HTTP, all stored with their parent links. |
 | Trace promotion | `tests/test_promote.py`: operator precedence, every field form and literal, and twenty malformed filters each reported with what went wrong and the position; bounds on length, nesting and list size. Hypothesis checks that 400 random syntax trees print to filters that parse back to the same tree, and that arbitrary text, including keyword soup, either parses or fails with a `FilterError` inside the text. Forty evaluation cases pin missing values, `null`, type strictness (`true` is not `1`, `"120"` is not `120`), lists and negation. Over stored spans: newest first, scores joined, order ids redacted at promotion that ingestion let through, the same question in two traces made one draft, a near-duplicate of a dataset case marked, pages of equal start times read exactly once, the window's exclusive end, SQL narrowing agreeing with the full filter, and a second promotion adding only the rejected span. The CLI and `POST /v1/promotions` are driven end to end through review and approval. |
 | Hashing and redaction | Hypothesis: the dataset hash ignores key order, whitespace and line order but changes with any field; generated emails and Luhn-valid card numbers are always removed; redaction is idempotent. A catastrophic regex is stopped by its time limit. |
 | Worker daemons | On PostgreSQL, an API that only queues and four `evalkit worker` processes share an 800-case run; one is SIGKILLed and the others finish it with every case recorded once. A cancel reaches workers by notification in well under the 20 s their heartbeat would take, a SIGTERMed worker exits 0 after handing its cases to the other, and eight threads taking slots at once on a run capped at three get exactly three. In-process tests cover priority order, caps, drains that finish in-flight cases and drains that time out. |
@@ -1818,6 +1858,7 @@ $ uv run python benchmarks/run.py
 $ uv run python benchmarks/summary.py --cases 1000000   # summary on a huge run
 $ uv run python benchmarks/clusters.py --cases 20000    # failure clustering on planted groups
 $ uv run python benchmarks/ingest.py --spans 100000     # OTLP spans per second through the API
+$ uv run python benchmarks/trace_sdk.py                 # what the tracing SDK costs the application
 ```
 
 ## Speed
@@ -1904,6 +1945,8 @@ src/evalkit/promote.py     trace promotion: a recursive descent filter language,
 src/evalkit/api.py         HTTP API
 src/evalkit/cli.py         command line
 src/evalkit/db/            SQLAlchemy models and Alembic migrations
+sdk/python/evalkit_trace/  the tracing SDK (standard library only): spans, context, sampling,
+                           batching OTLP/HTTP JSON export, anthropic and OpenAI-compatible wrappers
 examples/                  demos, bundled datasets, live, three-provider, agent, RAG and dataset-building configs, CI workflow
 benchmarks/                harness benchmarks
 ```

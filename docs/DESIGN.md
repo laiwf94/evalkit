@@ -2536,6 +2536,116 @@ a rejected span may be offered again. The draft has no expected answer: the
 output the span gave is kept in metadata for the reviewer, since a failing
 output is exactly what the reference should not be.
 
+### The tracing SDK
+
+`sdk/python/evalkit_trace` sends spans to the receiver above. The
+OpenTelemetry SDK would also work, and anyone who already runs it should keep
+it. This SDK exists for two reasons. The first is weight: the OpenTelemetry
+SDK, its OTLP exporter and protobuf are several packages and megabytes, while
+this one is about 2,300 lines of standard library code. The second is
+coverage: GenAI instrumentation for each model client is a further package
+that has to keep up with that client. Using only the standard library also means the
+SDK cannot conflict with the application's own pins, which matters more for
+a library people add to their services than for evalkit itself.
+
+**What the application pays for.** Work on the application's thread is kept
+to a minimum. A span is a slotted object. Attribute values are normalised as
+they are set: strings are cut to 64 KiB, sequences become tuples so later
+changes do not leak in, and anything else becomes its `str()`. Encoding to
+OTLP/JSON and gzip happens on the export thread. A tracer with no endpoint
+makes no ids and returns a shared non-recording span, or passes the parent's
+context through unchanged. `benchmarks/trace_sdk.py` on the 4-core 2.3 GHz
+Xeon container used for the ingest benchmark, Python 3.13, measures a span
+with four attributes:
+
+| | per span |
+|---|---|
+| tracer off | 0.75 µs |
+| trace sampled out | 2.0 µs |
+| sampled, queued for export | 6.2 µs |
+| encode and gzip on the export thread, with a 1 KB message | 48 µs |
+| a full default queue (2,048 spans) | 1.3 MiB in total |
+
+End to end into an exporter that encodes, gzips and discards, one process
+moves 80,000 spans per second with nothing dropped. That is far more than a
+service making model calls produces. The gzipped body is about 8% of the
+JSON.
+
+**Never block, never grow.** Finished spans go into a deque of at most
+`max_queue` (2,048) spans under one lock. One daemon thread sends a batch
+when `max_batch` (512) spans are waiting or `delay` (5 s) has passed. When
+the queue is full, the new span is dropped and counted. If a collector goes
+down, blocking would put its outage into the service's latency, and an
+unbounded queue would turn it into an out-of-memory error. `flush()` waits
+only for the spans queued before it was called, so steady traffic cannot keep
+it waiting forever. Shutdown drains the queue within its timeout. Past the
+timeout it stops the exporter, which ends any backoff wait at once, so a
+process exits promptly even when the collector is unreachable. A shutdown is
+registered with `atexit`. After `fork` the child starts with an empty queue
+and no thread: the parent's spans are the parent's to send.
+
+**Export.** Requests are OTLP/HTTP JSON over `urllib`, gzipped at level 1,
+which costs little CPU and shrinks message-heavy spans about twelvefold.
+Following the OTLP specification, 429, 502, 503, 504 and connection errors
+are retried, with full-jitter exponential backoff (0.5 s doubling, capped at
+30 s, 5 attempts) and `Retry-After` honoured up to the cap. Anything else is
+final: resending a request the receiver called malformed cannot fix it. A
+200 with `partialSuccess` counts the refused spans and logs the receiver's
+reason. A failed batch is logged and counted, never raised into the
+application.
+
+**Context.** The current span lives in a `ContextVar`, so asyncio tasks
+inherit it and threads start empty, unless the caller copies the context into
+the pool. A decorated generator's span covers the whole iteration but is
+current only while the generator runs, never while its consumer does.
+Otherwise spans the consumer opened between two `next()` calls would become
+the generator's children. `send`, `throw` and `close` pass through, and
+closing a generator early is not an error. Between processes a trace
+travels as W3C `traceparent`: malformed headers, all-zero ids, version `ff`
+and a version-00 header with extra fields are refused. A later version's
+extra fields are ignored, as the specification requires.
+
+**Sampling** uses the receiver's rule: the low 56 bits of the trace id are
+compared with `rate x 2^56`. The decision is made at the root, and children,
+local or remote, follow their parent. A trace the SDK keeps at one rate is
+therefore also kept by a receiver sampling at the same or a higher rate. A
+remote parent that says "not sampled" is obeyed whatever the local rate, so
+a trace is never half recorded across services.
+
+**Model-call wrappers.** `wrap_anthropic` and `wrap_openai` replace `create`
+(and anthropic's `messages.stream`) on the client object given, not on the
+class, so other clients in the process are untouched. Wrapping a client
+twice changes nothing. Neither SDK is imported: the wrappers read attributes
+or mapping keys, so they also work with any client of the same shape and do
+not break when a field is added. Each call is a `client` span named
+`chat {model}`, carrying:
+
+- the operation and provider;
+- request parameters;
+- response id and model, and finish reasons;
+- tokens. Anthropic reports cached input separately, so it is added to
+  `gen_ai.usage.input_tokens` (which the conventions define as all input)
+  and also given in `gen_ai.usage.cache_read.input_tokens` and
+  `gen_ai.usage.cache_creation.input_tokens`;
+- the messages, in the current conventions' role-and-parts form.
+
+Images and documents are recorded by type, never their data. A stream is
+returned wrapped: the span stays open while the caller reads it and ends
+when the stream is exhausted, closed or fails, with the answer assembled
+from the events read so far. That includes tool-call arguments that arrive
+as JSON fragments. The anthropic SDK's async `create` is a plain function
+that returns a coroutine, so the wrapper checks for an awaitable result
+rather than for a coroutine function. A stream that is dropped without being
+read to the end or closed never ends its span. A finaliser could end it,
+but it would run in whatever thread the garbage collector picked, possibly
+while that thread held the queue lock.
+
+**Content capture.** Prompts and completions are on by default, because
+scoring them is what evalkit is for, and the receiver redacts before storing.
+`EVALKIT_TRACE_CAPTURE_CONTENT=false` keeps them, and captured arguments,
+out of spans for services whose data may not leave them at all. Token counts
+and models are still recorded.
+
 ## Limits
 
 | Limit | Value | Why |
@@ -2583,6 +2693,8 @@ output is exactly what the reference should not be.
 | Online evaluators | 64; one scorer each; budget up to $1,000,000 a day | |
 | Online claims | batch 1-1,000 (32 default), 1-256 scorers at once (8), lease 2-3,600 s (120), 1-20 attempts (3) | A lease outlives a judge call with its retries; attempts stop a span that kills its worker. |
 | Drift monitors | 64; windows 60 s to 7 days (1 h); baseline 2-2,000 windows (24, watching from 6); 200 windows a check; input samples 2-5,000 (200) | A check is bounded however far behind a monitor is; a sample is embedded in a few requests. |
+| Tracing SDK, per span | 128 attributes, 128 events, 128 links, 64 KiB per string, 1,000 items per list or map, nesting 8 | Extra attributes and events are counted as dropped, as OTLP reports them. |
+| Tracing SDK queue | 2,048 spans, batches of 512, every 5 s (`OTEL_BSP_*`) | Full: new spans are dropped and counted, never blocking the application. |
 | Webhooks and alerts | 32 webhooks; 1-50 attempts (8), backoff up to a day (10 s doubling, capped at 1 h); silences up to 365 days; summaries 2,000 characters | Retries outlast a receiver's deploy without retrying for ever. |
 
 ## Running it as a shared service
@@ -2638,6 +2750,7 @@ allowed newer versions because `pip-audit` flagged the older ones.
 | `regex` | Per-match time limits; the standard `re` module has none. |
 | `jsonschema`, `referencing` | Draft 2020-12 validation without remote reference retrieval. |
 | `prometheus-client` | Standard metrics exposition. |
+| `evalkit-trace` (the tracing SDK in `sdk/python`) | Nothing: standard library only, so adding it to a service cannot conflict with that service's pins. |
 | dev: `pytest`, `hypothesis`, `testcontainers`, `ruff`, `mypy`, `pip-audit` | Tests, property tests, real PostgreSQL, S3 and the image itself in tests, lint and format, types, vulnerability audit. |
 
 ## Bigger runs

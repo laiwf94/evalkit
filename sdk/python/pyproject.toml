@@ -1,0 +1,16 @@
+[project]
+name = "evalkit-trace"
+version = "0.1.0"
+description = "A standard-library-only tracing SDK that sends LLM spans to evalkit or any OTLP/HTTP JSON receiver"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Woon Fei Lai" }]
+requires-python = ">=3.12"
+dependencies = []
+
+[build-system]
+requires = ["hatchling==1.32.4"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["evalkit_trace"]

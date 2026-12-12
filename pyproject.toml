@@ -56,7 +56,7 @@ constraint-dependencies = ["certifi>=2026.10.19", "filelock>=4.3.0", "openteleme
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["src", "tests", "benchmarks"]
+src = ["src", "sdk/python", "tests", "benchmarks"]
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "S", "SIM", "RUF", "PL", "PT", "C4", "RET", "TRY", "N", "ASYNC"]
@@ -69,12 +69,14 @@ ignore = ["PLR0913", "PLR2004", "TRY003", "PLR0911", "PLR0912"]
 [tool.mypy]
 strict = true
 python_version = "3.12"
-files = ["src", "tests", "benchmarks"]
+files = ["src", "sdk/python/evalkit_trace", "tests", "benchmarks"]
+mypy_path = "sdk/python"
 plugins = ["pydantic.mypy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q --strict-markers --cov=evalkit --cov-report=term-missing:skip-covered --cov-fail-under=90"
+pythonpath = ["sdk/python"]
+addopts = "-q --strict-markers --cov=evalkit --cov=evalkit_trace --cov-report=term-missing:skip-covered --cov-fail-under=90"
 markers = [
     "live: calls the real Claude API; skipped without ANTHROPIC_API_KEY",
     "e2e: needs Docker for Testcontainers",
@@ -83,7 +85,7 @@ filterwarnings = ["error"]
 
 [tool.coverage.run]
 branch = true
-source = ["evalkit"]
+source = ["evalkit", "evalkit_trace"]
 omit = ["*/evalkit/__main__.py"]
 
 [tool.coverage.report]
