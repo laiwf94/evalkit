@@ -111,6 +111,7 @@ from evalkit.logs import configure_logging, log_context, scrubber
 from evalkit.online import OnlineScorer
 from evalkit.otlp import OtlpError, parse_export
 from evalkit.power import DEFAULT_POWER, DEFAULT_SIMULATIONS
+from evalkit.promote import PromoteSpec, PromotionReport, preview, promote
 from evalkit.prompts import (
     Resolved,
     diff,
@@ -500,6 +501,33 @@ async def approve_drafts(generation_id: str, body: ApproveBody, svc: Svc) -> dic
     return await _in_session(
         svc, lambda s: asdict(approve(s, generation_id, body.ids, note=body.note))
     )
+
+
+class PromotionRequest(PromoteSpec):
+    """A promotion (``evalkit.promote``); ``dry_run`` previews the redacted
+    drafts and stores nothing."""
+
+    dry_run: bool = False
+
+
+@router.post("/promotions")
+async def create_promotion(body: PromotionRequest, svc: Svc) -> dict[str, Any]:
+    """Turn stored spans a filter selects into drafts of a dataset, reviewed
+    through ``/v1/generations/{id}``. A filter that does not parse is a 400
+    naming the position."""
+    spec = PromoteSpec.model_validate(body.model_dump(exclude={"dry_run"}))
+    redactor = Redactor(svc.settings.redaction)
+
+    def work(session: Session) -> dict[str, Any]:
+        if body.dry_run:
+            report = PromotionReport(None, preview(session, spec, redactor))
+        else:
+            report = promote(session, spec, redactor)
+        out = asdict(report)
+        out["plan"] |= {"pending": report.plan.pending, "duplicates": report.plan.duplicates}
+        return out
+
+    return await _in_session(svc, work)
 
 
 @router.post("/generations/{generation_id}/reject")

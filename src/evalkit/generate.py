@@ -510,7 +510,7 @@ def build_case(spec: GenerateSpec, drafted: _Drafted, source: str | None) -> Cas
     return case
 
 
-def _unique_ids(drafts: list[DraftCase]) -> None:
+def unique_ids(drafts: list[DraftCase]) -> None:
     """Drafts with the same input share an id; later ones become duplicates of the
     first, under ids suffixed ``~2``, ``~3`` so each has its own row."""
     seen: dict[str, int] = {}
@@ -625,7 +625,7 @@ async def generate(
     got = collect(spec, requests, replies)
     drafts, errors, usage = got.drafts, got.errors, got.usage
     invalid, calls, cached_calls = got.invalid, got.calls, got.cached_calls
-    _unique_ids(drafts)
+    unique_ids(drafts)
     against = [(c.id, input_text(c.input, spec.input_key)) for c in [*in_dataset, *examples]]
     deduper = spec.dedupe.deduper()
     await asyncio.to_thread(mark_duplicates, drafts, against, deduper, spec.input_key)
@@ -874,11 +874,12 @@ def approve(
     except NotFoundError:
         latest = None
     if ids is None and latest is not None and rows:
-        spec = GenerateSpec.model_validate(g.spec)
+        # Generations and promotions (evalkit.promote) both keep input_key in their spec.
+        input_key = g.spec.get("input_key")
         drafts = [DraftCase(Case.model_validate(r.case), r.source) for r in rows]
         cases = load_cases(session, latest)
-        against = [(c.id, input_text(c.input, spec.input_key)) for c in cases]
-        mark_duplicates(drafts, against, Deduper(**g.dedupe), spec.input_key)
+        against = [(c.id, input_text(c.input, input_key)) for c in cases]
+        mark_duplicates(drafts, against, Deduper(**g.dedupe), input_key)
         by_id = {r.case_id: r for r in rows}
         for d in drafts:
             if d.status == "duplicate":

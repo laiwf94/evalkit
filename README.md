@@ -1455,6 +1455,7 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit drift status [--json]`, `evalkit drift reset NAME` | Each drift monitor's state, CUSUM and latest windows; forget a monitor's baseline so it learns the current level. |
 | `evalkit alerts list [--all]`, `evalkit alerts resolve ID [--note N]` | Firing (or all) alerts with their notification states; resolve one by hand and re-arm its monitor. |
 | `evalkit alerts silence PATTERN --for 2h [--reason R]`, `evalkit alerts silences`, `evalkit alerts unsilence ID` | Send no notifications for matching monitors (a name, `prefix*` or `*`) for a while; list and end silences. |
+| `evalkit promote DATASET --filter EXPR [--since T] [--until T] [--limit N] [--scan-limit N] [--tag T...] [--dry-run]` | Turn stored spans the filter selects into redacted, deduplicated drafts of DATASET for `evalkit drafts` (exit 3 when nothing matched). |
 | `evalkit cache sweep [--max-age 30d] [--max-size 20GiB] [--dry-run]` | Delete old and least recently used cache entries (and, by age, cached embeddings), then unreferenced blobs. |
 | `evalkit cache scrub` | Read every blob and check it against its digest; exit 3 if any is corrupt. |
 | `evalkit serve`, `evalkit db upgrade` | Run the API; migrate PostgreSQL. |
@@ -1705,6 +1706,65 @@ accepts a new level as normal. `/metrics` has `evalkit_drift_cusum{side}`,
 `evalkit_drift_z`, `evalkit_drift_windows_total{status}`,
 `evalkit_alerts_total{event}` and `evalkit_alert_deliveries_total{outcome}`.
 
+### Promoting failing traces
+
+`evalkit promote` turns stored spans into draft cases of a dataset, where they
+wait for review like generated drafts: `evalkit drafts approve` adds them to a
+new version and `evalkit drafts reject` drops them. A filter says which spans.
+Here the redaction settings gained an `ORDER_ID` pattern after the traces
+were stored, and the email was redacted when they arrived:
+
+```console
+$ evalkit promote regressions --dry-run \
+    --filter 'service = "support-bot" and (score.helpful < 0.5 or status = "error")'
+filter: service = "support-bot" and (score.helpful < 0.5 or status = "error")
+scanned 6 spans; 4 matched, 0 already promoted, 0 unusable
+4 drafts for regressions: 4 pending, 0 duplicate
+redacted at promotion: 3 ORDER_ID
+[pending] trace-802570f1821f from trace:00000000000000000000000000000005/0000000000000006
+    input:    "How do I reset my password?"
+    output:   "It ships tomorrow."
+    scores:   helpful 0.3
+[pending] trace-8d3c38f887a4 from trace:00000000000000000000000000000004/0000000000000005
+    input:    "Where is my parcel?"
+    output:   "No idea."
+    scores:   helpful 0.1
+[pending] trace-c158fdfc1ff2 from trace:00000000000000000000000000000002/0000000000000003
+    input:    "Mail me at [EMAIL] about [ORDER_ID]"
+    output:   "Sorry, I cannot help with [ORDER_ID]."
+    scores:   helpful 0
+...
+dry run: nothing stored
+```
+
+Without `--dry-run` the drafts are stored as a generation, and the command
+prints its id for `evalkit drafts show`. `POST /v1/promotions` takes the same
+options as JSON (`dataset`, `filter`, `since`, `until`, `limit`,
+`scan_limit`, `tags`, `split`, `input_key`, `keep_output`, `dry_run`).
+
+The filter language compares fields with `=`, `!=`, `<`, `<=`, `>`, `>=`,
+`~` (contains, ignoring case), `!~` and `^=` (starts with), tests lists with
+`in [...]` and `not in [...]`, checks presence with `has FIELD`, and
+combines with `not`, `and`, `or` and parentheses. Fields are `service`,
+`name`, `kind`, `status`, `status_message`, `operation`, `provider`,
+`model`, `request_model`, `response_model`, `input`, `output`,
+`input_tokens`, `output_tokens`, `duration_ms`, `finish_reasons`,
+`trace_id`, `span_id`, `parent_span_id`, `attr.KEY` and `resource.KEY` (or
+`attr["any key"]`), and `score.EVALUATOR`, an online evaluator's score. A
+missing value fails every comparison except `= null`; on a list any element
+can match.
+
+Each draft's input is the span's last user message (or its input messages),
+with no expected answer; its metadata keeps the trace and span ids, the
+service, model, start time, every online score and the output it gave
+(`--no-output` leaves that out). Everything is redacted again with the
+current redaction settings, since a dataset outlives its traces. Spans asking
+the same thing become one draft, near-duplicates of cases already in the
+dataset are marked `duplicate`, and spans already promoted into the dataset
+(and not rejected) are skipped, so running a promotion again adds only new
+failures. `--limit` (200) bounds the drafts and `--scan-limit` (100,000) the
+spans read, newest first.
+
 ## Tests
 
 No test calls the real API. The Claude client is exercised through the real SDK
@@ -1727,6 +1787,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Traces | `tests/test_otlp.py` parses full export requests, every attribute value type, enum names and numbers, ids, times, events and links, and refuses each malformed field of a span alone (its index reported, the rest of the request stored) and each malformed request whole; GenAI messages are read from all three conventions, with tool calls and results rendered. Hypothesis: arbitrary bodies raise only the parser's own error, and a span corrupted at random never takes its neighbours with it. `tests/test_traces.py`: sampling keeps the configured fraction of 20,000 random traces within four standard deviations and never half a trace across batches; a resent request stores nothing and leaves the per-trace summary unchanged; a late root sets the trace's name and service; a trace across midnight has a row per day; every string stored (name, status, attributes, events, links, resource, messages) is redacted; the receiver answers like an OTLP collector, takes gzip and refuses a gzip bomb. `tests/e2e/test_traces_postgres.py` runs the same requests through PostgreSQL's COPY path and SQLite's and gets identical rows, checks one partition per day, recreates a partition dropped under a running process, and has eight instances store 1,800 overlapping spans at once with each stored exactly once. |
 | Online evaluators | `tests/test_online.py`: filters match on each field, prefixes and exact attribute types; sampling picks 5% of 20,000 traces within half a point, the same traces every time, independently for two evaluators and of the ingestion sample. Spans are queued in the write that stores them, once, only for sampled traces and matching spans. Claims are disjoint and oldest first; an expired claim is taken over with a higher fence and the stalled worker's score is refused; a stopped worker gives its spans back. Reservations never pass the limit, sixteen threads racing for a budget that fits seven get exactly seven, a new UTC day starts from nothing, and the reservation bound is at least the cost of the same tokens however they are cached. Calls refused by the budget send nothing; failures that cannot have been billed are refunded and the rest (timeouts, server errors, cancellations) are charged in full. Forty spans against a $0.05 budget score until the money runs out, record the rest as over budget, spend at most $0.05, and score again the next day. `tests/e2e/test_online_postgres.py` queues through the COPY path (the same rows as SQLite, nothing again when four instances resend the request), has eight workers claim 300 spans in disjoint batches, has 32 threads race to create and reserve from one budget row (exactly 11 of 9,000 micro-dollars fit 100,000), and has four workers score 60 spans at once within a $0.06 budget. |
 | Drift and alerts | `tests/test_drift.py` checks the baseline against values worked out by hand (two windows of four at 0.5 and 0.7: mean 0.6, between-window variance 0; three of 100 at 0.6, 0.8 and 0.7: tau² 0.0096), each CUSUM step and both directions, and the leave-one-out centroid distances. Over 4,608 stationary windows whose true rate wanders by 0.03 from hour to hour the detector raises about one false alarm per 400 windows, while standardising by sampling noise alone raises one per 40. A pass rate falling from 0.8 to 0.65 alarms on its second window, raises exactly one alert whose webhook carries a valid signature, and resolves after three good windows; two workers racing for the monitor process each window once; a worker that loses its lease writes nothing; reconfiguring a monitor resolves its alert and relearns; a hand resolution re-arms it. Questions shifting from billing to shipping alarm on the first shifted window through real span storage and a bag-of-words embedder. `tests/test_alerts.py` checks the HMAC against a direct computation, replays, rotation and malformed headers; one firing alert per monitor even when the existence check is bypassed; deliveries pinned to the checked address, retried with the computed backoff (`Retry-After` honoured), failed at once on 4xx and redirects, never sent before their alert fired, silenced while a silence matches, and refused to a stale claim. `tests/e2e/test_drift_postgres.py`: eight threads opening the same alert at once make one, six dispatchers claim 120 deliveries in disjoint batches, and four workers racing in five-window steps process 24 windows once each with one alert. |
+| Trace promotion | `tests/test_promote.py`: operator precedence, every field form and literal, and twenty malformed filters each reported with what went wrong and the position; bounds on length, nesting and list size. Hypothesis checks that 400 random syntax trees print to filters that parse back to the same tree, and that arbitrary text, including keyword soup, either parses or fails with a `FilterError` inside the text. Forty evaluation cases pin missing values, `null`, type strictness (`true` is not `1`, `"120"` is not `120`), lists and negation. Over stored spans: newest first, scores joined, order ids redacted at promotion that ingestion let through, the same question in two traces made one draft, a near-duplicate of a dataset case marked, pages of equal start times read exactly once, the window's exclusive end, SQL narrowing agreeing with the full filter, and a second promotion adding only the rejected span. The CLI and `POST /v1/promotions` are driven end to end through review and approval. |
 | Hashing and redaction | Hypothesis: the dataset hash ignores key order, whitespace and line order but changes with any field; generated emails and Luhn-valid card numbers are always removed; redaction is idempotent. A catastrophic regex is stopped by its time limit. |
 | Worker daemons | On PostgreSQL, an API that only queues and four `evalkit worker` processes share an 800-case run; one is SIGKILLed and the others finish it with every case recorded once. A cancel reaches workers by notification in well under the 20 s their heartbeat would take, a SIGTERMed worker exits 0 after handing its cases to the other, and eight threads taking slots at once on a run capped at three get exactly three. In-process tests cover priority order, caps, drains that finish in-flight cases and drains that time out. |
 | Crash safety | A CLI run on PostgreSQL is killed with SIGKILL mid-run; a resume joins at once and takes the dead process's cases over when their leases expire, with every case recorded exactly once. Four processes share one run on PostgreSQL and one is SIGKILLed: the other three finish it, each case recorded and paid for once. Eight threads claiming at once get disjoint batches. In-process tests interrupt runs, take cases over from under a running process (its late results are refused) and check that finished work is saved and not repeated. |
@@ -1838,6 +1899,8 @@ src/evalkit/drift.py       drift monitors: windowed score aggregates and input c
                            with between-window variance, CUSUM, fenced monitor leases
 src/evalkit/alerts.py      alerts: one per incident, an outbox of HMAC-signed webhook deliveries,
                            retries with backoff, ordering, silences
+src/evalkit/promote.py     trace promotion: a recursive descent filter language, redacted previews,
+                           dedupe against the dataset, drafts for review
 src/evalkit/api.py         HTTP API
 src/evalkit/cli.py         command line
 src/evalkit/db/            SQLAlchemy models and Alembic migrations

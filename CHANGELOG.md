@@ -487,3 +487,12 @@ product from week 5 (#26).
   list|resolve|silence|silences|unsilence`; silences hold notifications for
   matching monitors. `evalkit.alerts.verify_signature` is the receiver's
   check. HTTP targets' address pinning is now a shared function.
+- **Trace promotion** (`src/evalkit/promote.py`, `evalkit promote`,
+  `POST /v1/promotions`): a filter language (comparisons, `~`, `^=`, `in`,
+  `has`, `not`/`and`/`or`) over span columns, attributes and online scores,
+  parsed by recursive descent and evaluated without SQL; spans are read
+  newest first in keyset pages with top-level equalities pushed down, and
+  turned into draft cases redacted again with the current rules, one per
+  distinct input, marked as duplicates of cases already in the dataset, and
+  skipped when already promoted. `--dry-run` previews; stored promotions are
+  reviewed with `evalkit drafts`.

@@ -2476,6 +2476,66 @@ is held, and one raised during it is recorded but not sent. They never stop
 alerts from being raised or resolved, so `evalkit alerts list` stays a true
 record.
 
+### Promoting traces into datasets
+
+A failure seen in production should become a regression case, and it should
+not take a script against the database to get it there. `evalkit.promote`
+selects spans with a filter and turns each into a draft of a dataset; the
+drafts reuse the review flow of generated cases (a generation of kind
+`promotion`, then `evalkit drafts approve|reject`), so nothing reaches a
+dataset without a person saying so, and approval re-checks the drafts
+against the dataset as it is then.
+
+**A filter language, not SQL.** Filters are typed on a command line or sent
+to the API by people who should not be able to run queries, so they are
+parsed by a small hand-written tokenizer and recursive descent parser into a
+syntax tree and evaluated in Python; no part of a filter ever reaches the
+database as text. The grammar is three precedence levels (`or`, `and`,
+`not`), comparisons, `in` lists and `has`, which covers what reviewers ask
+for ("scored below 0.5 by `helpful`, from this service, or errored")
+without inventing a query language. Errors name the problem and the
+character position. Length, nesting and list size are bounded, and chains
+of `and`/`or` are loops, so no filter can exhaust the stack. Each tree
+prints to a canonical filter that parses back to it, which Hypothesis checks
+on random trees; the canonical form is what a promotion records.
+
+**Semantics chosen to avoid surprises.** A missing value fails every
+comparison, so `score.helpful < 0.5` never selects spans the evaluator did
+not score; `= null` asks for missing values, and the negated operators are
+exactly `not` of their positive forms. There is no coercion: `true` is not
+`1` and `"120"` is not `120`, as in the online evaluators' attribute
+filters. On a list (finish reasons, array attributes), a positive operator
+holds when any element does.
+
+**Reading is bounded and mostly indexed.** Spans are read newest first in
+keyset-paginated pages of 1,000 on `(start_ns, trace_id, span_id)`, so equal
+start times neither repeat nor skip. `since` and `until` become conditions
+on `day` as well as `start_ns`, which prunes partitions on PostgreSQL.
+String equalities and `in` lists at the top level of the filter on indexed
+columns (`service`, `status`, `name`, ...) are added to the query as
+conditions; the full filter still runs on every row, so this only saves
+reading, and a test checks it changes no answer. Scores are fetched per page
+only for the evaluators the filter names. `scan_limit` and `limit` cap the
+work, and the plan says when the scan stopped early.
+
+**Redaction runs again.** Spans were redacted on the way in, but a dataset is
+exported, shared and kept for longer than traces, and redaction rules grow:
+a pattern added after an incident should apply to the traces that prompted
+it. Every string a draft carries passes through the current `Redactor`, the
+preview shows the result exactly as it would be stored, and the counts of
+what was replaced are reported. The redaction fingerprint is stored with the
+promotion.
+
+**One draft per question.** A draft's id is a hash of its input, so a
+question asked in a thousand failing traces is one pending draft and the
+rest are marked duplicates of it; near-duplicates of the dataset's newest
+version are found with the same MinHash dedupe as generated cases. A span
+already pending or approved from an earlier promotion into the same dataset
+is skipped, so a promotion can run on a schedule and add only new failures;
+a rejected span may be offered again. The draft has no expected answer: the
+output the span gave is kept in metadata for the reviewer, since a failing
+output is exactly what the reference should not be.
+
 ## Limits
 
 | Limit | Value | Why |

@@ -27,7 +27,7 @@ import sys
 import tomllib
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, is_dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -123,6 +123,7 @@ from evalkit.logs import configure_logging, scrubber
 from evalkit.matrix import child_runs, resolve_matrix
 from evalkit.online import OnlineScorer
 from evalkit.power import DEFAULT_POWER, DEFAULT_SIMULATIONS, MetricPlan, parse_effects
+from evalkit.promote import PromoteSpec, PromotionReport, preview, promote
 from evalkit.prompts import (
     LabelMove,
     diff,
@@ -137,6 +138,7 @@ from evalkit.prompts import (
 from evalkit.providers.anthropic import ClaudeClient
 from evalkit.providers.registry import ANTHROPIC, ProviderRegistry
 from evalkit.rag_report import RagReport, format_rag, parse_thresholds, rag_report
+from evalkit.redaction import Redactor
 from evalkit.repeated import RepeatedMetric
 from evalkit.report import (
     CompareReport,
@@ -1096,6 +1098,89 @@ async def cmd_generate(args: argparse.Namespace, app: App) -> int:
     )
 
 
+def _moment(raw: str) -> datetime:
+    """A time from an ISO 8601 timestamp (UTC unless it says otherwise), or a
+    duration such as 24h meaning that long ago."""
+    try:
+        return utcnow() - timedelta(seconds=parse_duration(raw))
+    except ValueError:
+        pass
+    try:
+        moment = datetime.fromisoformat(raw)
+    except ValueError:
+        raise ValueError(f"{raw!r} is neither a time such as 2026-12-15T09:00Z nor 24h") from None
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+async def cmd_promote(args: argparse.Namespace, app: App) -> int:
+    """``evalkit promote DATASET --filter EXPR``: turn stored spans the filter
+    selects into drafts of DATASET, for ``evalkit drafts``. ``--dry-run``
+    prints the redacted drafts and stores nothing. Exits 3 when nothing matched."""
+    fields: dict[str, Any] = {
+        "dataset": args.dataset,
+        "filter": args.filter,
+        "since": _option(args.since, _moment, "--since"),
+        "until": _option(args.until, _moment, "--until"),
+        "limit": args.limit,
+        "scan_limit": args.scan_limit,
+        "split": args.split,
+        "input_key": args.input_key,
+        "keep_output": not args.no_output,
+    }
+    if args.tag:
+        fields["tags"] = tuple(args.tag)
+    try:
+        spec = PromoteSpec.model_validate(fields)
+    except ValidationError as exc:
+        raise CliError(_describe(exc), EXIT_INPUT) from None
+    redactor = Redactor(app.settings.redaction)
+
+    def work() -> PromotionReport:
+        with app.sessions() as session:
+            if args.dry_run:
+                return PromotionReport(None, preview(session, spec, redactor))
+            return promote(session, spec, redactor)
+
+    report = await asyncio.to_thread(work)
+    _emit(app.out, report, args.json, lambda r: _format_promotion(r, args.dry_run))
+    return EXIT_OK if report.plan.matched else EXIT_UNUSABLE
+
+
+def _format_promotion(r: PromotionReport, dry_run: bool) -> str:
+    p = r.plan
+    lines = [
+        f"filter: {p.filter}",
+        f"scanned {p.scanned:,} spans{' (stopped at --scan-limit)' if p.scan_limited else ''}; "
+        f"{p.matched:,} matched, {p.already_promoted:,} already promoted, {p.invalid:,} unusable",
+        f"{len(p.drafts)} drafts for {p.dataset}: {p.pending} pending, {p.duplicates} duplicate",
+    ]
+    if p.redactions:
+        shown = ", ".join(f"{n} {label}" for label, n in sorted(p.redactions.items()))
+        lines.append(f"redacted at promotion: {shown}")
+    for d in p.drafts:
+        lines.append(f"[{d.status}] {d.id} from {d.source}")
+        lines.append(f"    input:    {_short(d.case['input'], 90)}")
+        output = d.case["metadata"].get("output")
+        if output is not None:
+            lines.append(f"    output:   {_short(output, 90)}")
+        scores = d.case["metadata"].get("scores")
+        if scores:
+            lines.append("    scores:   " + ", ".join(f"{k} {v:g}" for k, v in scores.items()))
+        if d.duplicate_of is not None:
+            lines.append(f"    repeats {d.duplicate_of} (similarity {d.similarity:.2f})")
+    for e in p.errors:
+        lines.append(f"unusable {e['source']}: {e['error']}")
+    if r.generation is not None:
+        lines.append(
+            f"stored as generation {r.generation}; review with: evalkit drafts show {r.generation}"
+        )
+    elif dry_run:
+        lines.append("dry run: nothing stored")
+    else:
+        lines.append("nothing stored")
+    return "\n".join(lines) + "\n"
+
+
 async def cmd_drafts(args: argparse.Namespace, app: App) -> int:
     """``evalkit drafts list|show|approve|reject``: review generated cases."""
     with app.sessions() as session:
@@ -1866,6 +1951,29 @@ def _add_generate_commands(sub: Any) -> None:
     rej.add_argument("--id", action="append", required=True, help="a draft id (repeatable)")
     rej.add_argument("--note", default="", help="why")
     drafts.set_defaults(handler=cmd_drafts)
+
+    pro = sub.add_parser(
+        "promote", help="turn stored production spans into dataset drafts, with a filter"
+    )
+    pro.add_argument("dataset", help="the dataset the drafts are for")
+    pro.add_argument(
+        "--filter",
+        required=True,
+        help="which spans, e.g. 'service = \"bot\" and score.helpful < 0.5'",
+    )
+    pro.add_argument("--since", help="spans that started at or after: a time, or 24h for 24h ago")
+    pro.add_argument("--until", help="spans that started before: a time, or a duration ago")
+    pro.add_argument("--limit", type=int, default=200, help="drafts to make at most (200)")
+    pro.add_argument(
+        "--scan-limit", type=int, default=100_000, help="spans to read at most (100,000)"
+    )
+    pro.add_argument("--tag", action="append", default=[], help="case tag (default: production)")
+    pro.add_argument("--split", help="the cases' split")
+    pro.add_argument("--input-key", help="store the input as {KEY: text}")
+    pro.add_argument("--no-output", action="store_true", help="leave the span's output out")
+    pro.add_argument("--dry-run", action="store_true", help="show the redacted drafts only")
+    pro.add_argument("--json", action="store_true", help="print JSON instead of text")
+    pro.set_defaults(handler=cmd_promote)
 
 
 def _add_annotate_commands(sub: Any) -> None:
