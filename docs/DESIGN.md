@@ -2247,6 +2247,16 @@ are in production use, so all three are read, newest first. Messages are
 reduced to role and text, with tool calls and results rendered one line
 each; the raw attributes and events are kept beside them.
 
+**Fixtures from real instrumentation shapes.** `tests/fixtures/otlp` holds
+export requests shaped as the instrumentation libraries send them (an agent
+loop on Anthropic under the current conventions, Gemini with structured
+message values and an exporter that writes enum names and plain JSON numbers,
+the older per-message events with OpenAI tool calls, indexed prompt attributes
+past index 9 in no particular order, and spans with no GenAI attributes), each
+with its expected reading written by hand. The tests break every span of every
+fixture in 35 ways and check that only that span is rejected, so a new
+convention or exporter quirk is added as one more fixture file.
+
 **Sampling** is a function of the trace id, not a coin flip per span: the low
 56 bits, which W3C trace context level 2 requires to be random, are compared
 with `rate x 2^56`. Every span of a trace gets the same answer in whichever
@@ -2416,8 +2426,10 @@ stream of false alarms (one per 40 windows in the simulation in
 sampling noise, between-window variance `tau2` estimated by the method of
 moments over the baseline (the variance of the window means beyond what their
 sampling noise explains, floored at zero), and the uncertainty of the
-baseline mean itself. That gives about one false alarm per 400 windows at the
-defaults. A daily cycle is a different problem: consecutive windows in its
+baseline mean itself. Measured through `decide` with its rolling baseline
+(`tests/test_drift_false_alarms.py`, 50 seeds of 2,000 windows), that gives
+0.6 to 1.7 false alarms per 1,000 windows at the defaults across pass/fail,
+continuous and five-point scores, at volumes from 30 to 400 a window. A daily cycle is a different problem: consecutive windows in its
 trough are all low, which is exactly what CUSUM accumulates. Seasonal
 baselines (the same hour on earlier days) would need weeks of history before
 watching; daily windows, or a larger `k`, are the documented answer for now.
@@ -2427,14 +2439,23 @@ window's against the sum of the baseline's. The spread to judge that
 distance against comes from the baseline itself, as each baseline window's
 distance from the centroid of the others (leave-one-out), which accounts for
 the embedding model, the sample size and the natural topic mix without a
-threshold to tune per model.
+threshold to tune per model. Distances are not normally distributed, though:
+they have a long right tail, and the CUSUM on their z raises 2.9 to 3.2 false
+alarms per 1,000 windows on stationary topic mixes with loose topics and up
+to 11 with tight topics whose mix wanders. Transforming the distance before
+standardising is tracked in #99.
 
 **CUSUM** rather than a threshold per window: a threshold low enough to see
 a one-standard-deviation shift in one window fires on ordinary noise every
 few days, while the cumulative sum `max(0, S + deviation - k)` ignores
-isolated windows and adds up a sustained shift. With `k = 0.5` and `h = 5` a
-shift of one standard deviation alarms after about ten windows on average and
-a shift of three after about three. In alarm the sums stop; each window within
+isolated windows and adds up a sustained shift. With `k = 0.5` and `h = 5`,
+in the same simulation, a drop of two window standard deviations alarms after
+a median of 4 windows and one of three after 2. A drop of one standard
+deviation is the weak spot: its windows stay within `h` on their own, so they
+join the baseline while the sum is still building, and about a third of such
+drops are absorbed without an alarm (median delay 12 windows when caught).
+Keeping them out of the baseline fixes detection but more than doubles false
+alarms; the trade-off is tracked in #98. In alarm the sums stop; each window within
 `k` of the baseline counts towards `resolve_windows`, and a bad window resets
 that count, so a recovering metric does not flap.
 

@@ -762,3 +762,221 @@ async def test_promotions_endpoint(
     assert r.status_code == 400
     r = await client.post("/v1/promotions", json=body)
     assert r.status_code == 401
+
+
+# --- Fuzzing the filter's semantics ---------------------------------------------
+#
+# Beyond parsing: random filters are evaluated against random records to check
+# the algebra the documentation promises, that SQL narrowing (pushdown) can
+# never drop a span the filter selects, and, on a stored database of a few
+# thousand spans across several pages, that preview reads exactly the rows
+# pushdown allows and selects exactly the rows the filter does.
+
+POOL = {
+    "service": ["support-bot", "billing", "search"],
+    "status": ["unset", "ok", "error"],
+    "name": ["chat", "invoke_agent", "embeddings"],
+    "kind": ["client", "internal", "server"],
+    "operation": ["chat", "embeddings", "invoke_agent"],
+    "provider": ["anthropic", "openai"],
+}
+pool_fields = st.sampled_from(sorted(POOL))
+pool_values = pool_fields.flatmap(lambda k: st.sampled_from(POOL[k]))
+json_leaf = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.integers(-(2**63), 2**63 - 1),
+    st.floats(allow_nan=True, allow_infinity=True),
+    st.text(max_size=8),
+    st.sampled_from([v for vs in POOL.values() for v in vs]),
+)
+json_any = st.recursive(
+    json_leaf,
+    lambda inner: st.one_of(
+        st.lists(inner, max_size=3), st.dictionaries(st.text(max_size=4), inner, max_size=3)
+    ),
+    max_leaves=6,
+)
+
+
+@st.composite
+def records(draw: st.DrawFn) -> dict[str, Any]:
+    """A span record with column values often from the pool and anything otherwise."""
+    record: dict[str, Any] = {}
+    for name in promote_mod.FIELDS:
+        if name in POOL:
+            record[name] = draw(st.one_of(st.sampled_from(POOL[name]), json_any))
+        else:
+            record[name] = draw(json_any)
+    for space in promote_mod.NAMESPACES:
+        record[space] = draw(st.one_of(st.none(), st.dictionaries(keys, json_any, max_size=4)))
+    return record
+
+
+pool_comparisons = st.one_of(
+    st.tuples(pool_fields.map(lambda k: FieldRef(None, k)), ops("=", "!="), pool_values).map(
+        compare
+    ),
+    st.tuples(
+        pool_fields.map(lambda k: FieldRef(None, k)),
+        st.lists(pool_values, min_size=1, max_size=3),
+        st.booleans(),
+    ).map(lambda t: In(t[0], tuple(t[1]), t[2])),
+)
+mixed_trees = st.recursive(st.one_of(pool_comparisons, comparisons), _trees, max_leaves=10)
+
+
+@settings(max_examples=500, deadline=None)
+@given(mixed_trees, records())
+def test_evaluation_is_total_and_pushdown_never_drops_a_match(
+    expr: Expr, record: dict[str, Any]
+) -> None:
+    selected = evaluate(expr, record)
+    assert isinstance(selected, bool)
+    if selected:
+        for column, allowed in pushdown(expr).items():
+            assert record[column] in allowed, (str(expr), column, record[column])
+
+
+@settings(max_examples=300, deadline=None)
+@given(fields, literals, st.text(max_size=8), records())
+def test_negated_operators_are_exactly_not_of_their_positive_forms(
+    field_ref: FieldRef, value: Literal_, text: str, record: dict[str, Any]
+) -> None:
+    def holds(e: Expr) -> bool:
+        return evaluate(e, record)
+
+    assert holds(Compare(field_ref, "!=", value)) == (not holds(Compare(field_ref, "=", value)))
+    assert holds(Compare(field_ref, "!~", text)) == (not holds(Compare(field_ref, "~", text)))
+    listed = (value, text)
+    assert holds(In(field_ref, listed, True)) == (not holds(In(field_ref, listed, False)))
+    # "in" is "=" with any listed value, and "= null" is "not has".
+    assert holds(In(field_ref, listed, False)) == any(
+        holds(Compare(field_ref, "=", v)) for v in listed
+    )
+    assert holds(Compare(field_ref, "=", None)) == (not holds(Has(field_ref)))
+
+
+@settings(max_examples=300, deadline=None)
+@given(mixed_trees, mixed_trees, records())
+def test_boolean_laws_hold_through_the_parser(a: Expr, b: Expr, record: dict[str, Any]) -> None:
+    def holds(text: str) -> bool:
+        return evaluate(parse_filter(text), record)
+
+    x, y = f"({a})", f"({b})"
+    assert holds(f"not ({x} and {y})") == holds(f"not {x} or not {y}")
+    assert holds(f"not ({x} or {y})") == holds(f"not {x} and not {y}")
+    assert holds(f"not not {x}") == holds(x) == evaluate(a, record)
+    assert holds(f"{x} and {y}") == holds(f"{y} and {x}")
+
+
+_fuzz: dict[str, Any] = {}
+
+
+def fuzz_database() -> tuple[sessionmaker[Session], list[dict[str, Any]]]:
+    """2,400 stored spans over three pages, three to a start time (so pages
+    split ties), with online scores on some; built once for every example."""
+    if not _fuzz:
+        import atexit
+        import shutil
+        import tempfile
+
+        directory = Path(tempfile.mkdtemp(prefix="evalkit-promote-"))
+        engine = make_engine(f"sqlite:///{directory / 'fuzz.db'}")
+        upgrade(engine)
+
+        def remove() -> None:
+            engine.dispose()
+            shutil.rmtree(directory, ignore_errors=True)
+
+        atexit.register(remove)
+        sessions = make_session_factory(engine)
+        by_service: dict[str, list[dict[str, Any]]] = {s: [] for s in POOL["service"]}
+        for i in range(2400):
+            service = POOL["service"][i % 3]
+            attributes = {
+                "gen_ai.operation.name": POOL["operation"][(i // 3) % 3],
+                "gen_ai.provider.name": POOL["provider"][(i // 7) % 2],
+                "tier": ["gold", "free"][(i // 5) % 2],
+            }
+            by_service[service].append(
+                chat_span(
+                    i // 3 + 1,
+                    i + 1,
+                    name=POOL["name"][(i // 11) % 3],
+                    kind=[3, 1, 2][(i // 13) % 3],
+                    status=(i // 17) % 3,
+                    start_ns=NOW_NS + i // 3,
+                    question=f"question {i % 50}",
+                    attributes=attributes,
+                )
+            )
+        for service, spans in by_service.items():
+            ingest(sessions, *spans, service=service)
+        with sessions() as s:
+            rows = list(s.scalars(select(TraceSpan)))
+            for n, row in enumerate(rows):
+                if n % 4 == 0:
+                    s.add(
+                        OnlineScore(
+                            evaluator="helpful",
+                            day=row.day,
+                            trace_id=row.trace_id,
+                            span_id=row.span_id,
+                            state="scored" if n % 8 else "failed",
+                            enqueued_at=datetime.now(UTC),
+                            value=(n % 10) / 10,
+                        )
+                    )
+            s.commit()
+            scores = {
+                (r.trace_id, r.span_id): {r.evaluator: float(r.value)}
+                for r in s.scalars(select(OnlineScore).where(OnlineScore.state == "scored"))
+                if r.value is not None
+            }
+            records_ = [span_record(r, scores.get((r.trace_id, r.span_id))) for r in rows]
+        _fuzz["db"] = (sessions, records_)
+    db: tuple[sessionmaker[Session], list[dict[str, Any]]] = _fuzz["db"]
+    return db
+
+
+stored_leaves = st.one_of(
+    pool_comparisons,
+    st.tuples(st.sampled_from(["gold", "free", "platinum"]), ops("=", "!=")).map(
+        lambda t: Compare(FieldRef("attr", "tier"), t[1], t[0])
+    ),
+    st.tuples(ops("<", ">=", "<="), st.sampled_from([0.0, 0.3, 0.5, 0.9])).map(
+        lambda t: Compare(FieldRef("score", "helpful"), t[0], t[1])
+    ),
+    st.just(Has(FieldRef("score", "helpful"))),
+    st.tuples(ops("~", "^=", "!~"), st.sampled_from(["question 1", "QUESTION 4", "x"])).map(
+        lambda t: Compare(FieldRef(None, "input"), t[0], t[1])
+    ),
+)
+stored_trees = st.recursive(stored_leaves, _trees, max_leaves=6)
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    st.one_of(
+        stored_trees,
+        st.lists(pool_comparisons, min_size=1, max_size=3).map(
+            lambda items: items[0] if len(items) == 1 else And(tuple(items))
+        ),
+    )
+)
+def test_preview_reads_what_pushdown_allows_and_selects_what_the_filter_does(
+    expr: Expr,
+) -> None:
+    sessions, all_records = fuzz_database()
+    narrowed = pushdown(expr)
+    readable = [r for r in all_records if all(r[c] in v for c, v in narrowed.items())]
+    selected = [r for r in all_records if evaluate(expr, r)]
+    with sessions() as s:
+        plan = preview(
+            s,
+            spec(filter=str(expr), limit=promote_mod.MAX_LIMIT, keep_output=False),
+            Redactor(),
+        )
+    assert (plan.scanned, plan.matched) == (len(readable), len(selected))
+    assert not plan.scan_limited

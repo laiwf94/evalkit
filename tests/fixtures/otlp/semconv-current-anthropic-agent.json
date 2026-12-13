@@ -1,0 +1,458 @@
+{
+ "description": "Current GenAI conventions (1.37 and later) from an agent on Anthropic: an invoke_agent root, a chat that asks for a tool, the execute_tool span, and the chat that answers from the tool result. Messages and system instructions are JSON strings of typed parts.",
+ "request": {
+  "resourceSpans": [
+   {
+    "resource": {
+     "attributes": [
+      {
+       "key": "service.name",
+       "value": {
+        "stringValue": "support-agent"
+       }
+      },
+      {
+       "key": "telemetry.sdk.name",
+       "value": {
+        "stringValue": "opentelemetry"
+       }
+      },
+      {
+       "key": "telemetry.sdk.language",
+       "value": {
+        "stringValue": "python"
+       }
+      }
+     ]
+    },
+    "scopeSpans": [
+     {
+      "scope": {
+       "name": "opentelemetry.instrumentation.anthropic",
+       "version": "0.52b0"
+      },
+      "spans": [
+       {
+        "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "spanId": "00f067aa0ba902b7",
+        "parentSpanId": "",
+        "name": "invoke_agent support",
+        "kind": 1,
+        "startTimeUnixNano": "1765800000000000000",
+        "endTimeUnixNano": "1765800002400000000",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "invoke_agent"
+          }
+         },
+         {
+          "key": "gen_ai.provider.name",
+          "value": {
+           "stringValue": "anthropic"
+          }
+         },
+         {
+          "key": "gen_ai.agent.name",
+          "value": {
+           "stringValue": "support"
+          }
+         },
+         {
+          "key": "gen_ai.agent.id",
+          "value": {
+           "stringValue": "agent-7"
+          }
+         }
+        ],
+        "droppedAttributesCount": 0,
+        "events": [],
+        "droppedEventsCount": 0,
+        "links": [],
+        "droppedLinksCount": 0,
+        "status": {},
+        "flags": 769
+       },
+       {
+        "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "spanId": "b7ad6b7169203331",
+        "parentSpanId": "00f067aa0ba902b7",
+        "name": "chat claude-sonnet-5-5",
+        "kind": 3,
+        "startTimeUnixNano": "1765800000010000000",
+        "endTimeUnixNano": "1765800000910000000",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "chat"
+          }
+         },
+         {
+          "key": "gen_ai.provider.name",
+          "value": {
+           "stringValue": "anthropic"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "claude-sonnet-5-5"
+          }
+         },
+         {
+          "key": "gen_ai.request.max_tokens",
+          "value": {
+           "intValue": "1024"
+          }
+         },
+         {
+          "key": "gen_ai.request.temperature",
+          "value": {
+           "doubleValue": 0.0
+          }
+         },
+         {
+          "key": "gen_ai.response.model",
+          "value": {
+           "stringValue": "claude-sonnet-5-5"
+          }
+         },
+         {
+          "key": "gen_ai.response.id",
+          "value": {
+           "stringValue": "msg_01"
+          }
+         },
+         {
+          "key": "gen_ai.usage.input_tokens",
+          "value": {
+           "intValue": "412"
+          }
+         },
+         {
+          "key": "gen_ai.usage.output_tokens",
+          "value": {
+           "intValue": "58"
+          }
+         },
+         {
+          "key": "gen_ai.response.finish_reasons",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "stringValue": "tool_use"
+             }
+            ]
+           }
+          }
+         },
+         {
+          "key": "gen_ai.system_instructions",
+          "value": {
+           "stringValue": "[{\"type\": \"text\", \"content\": \"You answer questions about orders. Use tools to look orders up.\"}]"
+          }
+         },
+         {
+          "key": "gen_ai.input.messages",
+          "value": {
+           "stringValue": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Where is order A-1009?\"}]}]"
+          }
+         },
+         {
+          "key": "gen_ai.output.messages",
+          "value": {
+           "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"Let me look that up.\"}, {\"type\": \"tool_call\", \"id\": \"toolu_01\", \"name\": \"lookup_order\", \"arguments\": {\"order_id\": \"A-1009\"}}], \"finish_reason\": \"tool_use\"}]"
+          }
+         }
+        ],
+        "droppedAttributesCount": 0,
+        "events": [],
+        "droppedEventsCount": 0,
+        "links": [],
+        "droppedLinksCount": 0,
+        "status": {},
+        "flags": 769
+       },
+       {
+        "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "spanId": "c3d2e1f0a9b8c7d6",
+        "parentSpanId": "00f067aa0ba902b7",
+        "name": "execute_tool lookup_order",
+        "kind": 1,
+        "startTimeUnixNano": "1765800000920000000",
+        "endTimeUnixNano": "1765800001070000000",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "execute_tool"
+          }
+         },
+         {
+          "key": "gen_ai.tool.name",
+          "value": {
+           "stringValue": "lookup_order"
+          }
+         },
+         {
+          "key": "gen_ai.tool.call.id",
+          "value": {
+           "stringValue": "toolu_01"
+          }
+         },
+         {
+          "key": "gen_ai.tool.type",
+          "value": {
+           "stringValue": "function"
+          }
+         }
+        ],
+        "droppedAttributesCount": 0,
+        "events": [],
+        "droppedEventsCount": 0,
+        "links": [],
+        "droppedLinksCount": 0,
+        "status": {},
+        "flags": 769
+       },
+       {
+        "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "spanId": "d4c3b2a1f0e9d8c7",
+        "parentSpanId": "00f067aa0ba902b7",
+        "name": "chat claude-sonnet-5-5",
+        "kind": 3,
+        "startTimeUnixNano": "1765800001080000000",
+        "endTimeUnixNano": "1765800002280000000",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "chat"
+          }
+         },
+         {
+          "key": "gen_ai.provider.name",
+          "value": {
+           "stringValue": "anthropic"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "claude-sonnet-5-5"
+          }
+         },
+         {
+          "key": "gen_ai.response.model",
+          "value": {
+           "stringValue": "claude-sonnet-5-5"
+          }
+         },
+         {
+          "key": "gen_ai.usage.input_tokens",
+          "value": {
+           "intValue": "501"
+          }
+         },
+         {
+          "key": "gen_ai.usage.output_tokens",
+          "value": {
+           "intValue": "19"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_read.input_tokens",
+          "value": {
+           "intValue": "380"
+          }
+         },
+         {
+          "key": "gen_ai.response.finish_reasons",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "stringValue": "end_turn"
+             }
+            ]
+           }
+          }
+         },
+         {
+          "key": "gen_ai.system_instructions",
+          "value": {
+           "stringValue": "[{\"type\": \"text\", \"content\": \"You answer questions about orders. Use tools to look orders up.\"}]"
+          }
+         },
+         {
+          "key": "gen_ai.input.messages",
+          "value": {
+           "stringValue": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Where is order A-1009?\"}]}, {\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"Let me look that up.\"}, {\"type\": \"tool_call\", \"id\": \"toolu_01\", \"name\": \"lookup_order\", \"arguments\": {\"order_id\": \"A-1009\"}}]}, {\"role\": \"tool\", \"parts\": [{\"type\": \"tool_call_response\", \"id\": \"toolu_01\", \"response\": {\"status\": \"shipped\", \"carrier\": \"DHL\"}}]}]"
+          }
+         },
+         {
+          "key": "gen_ai.output.messages",
+          "value": {
+           "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"Order A-1009 shipped yesterday with DHL.\"}], \"finish_reason\": \"end_turn\"}]"
+          }
+         }
+        ],
+        "droppedAttributesCount": 0,
+        "events": [],
+        "droppedEventsCount": 0,
+        "links": [],
+        "droppedLinksCount": 0,
+        "status": {},
+        "flags": 769
+       }
+      ]
+     }
+    ],
+    "schemaUrl": "https://opentelemetry.io/schemas/1.37.0"
+   }
+  ]
+ },
+ "expected": [
+  {
+   "span_id": "00f067aa0ba902b7",
+   "parent_span_id": null,
+   "name": "invoke_agent support",
+   "kind": "internal",
+   "status": "unset",
+   "status_message": "",
+   "service": "support-agent",
+   "scope": "opentelemetry.instrumentation.anthropic",
+   "genai": {
+    "operation": "invoke_agent",
+    "provider": "anthropic",
+    "request_model": "",
+    "response_model": "",
+    "input_tokens": null,
+    "output_tokens": null,
+    "finish_reasons": [],
+    "system": [],
+    "input_messages": [],
+    "output_messages": [],
+    "input_text": null,
+    "output_text": null
+   }
+  },
+  {
+   "span_id": "b7ad6b7169203331",
+   "parent_span_id": "00f067aa0ba902b7",
+   "name": "chat claude-sonnet-5-5",
+   "kind": "client",
+   "status": "unset",
+   "status_message": "",
+   "service": "support-agent",
+   "scope": "opentelemetry.instrumentation.anthropic",
+   "genai": {
+    "operation": "chat",
+    "provider": "anthropic",
+    "request_model": "claude-sonnet-5-5",
+    "response_model": "claude-sonnet-5-5",
+    "input_tokens": 412,
+    "output_tokens": 58,
+    "finish_reasons": [
+     "tool_use"
+    ],
+    "system": [
+     {
+      "role": "system",
+      "content": "You answer questions about orders. Use tools to look orders up."
+     }
+    ],
+    "input_messages": [
+     {
+      "role": "user",
+      "content": "Where is order A-1009?"
+     }
+    ],
+    "output_messages": [
+     {
+      "role": "assistant",
+      "content": "Let me look that up.\n[tool call lookup_order] {\"order_id\": \"A-1009\"}"
+     }
+    ],
+    "input_text": "Where is order A-1009?",
+    "output_text": "Let me look that up.\n[tool call lookup_order] {\"order_id\": \"A-1009\"}"
+   }
+  },
+  {
+   "span_id": "c3d2e1f0a9b8c7d6",
+   "parent_span_id": "00f067aa0ba902b7",
+   "name": "execute_tool lookup_order",
+   "kind": "internal",
+   "status": "unset",
+   "status_message": "",
+   "service": "support-agent",
+   "scope": "opentelemetry.instrumentation.anthropic",
+   "genai": {
+    "operation": "execute_tool",
+    "provider": "",
+    "request_model": "",
+    "response_model": "",
+    "input_tokens": null,
+    "output_tokens": null,
+    "finish_reasons": [],
+    "system": [],
+    "input_messages": [],
+    "output_messages": [],
+    "input_text": null,
+    "output_text": null
+   }
+  },
+  {
+   "span_id": "d4c3b2a1f0e9d8c7",
+   "parent_span_id": "00f067aa0ba902b7",
+   "name": "chat claude-sonnet-5-5",
+   "kind": "client",
+   "status": "unset",
+   "status_message": "",
+   "service": "support-agent",
+   "scope": "opentelemetry.instrumentation.anthropic",
+   "genai": {
+    "operation": "chat",
+    "provider": "anthropic",
+    "request_model": "claude-sonnet-5-5",
+    "response_model": "claude-sonnet-5-5",
+    "input_tokens": 501,
+    "output_tokens": 19,
+    "finish_reasons": [
+     "end_turn"
+    ],
+    "system": [
+     {
+      "role": "system",
+      "content": "You answer questions about orders. Use tools to look orders up."
+     }
+    ],
+    "input_messages": [
+     {
+      "role": "user",
+      "content": "Where is order A-1009?"
+     },
+     {
+      "role": "assistant",
+      "content": "Let me look that up.\n[tool call lookup_order] {\"order_id\": \"A-1009\"}"
+     },
+     {
+      "role": "tool",
+      "content": "[tool result toolu_01] {\"carrier\": \"DHL\", \"status\": \"shipped\"}"
+     }
+    ],
+    "output_messages": [
+     {
+      "role": "assistant",
+      "content": "Order A-1009 shipped yesterday with DHL."
+     }
+    ],
+    "input_text": "Where is order A-1009?",
+    "output_text": "Order A-1009 shipped yesterday with DHL."
+   }
+  }
+ ]
+}

@@ -19,18 +19,21 @@ from evalkit.db import make_engine, make_session_factory
 from evalkit.db.models import OnlineBudget, OnlineScore, TraceSpan
 from evalkit.online import (
     MICROS,
+    BudgetedProvider,
     BudgetLedger,
     OnlineConfig,
     OnlineEvaluator,
     OnlineScorer,
     Task,
     claim,
+    utc_day,
 )
 from evalkit.otlp import parse_export
 from evalkit.pricing import PriceBook
 from evalkit.providers.registry import ProviderRegistry
 from evalkit.redaction import Redactor
 from evalkit.traces import Ingestor, TraceConfig
+from tests import budget_calls as races
 from tests.fake_anthropic import FakeAnthropic, json_reply, message
 from tests.otlp_payloads import NOW, export, traffic
 
@@ -244,3 +247,55 @@ def test_four_workers_scoring_at_once_stay_within_the_budget(
         assert sum(r.cost_usd for r in found) == pytest.approx(spend.spent_micros / MICROS)
     finally:
         forget(sessions, [name], spans)
+
+
+def test_workers_with_mixed_outcomes_spend_exactly_what_they_cost(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Four workers, each with its own event loop and provider, share one
+    evaluator's budget on PostgreSQL row locks; a sampler reads the row
+    throughout. The SQLite version is in tests/test_budget_races.py."""
+    name = unique("pg_mixed")
+    budget = 0.004
+
+    def clock() -> float:
+        return NOW + 3600
+
+    ledger = BudgetLedger(sessions, clock)
+    texts = races.prompts(120)
+    shares = [texts[i::4] for i in range(4)]
+    outcomes: dict[str, str] = {}
+    sent: list[str] = []
+    barrier = threading.Barrier(4)
+
+    def worker(share: list[str]) -> None:
+        async def run() -> dict[str, str]:
+            inner = races.Mixed()
+            provider = BudgetedProvider(inner, ledger, races.evaluator(name, budget))
+            barrier.wait()
+            got = await races.call_all(provider, inner, share)
+            sent.extend(inner.sent)
+            return got
+
+        outcomes.update(asyncio.run(run()))
+
+    try:
+        day = utc_day(clock())
+        with races.Sampler(ledger, name, budget, day) as sampler:
+            threads = [threading.Thread(target=worker, args=(s,)) for s in shares]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        spend = ledger.spend(name, budget, day)
+        admitted = [t for t in texts if outcomes[t] != "refused"]
+        assert sorted(sent) == sorted(admitted)
+        assert 0 < len(admitted) < len(texts)
+        assert spend.reserved_micros == 0
+        assert spend.spent_micros == sum(races.expected_spend(t) for t in admitted)
+        assert (spend.calls, spend.refused) == (len(admitted), len(texts) - len(admitted))
+        assert spend.spent_micros <= spend.limit_micros
+        assert sampler.reads > 0
+        assert sampler.peak <= spend.limit_micros
+    finally:
+        forget(sessions, [name], [])

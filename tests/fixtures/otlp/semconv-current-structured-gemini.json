@@ -1,0 +1,467 @@
+{
+ "description": "Current conventions with messages as structured AnyValues (arrays of kvlists) rather than JSON strings, from an exporter that writes enum names, plain JSON numbers for 64-bit integers, a non-text part, and a failed call with an error status and no output.",
+ "request": {
+  "resourceSpans": [
+   {
+    "resource": {
+     "attributes": [
+      {
+       "key": "service.name",
+       "value": {
+        "stringValue": "travel-planner"
+       }
+      },
+      {
+       "key": "telemetry.sdk.name",
+       "value": {
+        "stringValue": "opentelemetry"
+       }
+      },
+      {
+       "key": "telemetry.sdk.language",
+       "value": {
+        "stringValue": "go"
+       }
+      }
+     ]
+    },
+    "scopeSpans": [
+     {
+      "scope": {
+       "name": "opentelemetry.instrumentation.google_genai",
+       "version": "0.3.0"
+      },
+      "spans": [
+       {
+        "traceId": "0af7651916cd43dd8448eb211c80319c",
+        "spanId": "aa11bb22cc33dd44",
+        "parentSpanId": "",
+        "name": "generate_content gemini-2.5-flash",
+        "kind": "SPAN_KIND_CLIENT",
+        "startTimeUnixNano": 1765800000000000000,
+        "endTimeUnixNano": 1765800001500000000,
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "generate_content"
+          }
+         },
+         {
+          "key": "gen_ai.provider.name",
+          "value": {
+           "stringValue": "gcp.gemini"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "gemini-2.5-flash"
+          }
+         },
+         {
+          "key": "gen_ai.response.model",
+          "value": {
+           "stringValue": "gemini-2.5-flash-001"
+          }
+         },
+         {
+          "key": "gen_ai.usage.input_tokens",
+          "value": {
+           "intValue": 1290
+          }
+         },
+         {
+          "key": "gen_ai.usage.output_tokens",
+          "value": {
+           "intValue": 240
+          }
+         },
+         {
+          "key": "gen_ai.response.finish_reasons",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "stringValue": "stop"
+             }
+            ]
+           }
+          }
+         },
+         {
+          "key": "gen_ai.input.messages",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "kvlistValue": {
+               "values": [
+                {
+                 "key": "role",
+                 "value": {
+                  "stringValue": "system"
+                 }
+                },
+                {
+                 "key": "parts",
+                 "value": {
+                  "arrayValue": {
+                   "values": [
+                    {
+                     "kvlistValue": {
+                      "values": [
+                       {
+                        "key": "type",
+                        "value": {
+                         "stringValue": "text"
+                        }
+                       },
+                       {
+                        "key": "content",
+                        "value": {
+                         "stringValue": "Plan short trips."
+                        }
+                       }
+                      ]
+                     }
+                    }
+                   ]
+                  }
+                 }
+                }
+               ]
+              }
+             },
+             {
+              "kvlistValue": {
+               "values": [
+                {
+                 "key": "role",
+                 "value": {
+                  "stringValue": "user"
+                 }
+                },
+                {
+                 "key": "parts",
+                 "value": {
+                  "arrayValue": {
+                   "values": [
+                    {
+                     "kvlistValue": {
+                      "values": [
+                       {
+                        "key": "type",
+                        "value": {
+                         "stringValue": "text"
+                        }
+                       },
+                       {
+                        "key": "content",
+                        "value": {
+                         "stringValue": "Two days in Kyoto in April?"
+                        }
+                       }
+                      ]
+                     }
+                    },
+                    {
+                     "kvlistValue": {
+                      "values": [
+                       {
+                        "key": "type",
+                        "value": {
+                         "stringValue": "image"
+                        }
+                       },
+                       {
+                        "key": "mime_type",
+                        "value": {
+                         "stringValue": "image/png"
+                        }
+                       }
+                      ]
+                     }
+                    }
+                   ]
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            ]
+           }
+          }
+         },
+         {
+          "key": "gen_ai.output.messages",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "kvlistValue": {
+               "values": [
+                {
+                 "key": "role",
+                 "value": {
+                  "stringValue": "assistant"
+                 }
+                },
+                {
+                 "key": "parts",
+                 "value": {
+                  "arrayValue": {
+                   "values": [
+                    {
+                     "kvlistValue": {
+                      "values": [
+                       {
+                        "key": "type",
+                        "value": {
+                         "stringValue": "text"
+                        }
+                       },
+                       {
+                        "key": "content",
+                        "value": {
+                         "stringValue": "Day 1: Fushimi Inari at dawn, then Gion."
+                        }
+                       }
+                      ]
+                     }
+                    },
+                    {
+                     "kvlistValue": {
+                      "values": [
+                       {
+                        "key": "type",
+                        "value": {
+                         "stringValue": "text"
+                        }
+                       },
+                       {
+                        "key": "content",
+                        "value": {
+                         "stringValue": "Day 2: Arashiyama and the bamboo grove."
+                        }
+                       }
+                      ]
+                     }
+                    }
+                   ]
+                  }
+                 }
+                },
+                {
+                 "key": "finish_reason",
+                 "value": {
+                  "stringValue": "stop"
+                 }
+                }
+               ]
+              }
+             }
+            ]
+           }
+          }
+         }
+        ],
+        "droppedAttributesCount": 0,
+        "events": [],
+        "droppedEventsCount": 0,
+        "links": [],
+        "droppedLinksCount": 0,
+        "status": {},
+        "flags": 769
+       },
+       {
+        "traceId": "0af7651916cd43dd8448eb211c80319c",
+        "spanId": "ee55ff6600770088",
+        "parentSpanId": "",
+        "name": "generate_content gemini-2.5-pro",
+        "kind": "SPAN_KIND_CLIENT",
+        "startTimeUnixNano": "1765800001600000000",
+        "endTimeUnixNano": "1765800001680000000",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "generate_content"
+          }
+         },
+         {
+          "key": "gen_ai.provider.name",
+          "value": {
+           "stringValue": "gcp.gemini"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "gemini-2.5-pro"
+          }
+         },
+         {
+          "key": "error.type",
+          "value": {
+           "stringValue": "429"
+          }
+         },
+         {
+          "key": "gen_ai.input.messages",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "kvlistValue": {
+               "values": [
+                {
+                 "key": "role",
+                 "value": {
+                  "stringValue": "user"
+                 }
+                },
+                {
+                 "key": "parts",
+                 "value": {
+                  "arrayValue": {
+                   "values": [
+                    {
+                     "kvlistValue": {
+                      "values": [
+                       {
+                        "key": "type",
+                        "value": {
+                         "stringValue": "text"
+                        }
+                       },
+                       {
+                        "key": "content",
+                        "value": {
+                         "stringValue": "Two days in Kyoto in April?"
+                        }
+                       }
+                      ]
+                     }
+                    },
+                    {
+                     "kvlistValue": {
+                      "values": [
+                       {
+                        "key": "type",
+                        "value": {
+                         "stringValue": "image"
+                        }
+                       },
+                       {
+                        "key": "mime_type",
+                        "value": {
+                         "stringValue": "image/png"
+                        }
+                       }
+                      ]
+                     }
+                    }
+                   ]
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            ]
+           }
+          }
+         }
+        ],
+        "droppedAttributesCount": 0,
+        "events": [],
+        "droppedEventsCount": 0,
+        "links": [],
+        "droppedLinksCount": 0,
+        "status": {
+         "code": "STATUS_CODE_ERROR",
+         "message": "429 RESOURCE_EXHAUSTED"
+        },
+        "flags": 769
+       }
+      ]
+     }
+    ],
+    "schemaUrl": "https://opentelemetry.io/schemas/1.37.0"
+   }
+  ]
+ },
+ "expected": [
+  {
+   "span_id": "aa11bb22cc33dd44",
+   "parent_span_id": null,
+   "name": "generate_content gemini-2.5-flash",
+   "kind": "client",
+   "status": "unset",
+   "status_message": "",
+   "service": "travel-planner",
+   "scope": "opentelemetry.instrumentation.google_genai",
+   "genai": {
+    "operation": "generate_content",
+    "provider": "gcp.gemini",
+    "request_model": "gemini-2.5-flash",
+    "response_model": "gemini-2.5-flash-001",
+    "input_tokens": 1290,
+    "output_tokens": 240,
+    "finish_reasons": [
+     "stop"
+    ],
+    "system": [],
+    "input_messages": [
+     {
+      "role": "system",
+      "content": "Plan short trips."
+     },
+     {
+      "role": "user",
+      "content": "Two days in Kyoto in April?\n[image]"
+     }
+    ],
+    "output_messages": [
+     {
+      "role": "assistant",
+      "content": "Day 1: Fushimi Inari at dawn, then Gion.\nDay 2: Arashiyama and the bamboo grove."
+     }
+    ],
+    "input_text": "Two days in Kyoto in April?\n[image]",
+    "output_text": "Day 1: Fushimi Inari at dawn, then Gion.\nDay 2: Arashiyama and the bamboo grove."
+   }
+  },
+  {
+   "span_id": "ee55ff6600770088",
+   "parent_span_id": null,
+   "name": "generate_content gemini-2.5-pro",
+   "kind": "client",
+   "status": "error",
+   "status_message": "429 RESOURCE_EXHAUSTED",
+   "service": "travel-planner",
+   "scope": "opentelemetry.instrumentation.google_genai",
+   "genai": {
+    "operation": "generate_content",
+    "provider": "gcp.gemini",
+    "request_model": "gemini-2.5-pro",
+    "response_model": "",
+    "input_tokens": null,
+    "output_tokens": null,
+    "finish_reasons": [],
+    "system": [],
+    "input_messages": [
+     {
+      "role": "user",
+      "content": "Two days in Kyoto in April?\n[image]"
+     }
+    ],
+    "output_messages": [],
+    "input_text": "Two days in Kyoto in April?\n[image]",
+    "output_text": null
+   }
+  }
+ ]
+}

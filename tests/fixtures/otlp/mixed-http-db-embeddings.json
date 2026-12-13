@@ -1,0 +1,276 @@
+{
+ "description": "Two resources in one request: an HTTP server span and a database span with a link from one service (no GenAI attributes), and an embeddings call from another (usage but no messages). Span indexes in rejections count across resources.",
+ "request": {
+  "resourceSpans": [
+   {
+    "resource": {
+     "attributes": [
+      {
+       "key": "service.name",
+       "value": {
+        "stringValue": "search-api"
+       }
+      },
+      {
+       "key": "telemetry.sdk.name",
+       "value": {
+        "stringValue": "opentelemetry"
+       }
+      }
+     ]
+    },
+    "scopeSpans": [
+     {
+      "scope": {
+       "name": "opentelemetry.instrumentation.fastapi",
+       "version": "0.52b0"
+      },
+      "spans": [
+       {
+        "traceId": "e0d1c2b3a4958677685940312a1b0c0d",
+        "spanId": "aaaaaaaaaaaaaaa1",
+        "parentSpanId": "",
+        "name": "POST /search",
+        "kind": 2,
+        "startTimeUnixNano": "1765800000000000000",
+        "endTimeUnixNano": "1765800000300000000",
+        "attributes": [
+         {
+          "key": "http.request.method",
+          "value": {
+           "stringValue": "POST"
+          }
+         },
+         {
+          "key": "http.route",
+          "value": {
+           "stringValue": "/search"
+          }
+         },
+         {
+          "key": "http.response.status_code",
+          "value": {
+           "intValue": "200"
+          }
+         },
+         {
+          "key": "url.scheme",
+          "value": {
+           "stringValue": "https"
+          }
+         },
+         {
+          "key": "server.port",
+          "value": {
+           "intValue": "443"
+          }
+         }
+        ],
+        "droppedAttributesCount": 0,
+        "events": [],
+        "droppedEventsCount": 0,
+        "links": [],
+        "droppedLinksCount": 0,
+        "status": {},
+        "flags": 769
+       },
+       {
+        "traceId": "e0d1c2b3a4958677685940312a1b0c0d",
+        "spanId": "aaaaaaaaaaaaaaa2",
+        "parentSpanId": "aaaaaaaaaaaaaaa1",
+        "name": "SELECT docs",
+        "kind": 3,
+        "startTimeUnixNano": "1765800000200000000",
+        "endTimeUnixNano": "1765800000240000000",
+        "attributes": [
+         {
+          "key": "db.system.name",
+          "value": {
+           "stringValue": "postgresql"
+          }
+         },
+         {
+          "key": "db.operation.name",
+          "value": {
+           "stringValue": "SELECT"
+          }
+         },
+         {
+          "key": "db.collection.name",
+          "value": {
+           "stringValue": "docs"
+          }
+         }
+        ],
+        "droppedAttributesCount": 0,
+        "events": [],
+        "droppedEventsCount": 0,
+        "links": [
+         {
+          "traceId": "11111111111111111111111111111111",
+          "spanId": "2222222222222222",
+          "attributes": [
+           {
+            "key": "link.reason",
+            "value": {
+             "stringValue": "batch"
+            }
+           }
+          ]
+         }
+        ],
+        "droppedLinksCount": 0,
+        "status": {},
+        "flags": 769
+       }
+      ]
+     }
+    ],
+    "schemaUrl": "https://opentelemetry.io/schemas/1.37.0"
+   },
+   {
+    "resource": {
+     "attributes": [
+      {
+       "key": "service.name",
+       "value": {
+        "stringValue": "embedder"
+       }
+      },
+      {
+       "key": "telemetry.sdk.name",
+       "value": {
+        "stringValue": "opentelemetry"
+       }
+      }
+     ]
+    },
+    "scopeSpans": [
+     {
+      "scope": {
+       "name": "opentelemetry.instrumentation.openai_v2",
+       "version": "2.1b0"
+      },
+      "spans": [
+       {
+        "traceId": "e0d1c2b3a4958677685940312a1b0c0d",
+        "spanId": "aaaaaaaaaaaaaaa3",
+        "parentSpanId": "aaaaaaaaaaaaaaa1",
+        "name": "embeddings text-embedding-3-small",
+        "kind": 3,
+        "startTimeUnixNano": "1765800000020000000",
+        "endTimeUnixNano": "1765800000170000000",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "embeddings"
+          }
+         },
+         {
+          "key": "gen_ai.provider.name",
+          "value": {
+           "stringValue": "openai"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "text-embedding-3-small"
+          }
+         },
+         {
+          "key": "gen_ai.response.model",
+          "value": {
+           "stringValue": "text-embedding-3-small"
+          }
+         },
+         {
+          "key": "gen_ai.usage.input_tokens",
+          "value": {
+           "intValue": "9"
+          }
+         },
+         {
+          "key": "gen_ai.embeddings.dimension.count",
+          "value": {
+           "intValue": "1536"
+          }
+         },
+         {
+          "key": "gen_ai.request.encoding_formats",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "stringValue": "float"
+             }
+            ]
+           }
+          }
+         }
+        ],
+        "droppedAttributesCount": 0,
+        "events": [],
+        "droppedEventsCount": 0,
+        "links": [],
+        "droppedLinksCount": 0,
+        "status": {},
+        "flags": 769
+       }
+      ]
+     }
+    ],
+    "schemaUrl": "https://opentelemetry.io/schemas/1.37.0"
+   }
+  ]
+ },
+ "expected": [
+  {
+   "span_id": "aaaaaaaaaaaaaaa1",
+   "parent_span_id": null,
+   "name": "POST /search",
+   "kind": "server",
+   "status": "unset",
+   "status_message": "",
+   "service": "search-api",
+   "scope": "opentelemetry.instrumentation.fastapi",
+   "genai": null
+  },
+  {
+   "span_id": "aaaaaaaaaaaaaaa2",
+   "parent_span_id": "aaaaaaaaaaaaaaa1",
+   "name": "SELECT docs",
+   "kind": "client",
+   "status": "unset",
+   "status_message": "",
+   "service": "search-api",
+   "scope": "opentelemetry.instrumentation.fastapi",
+   "genai": null
+  },
+  {
+   "span_id": "aaaaaaaaaaaaaaa3",
+   "parent_span_id": "aaaaaaaaaaaaaaa1",
+   "name": "embeddings text-embedding-3-small",
+   "kind": "client",
+   "status": "unset",
+   "status_message": "",
+   "service": "embedder",
+   "scope": "opentelemetry.instrumentation.openai_v2",
+   "genai": {
+    "operation": "embeddings",
+    "provider": "openai",
+    "request_model": "text-embedding-3-small",
+    "response_model": "text-embedding-3-small",
+    "input_tokens": 9,
+    "output_tokens": null,
+    "finish_reasons": [],
+    "system": [],
+    "input_messages": [],
+    "output_messages": [],
+    "input_text": null,
+    "output_text": null
+   }
+  }
+ ]
+}

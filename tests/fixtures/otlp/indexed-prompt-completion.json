@@ -1,0 +1,358 @@
+{
+ "description": "Indexed gen_ai.prompt.<i>.role/content and gen_ai.completion.<i>.* attributes with the older usage names, in no particular order and past index 9, under a workflow span that carries no GenAI attributes at all.",
+ "request": {
+  "resourceSpans": [
+   {
+    "resource": {
+     "attributes": [
+      {
+       "key": "service.name",
+       "value": {
+        "stringValue": "tutor"
+       }
+      },
+      {
+       "key": "telemetry.sdk.name",
+       "value": {
+        "stringValue": "opentelemetry"
+       }
+      }
+     ]
+    },
+    "scopeSpans": [
+     {
+      "scope": {
+       "name": "opentelemetry.instrumentation.anthropic",
+       "version": "0.40.0"
+      },
+      "spans": [
+       {
+        "traceId": "9a1f3c5e7b9d1f3a5c7e9b1d3f5a7c9e",
+        "spanId": "0102030405060708",
+        "parentSpanId": "",
+        "name": "tutor.workflow",
+        "kind": 1,
+        "startTimeUnixNano": "1765800000000000000",
+        "endTimeUnixNano": "1765800001200000000",
+        "attributes": [
+         {
+          "key": "traceloop.span.kind",
+          "value": {
+           "stringValue": "workflow"
+          }
+         },
+         {
+          "key": "traceloop.workflow.name",
+          "value": {
+           "stringValue": "tutor"
+          }
+         }
+        ],
+        "droppedAttributesCount": 0,
+        "events": [],
+        "droppedEventsCount": 0,
+        "links": [],
+        "droppedLinksCount": 0,
+        "status": {},
+        "flags": 769
+       },
+       {
+        "traceId": "9a1f3c5e7b9d1f3a5c7e9b1d3f5a7c9e",
+        "spanId": "1112131415161718",
+        "parentSpanId": "0102030405060708",
+        "name": "anthropic.chat",
+        "kind": 3,
+        "startTimeUnixNano": "1765800000005000000",
+        "endTimeUnixNano": "1765800001105000000",
+        "attributes": [
+         {
+          "key": "gen_ai.completion.0.role",
+          "value": {
+           "stringValue": "assistant"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.0.role",
+          "value": {
+           "stringValue": "system"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.1.role",
+          "value": {
+           "stringValue": "user"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.2.role",
+          "value": {
+           "stringValue": "assistant"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.3.role",
+          "value": {
+           "stringValue": "user"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.4.role",
+          "value": {
+           "stringValue": "assistant"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.5.role",
+          "value": {
+           "stringValue": "user"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.6.role",
+          "value": {
+           "stringValue": "assistant"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.7.role",
+          "value": {
+           "stringValue": "user"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.8.role",
+          "value": {
+           "stringValue": "assistant"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.9.role",
+          "value": {
+           "stringValue": "user"
+          }
+         },
+         {
+          "key": "llm.request.type",
+          "value": {
+           "stringValue": "chat"
+          }
+         },
+         {
+          "key": "gen_ai.response.model",
+          "value": {
+           "stringValue": "claude-haiku-5-5"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "claude-haiku-5-5"
+          }
+         },
+         {
+          "key": "gen_ai.system",
+          "value": {
+           "stringValue": "Anthropic"
+          }
+         },
+         {
+          "key": "gen_ai.completion.0.finish_reason",
+          "value": {
+           "stringValue": "end_turn"
+          }
+         },
+         {
+          "key": "llm.usage.total_tokens",
+          "value": {
+           "intValue": "110"
+          }
+         },
+         {
+          "key": "gen_ai.usage.completion_tokens",
+          "value": {
+           "intValue": "14"
+          }
+         },
+         {
+          "key": "gen_ai.usage.prompt_tokens",
+          "value": {
+           "intValue": "96"
+          }
+         },
+         {
+          "key": "gen_ai.completion.0.content",
+          "value": {
+           "stringValue": "169: 13 x 13 = 130 + 39."
+          }
+         },
+         {
+          "key": "gen_ai.prompt.0.content",
+          "value": {
+           "stringValue": "You are a patient maths tutor."
+          }
+         },
+         {
+          "key": "gen_ai.prompt.10.content",
+          "value": {
+           "stringValue": "Show the working."
+          }
+         },
+         {
+          "key": "gen_ai.prompt.1.content",
+          "value": {
+           "stringValue": "What is 7 x 8?"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.2.content",
+          "value": {
+           "stringValue": "56."
+          }
+         },
+         {
+          "key": "gen_ai.prompt.3.content",
+          "value": {
+           "stringValue": "And 7 x 9?"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.4.content",
+          "value": {
+           "stringValue": "63."
+          }
+         },
+         {
+          "key": "gen_ai.prompt.5.content",
+          "value": {
+           "stringValue": "Why?"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.6.content",
+          "value": {
+           "stringValue": "Because 7 x 9 is 7 x 8 plus 7."
+          }
+         },
+         {
+          "key": "gen_ai.prompt.7.content",
+          "value": {
+           "stringValue": "And 12 x 12?"
+          }
+         },
+         {
+          "key": "gen_ai.prompt.8.content",
+          "value": {
+           "stringValue": "144."
+          }
+         },
+         {
+          "key": "gen_ai.prompt.9.content",
+          "value": {
+           "stringValue": "Thanks. One more: 13 x 13?"
+          }
+         }
+        ],
+        "droppedAttributesCount": 0,
+        "events": [],
+        "droppedEventsCount": 0,
+        "links": [],
+        "droppedLinksCount": 0,
+        "status": {},
+        "flags": 769
+       }
+      ]
+     }
+    ],
+    "schemaUrl": "https://opentelemetry.io/schemas/1.37.0"
+   }
+  ]
+ },
+ "expected": [
+  {
+   "span_id": "0102030405060708",
+   "parent_span_id": null,
+   "name": "tutor.workflow",
+   "kind": "internal",
+   "status": "unset",
+   "status_message": "",
+   "service": "tutor",
+   "scope": "opentelemetry.instrumentation.anthropic",
+   "genai": null
+  },
+  {
+   "span_id": "1112131415161718",
+   "parent_span_id": "0102030405060708",
+   "name": "anthropic.chat",
+   "kind": "client",
+   "status": "unset",
+   "status_message": "",
+   "service": "tutor",
+   "scope": "opentelemetry.instrumentation.anthropic",
+   "genai": {
+    "operation": "",
+    "provider": "Anthropic",
+    "request_model": "claude-haiku-5-5",
+    "response_model": "claude-haiku-5-5",
+    "input_tokens": 96,
+    "output_tokens": 14,
+    "finish_reasons": [],
+    "system": [
+     {
+      "role": "system",
+      "content": "You are a patient maths tutor."
+     }
+    ],
+    "input_messages": [
+     {
+      "role": "user",
+      "content": "What is 7 x 8?"
+     },
+     {
+      "role": "assistant",
+      "content": "56."
+     },
+     {
+      "role": "user",
+      "content": "And 7 x 9?"
+     },
+     {
+      "role": "assistant",
+      "content": "63."
+     },
+     {
+      "role": "user",
+      "content": "Why?"
+     },
+     {
+      "role": "assistant",
+      "content": "Because 7 x 9 is 7 x 8 plus 7."
+     },
+     {
+      "role": "user",
+      "content": "And 12 x 12?"
+     },
+     {
+      "role": "assistant",
+      "content": "144."
+     },
+     {
+      "role": "user",
+      "content": "Thanks. One more: 13 x 13?"
+     },
+     {
+      "role": "user",
+      "content": "Show the working."
+     }
+    ],
+    "output_messages": [
+     {
+      "role": "assistant",
+      "content": "169: 13 x 13 = 130 + 39."
+     }
+    ],
+    "input_text": "Show the working.",
+    "output_text": "169: 13 x 13 = 130 + 39."
+   }
+  }
+ ]
+}

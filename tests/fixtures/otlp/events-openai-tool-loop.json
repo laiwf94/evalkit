@@ -1,0 +1,570 @@
+{
+ "description": "The per-message span events of the conventions before 1.37 (gen_ai.system.message, gen_ai.user.message, gen_ai.assistant.message, gen_ai.tool.message, gen_ai.choice) with gen_ai.system instead of gen_ai.provider.name and OpenAI-shaped tool calls.",
+ "request": {
+  "resourceSpans": [
+   {
+    "resource": {
+     "attributes": [
+      {
+       "key": "service.name",
+       "value": {
+        "stringValue": "weather-bot"
+       }
+      },
+      {
+       "key": "telemetry.sdk.name",
+       "value": {
+        "stringValue": "opentelemetry"
+       }
+      }
+     ]
+    },
+    "scopeSpans": [
+     {
+      "scope": {
+       "name": "opentelemetry.instrumentation.openai_v2",
+       "version": "2.1b0"
+      },
+      "spans": [
+       {
+        "traceId": "5b8efff798038103d269b633813fc60c",
+        "spanId": "1111222233334444",
+        "parentSpanId": "",
+        "name": "chat gpt-4o-mini",
+        "kind": 3,
+        "startTimeUnixNano": "1765800000000000000",
+        "endTimeUnixNano": "1765800000700000000",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "chat"
+          }
+         },
+         {
+          "key": "gen_ai.system",
+          "value": {
+           "stringValue": "openai"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "gpt-4o-mini"
+          }
+         },
+         {
+          "key": "gen_ai.response.model",
+          "value": {
+           "stringValue": "gpt-4o-mini-2024-07-18"
+          }
+         },
+         {
+          "key": "server.address",
+          "value": {
+           "stringValue": "api.openai.com"
+          }
+         },
+         {
+          "key": "gen_ai.usage.input_tokens",
+          "value": {
+           "intValue": "85"
+          }
+         },
+         {
+          "key": "gen_ai.usage.output_tokens",
+          "value": {
+           "intValue": "17"
+          }
+         },
+         {
+          "key": "gen_ai.response.finish_reasons",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "stringValue": "tool_calls"
+             }
+            ]
+           }
+          }
+         }
+        ],
+        "droppedAttributesCount": 0,
+        "events": [
+         {
+          "timeUnixNano": "1765800000000000000",
+          "name": "gen_ai.system.message",
+          "attributes": [
+           {
+            "key": "gen_ai.system",
+            "value": {
+             "stringValue": "openai"
+            }
+           },
+           {
+            "key": "content",
+            "value": {
+             "stringValue": "Answer in one sentence."
+            }
+           }
+          ],
+          "droppedAttributesCount": 0
+         },
+         {
+          "timeUnixNano": "1765800000001000000",
+          "name": "gen_ai.user.message",
+          "attributes": [
+           {
+            "key": "gen_ai.system",
+            "value": {
+             "stringValue": "openai"
+            }
+           },
+           {
+            "key": "content",
+            "value": {
+             "stringValue": "Is it cold in Oslo?"
+            }
+           }
+          ],
+          "droppedAttributesCount": 0
+         },
+         {
+          "timeUnixNano": "1765800000002000000",
+          "name": "gen_ai.choice",
+          "attributes": [
+           {
+            "key": "gen_ai.system",
+            "value": {
+             "stringValue": "openai"
+            }
+           },
+           {
+            "key": "index",
+            "value": {
+             "intValue": "0"
+            }
+           },
+           {
+            "key": "finish_reason",
+            "value": {
+             "stringValue": "tool_calls"
+            }
+           },
+           {
+            "key": "message",
+            "value": {
+             "kvlistValue": {
+              "values": [
+               {
+                "key": "role",
+                "value": {
+                 "stringValue": "assistant"
+                }
+               },
+               {
+                "key": "tool_calls",
+                "value": {
+                 "arrayValue": {
+                  "values": [
+                   {
+                    "kvlistValue": {
+                     "values": [
+                      {
+                       "key": "id",
+                       "value": {
+                        "stringValue": "call_Q1"
+                       }
+                      },
+                      {
+                       "key": "type",
+                       "value": {
+                        "stringValue": "function"
+                       }
+                      },
+                      {
+                       "key": "function",
+                       "value": {
+                        "kvlistValue": {
+                         "values": [
+                          {
+                           "key": "name",
+                           "value": {
+                            "stringValue": "get_weather"
+                           }
+                          },
+                          {
+                           "key": "arguments",
+                           "value": {
+                            "stringValue": "{\"city\":\"Oslo\"}"
+                           }
+                          }
+                         ]
+                        }
+                       }
+                      }
+                     ]
+                    }
+                   }
+                  ]
+                 }
+                }
+               }
+              ]
+             }
+            }
+           }
+          ],
+          "droppedAttributesCount": 0
+         }
+        ],
+        "droppedEventsCount": 0,
+        "links": [],
+        "droppedLinksCount": 0,
+        "status": {},
+        "flags": 769
+       },
+       {
+        "traceId": "5b8efff798038103d269b633813fc60c",
+        "spanId": "5555666677778888",
+        "parentSpanId": "",
+        "name": "chat gpt-4o-mini",
+        "kind": 3,
+        "startTimeUnixNano": "1765800000800000000",
+        "endTimeUnixNano": "1765800001300000000",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "chat"
+          }
+         },
+         {
+          "key": "gen_ai.system",
+          "value": {
+           "stringValue": "openai"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "gpt-4o-mini"
+          }
+         },
+         {
+          "key": "gen_ai.response.model",
+          "value": {
+           "stringValue": "gpt-4o-mini-2024-07-18"
+          }
+         },
+         {
+          "key": "server.address",
+          "value": {
+           "stringValue": "api.openai.com"
+          }
+         },
+         {
+          "key": "gen_ai.usage.input_tokens",
+          "value": {
+           "intValue": "120"
+          }
+         },
+         {
+          "key": "gen_ai.usage.output_tokens",
+          "value": {
+           "intValue": "11"
+          }
+         },
+         {
+          "key": "gen_ai.response.finish_reasons",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "stringValue": "stop"
+             }
+            ]
+           }
+          }
+         }
+        ],
+        "droppedAttributesCount": 0,
+        "events": [
+         {
+          "timeUnixNano": "1765800000800000000",
+          "name": "gen_ai.system.message",
+          "attributes": [
+           {
+            "key": "gen_ai.system",
+            "value": {
+             "stringValue": "openai"
+            }
+           },
+           {
+            "key": "content",
+            "value": {
+             "stringValue": "Answer in one sentence."
+            }
+           }
+          ],
+          "droppedAttributesCount": 0
+         },
+         {
+          "timeUnixNano": "1765800000801000000",
+          "name": "gen_ai.user.message",
+          "attributes": [
+           {
+            "key": "gen_ai.system",
+            "value": {
+             "stringValue": "openai"
+            }
+           },
+           {
+            "key": "content",
+            "value": {
+             "stringValue": "Is it cold in Oslo?"
+            }
+           }
+          ],
+          "droppedAttributesCount": 0
+         },
+         {
+          "timeUnixNano": "1765800000802000000",
+          "name": "gen_ai.assistant.message",
+          "attributes": [
+           {
+            "key": "gen_ai.system",
+            "value": {
+             "stringValue": "openai"
+            }
+           },
+           {
+            "key": "tool_calls",
+            "value": {
+             "arrayValue": {
+              "values": [
+               {
+                "kvlistValue": {
+                 "values": [
+                  {
+                   "key": "id",
+                   "value": {
+                    "stringValue": "call_Q1"
+                   }
+                  },
+                  {
+                   "key": "type",
+                   "value": {
+                    "stringValue": "function"
+                   }
+                  },
+                  {
+                   "key": "function",
+                   "value": {
+                    "kvlistValue": {
+                     "values": [
+                      {
+                       "key": "name",
+                       "value": {
+                        "stringValue": "get_weather"
+                       }
+                      },
+                      {
+                       "key": "arguments",
+                       "value": {
+                        "stringValue": "{\"city\":\"Oslo\"}"
+                       }
+                      }
+                     ]
+                    }
+                   }
+                  }
+                 ]
+                }
+               }
+              ]
+             }
+            }
+           }
+          ],
+          "droppedAttributesCount": 0
+         },
+         {
+          "timeUnixNano": "1765800000803000000",
+          "name": "gen_ai.tool.message",
+          "attributes": [
+           {
+            "key": "gen_ai.system",
+            "value": {
+             "stringValue": "openai"
+            }
+           },
+           {
+            "key": "id",
+            "value": {
+             "stringValue": "call_Q1"
+            }
+           },
+           {
+            "key": "content",
+            "value": {
+             "stringValue": "{\"temp_c\": 4}"
+            }
+           }
+          ],
+          "droppedAttributesCount": 0
+         },
+         {
+          "timeUnixNano": "1765800000804000000",
+          "name": "gen_ai.choice",
+          "attributes": [
+           {
+            "key": "gen_ai.system",
+            "value": {
+             "stringValue": "openai"
+            }
+           },
+           {
+            "key": "index",
+            "value": {
+             "intValue": "0"
+            }
+           },
+           {
+            "key": "finish_reason",
+            "value": {
+             "stringValue": "stop"
+            }
+           },
+           {
+            "key": "message",
+            "value": {
+             "kvlistValue": {
+              "values": [
+               {
+                "key": "role",
+                "value": {
+                 "stringValue": "assistant"
+                }
+               },
+               {
+                "key": "content",
+                "value": {
+                 "stringValue": "Yes, it is 4 °C in Oslo."
+                }
+               }
+              ]
+             }
+            }
+           }
+          ],
+          "droppedAttributesCount": 0
+         }
+        ],
+        "droppedEventsCount": 0,
+        "links": [],
+        "droppedLinksCount": 0,
+        "status": {},
+        "flags": 769
+       }
+      ]
+     }
+    ],
+    "schemaUrl": "https://opentelemetry.io/schemas/1.37.0"
+   }
+  ]
+ },
+ "expected": [
+  {
+   "span_id": "1111222233334444",
+   "parent_span_id": null,
+   "name": "chat gpt-4o-mini",
+   "kind": "client",
+   "status": "unset",
+   "status_message": "",
+   "service": "weather-bot",
+   "scope": "opentelemetry.instrumentation.openai_v2",
+   "genai": {
+    "operation": "chat",
+    "provider": "openai",
+    "request_model": "gpt-4o-mini",
+    "response_model": "gpt-4o-mini-2024-07-18",
+    "input_tokens": 85,
+    "output_tokens": 17,
+    "finish_reasons": [
+     "tool_calls"
+    ],
+    "system": [
+     {
+      "role": "system",
+      "content": "Answer in one sentence."
+     }
+    ],
+    "input_messages": [
+     {
+      "role": "user",
+      "content": "Is it cold in Oslo?"
+     }
+    ],
+    "output_messages": [
+     {
+      "role": "assistant",
+      "content": "[tool call get_weather] {\"city\":\"Oslo\"}"
+     }
+    ],
+    "input_text": "Is it cold in Oslo?",
+    "output_text": "[tool call get_weather] {\"city\":\"Oslo\"}"
+   }
+  },
+  {
+   "span_id": "5555666677778888",
+   "parent_span_id": null,
+   "name": "chat gpt-4o-mini",
+   "kind": "client",
+   "status": "unset",
+   "status_message": "",
+   "service": "weather-bot",
+   "scope": "opentelemetry.instrumentation.openai_v2",
+   "genai": {
+    "operation": "chat",
+    "provider": "openai",
+    "request_model": "gpt-4o-mini",
+    "response_model": "gpt-4o-mini-2024-07-18",
+    "input_tokens": 120,
+    "output_tokens": 11,
+    "finish_reasons": [
+     "stop"
+    ],
+    "system": [
+     {
+      "role": "system",
+      "content": "Answer in one sentence."
+     }
+    ],
+    "input_messages": [
+     {
+      "role": "user",
+      "content": "Is it cold in Oslo?"
+     },
+     {
+      "role": "assistant",
+      "content": "[tool call get_weather] {\"city\":\"Oslo\"}"
+     },
+     {
+      "role": "tool",
+      "content": "{\"temp_c\": 4}"
+     }
+    ],
+    "output_messages": [
+     {
+      "role": "assistant",
+      "content": "Yes, it is 4 °C in Oslo."
+     }
+    ],
+    "input_text": "Is it cold in Oslo?",
+    "output_text": "Yes, it is 4 °C in Oslo."
+   }
+  }
+ ]
+}
