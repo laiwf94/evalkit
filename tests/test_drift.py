@@ -4,6 +4,7 @@ leases, and the alerts they raise and resolve, end to end through webhooks."""
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import math
 import random
@@ -75,6 +76,8 @@ def score_monitor(**kw: Any) -> dict[str, Any]:
         "name": "helpful_drop",
         "evaluator": "helpful",
         "min_samples": 20,
+        # A day of hourly windows keeps these histories short; the default is 72.
+        "baseline_windows": 24,
         "webhooks": ["oncall"],
         **kw,
     }
@@ -388,7 +391,11 @@ async def test_a_planted_quality_drop_raises_one_signed_alert_and_resolves(
     assert [r.start.replace(tzinfo=UTC) for r in rows] == [at_hour(h) for h in range(24, 48)]
     assert [r.status for r in rows[:6]] == ["learning"] * 6
     assert all(r.status == "ok" for r in rows[6:12])
-    assert all(r.baseline for r in rows[:12])
+    assert all(r.baseline for r in rows[:6])
+    # In control, a window joins the baseline exactly when the sums were at
+    # zero before it.
+    for before, after in itertools.pairwise(rows[5:12]):
+        assert after.baseline == (before.cusum_hi == 0 and before.cusum_lo == 0)
     first_alarm = next(i for i, r in enumerate(rows) if r.status == "alarm")
     # Hour 36 is the first bad window; the sum passes h on the second.
     assert first_alarm == 13

@@ -486,7 +486,12 @@ product from week 5 (#26).
   back in control. `evalkit drift status|reset` and `evalkit alerts
   list|resolve|silence|silences|unsilence`; silences hold notifications for
   matching monitors. `evalkit.alerts.verify_signature` is the receiver's
-  check. HTTP targets' address pinning is now a shared function.
+  check. HTTP targets' address pinning is now a shared function. A window
+  joins the baseline only when the CUSUM was at zero before it, and the
+  baseline holds 72 windows by default (`baseline_windows`), so a drop of one
+  window standard deviation no longer drifts into its own reference: nine in
+  ten are caught within 30 windows (median 8), at 1.3 to 2.4 false alarms per
+  1,000 stationary windows (#98).
 - **Trace promotion** (`src/evalkit/promote.py`, `evalkit promote`,
   `POST /v1/promotions`): a filter language (comparisons, `~`, `^=`, `in`,
   `has`, `not`/`and`/`or`) over span columns, attributes and online scores,

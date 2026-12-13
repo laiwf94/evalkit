@@ -2412,10 +2412,46 @@ by start time within the day partitions they touch; the sample is the
 chosen while streaming the keys, so it is uniform, the same on every run,
 and only the chosen texts are read and embedded (through the embedding cache).
 
-**The baseline** is the latest 24 windows that were in control. Windows
-during an alarm, and windows more than `h` off on their own, are left out,
-so a drop never becomes the reference it is measured against; under no drift
-a window that far off is too rare for leaving it out to bias the mean.
+**The baseline** is the latest 72 windows that were in control. A window
+joins it only when both sums were at zero before it; windows during an alarm,
+and windows more than `h` off on their own, are left out too. So a drop never
+becomes the reference it is measured against, not even a drop of one
+standard deviation whose windows look ordinary one at a time. Under no drift
+a window is independent of the detector's state before it, so choosing by
+that state does not bias the mean, and a window more than `h` off is too rare
+for leaving it out to matter.
+
+Why 72 and not 24 (#98). The old rule kept every in-control window within
+`h`, and a one-sd drop (z near -1, far inside `h = 5`) joined the baseline
+while the CUSUM was still adding it up: within about 24 windows the
+reference had moved to the new level and a third of such drops were never
+caught (95 of 295 runs; median delay 12 when caught). Admitting a window only
+after a zero sum fixes that, but with 24 windows it raised false alarms from
+1.6 to 4.0 per 1,000: the error of an estimated reference is shared by every
+window measured against it, so the CUSUM accumulates it, and the old rule had
+hidden this by letting recent low windows pull the reference down. That error
+shrinks with the baseline. Measured over 50 seeds of 2,000 windows on the
+pass/fail scenario (worst case of the five), with 1-sd detection over 294
+seeds and a horizon of 100 windows:
+
+| rule | baseline | false alarms per 1,000 | 1-sd missed within 30 | 1-sd median delay |
+|---|---|---|---|---|
+| in control, within h (old) | 24 | 1.7 | 139 / 296 | 17.5 |
+| sums at zero before | 24 | 4.0 | 30 / 291 | 9 |
+| sums at zero before, `h` = 6 | 24 | 2.8 | 40 / 292 | 11 |
+| guard band of 24 recent windows | 48 | 2.9 | 4 / 292 | 9 |
+| sums at zero before | 48 | 2.9 | 11 / 290 | 9 |
+| **sums at zero before** | **72** | **2.4** | **4 / 294** | **8** |
+| sums at zero before | 96 | 2.1 | 3 / 293 | 8 |
+
+72 windows (three days hourly) is the smallest that leaves headroom under 3
+per 1,000 in every scenario; 96 buys little more and follows legitimate
+changes more slowly. Raising `h` instead costs detection, and a guard band
+(the reference skips the latest windows) needs the same longer baseline and
+an extra setting. The cost is a reference that adapts to a deliberate,
+lasting improvement over three days instead of one; a decrease monitor
+already ignores rises while the baseline catches up, and `evalkit drift
+reset` relearns at once after a known change.
 
 **Standardising scores.** A window mean's spread is not just sampling noise.
 Production traffic changes from hour to hour (a different mix of users and
@@ -2428,8 +2464,9 @@ moments over the baseline (the variance of the window means beyond what their
 sampling noise explains, floored at zero), and the uncertainty of the
 baseline mean itself. Measured through `decide` with its rolling baseline
 (`tests/test_drift_false_alarms.py`, 50 seeds of 2,000 windows), that gives
-0.6 to 1.7 false alarms per 1,000 windows at the defaults across pass/fail,
-continuous and five-point scores, at volumes from 30 to 400 a window. A daily cycle is a different problem: consecutive windows in its
+1.3 to 2.4 false alarms per 1,000 windows at the defaults across pass/fail
+(2.4, 1.6 and 2.3), continuous (1.3) and five-point (2.2) scores, at volumes
+from 30 to 400 a window. A daily cycle is a different problem: consecutive windows in its
 trough are all low, which is exactly what CUSUM accumulates. Seasonal
 baselines (the same hour on earlier days) would need weeks of history before
 watching; daily windows, or a larger `k`, are the documented answer for now.
@@ -2440,7 +2477,7 @@ distance against comes from the baseline itself, as each baseline window's
 distance from the centroid of the others (leave-one-out), which accounts for
 the embedding model, the sample size and the natural topic mix without a
 threshold to tune per model. Distances are not normally distributed, though:
-they have a long right tail, and the CUSUM on their z raises 2.9 to 3.2 false
+they have a long right tail, and the CUSUM on their z raises 3.0 to 3.2 false
 alarms per 1,000 windows on stationary topic mixes with loose topics and up
 to 11 with tight topics whose mix wanders. Transforming the distance before
 standardising is tracked in #99.
@@ -2449,13 +2486,10 @@ standardising is tracked in #99.
 a one-standard-deviation shift in one window fires on ordinary noise every
 few days, while the cumulative sum `max(0, S + deviation - k)` ignores
 isolated windows and adds up a sustained shift. With `k = 0.5` and `h = 5`,
-in the same simulation, a drop of two window standard deviations alarms after
-a median of 4 windows and one of three after 2. A drop of one standard
-deviation is the weak spot: its windows stay within `h` on their own, so they
-join the baseline while the sum is still building, and about a third of such
-drops are absorbed without an alarm (median delay 12 windows when caught).
-Keeping them out of the baseline fixes detection but more than doubles false
-alarms; the trade-off is tracked in #98. In alarm the sums stop; each window within
+in the same simulation (294 seeds, horizon 100), a drop of one window
+standard deviation alarms after a median of 8 windows, with 4 of 294 not
+caught within 30 and none missed outright; a drop of two after 3, and one of
+three after 2. In alarm the sums stop; each window within
 `k` of the baseline counts towards `resolve_windows`, and a bad window resets
 that count, so a recovering metric does not flap.
 

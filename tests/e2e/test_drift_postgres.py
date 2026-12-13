@@ -177,7 +177,14 @@ async def test_racing_workers_process_each_window_once(sessions: sessionmaker[Se
     cfg = DriftConfig.model_validate(
         {
             "monitors": [
-                {"kind": "score", "name": name, "evaluator": evaluator, "webhooks": ["oncall"]}
+                {
+                    "kind": "score",
+                    "name": name,
+                    "evaluator": evaluator,
+                    # Starts 24 windows back (the default is 72): hours 16..39.
+                    "baseline_windows": 24,
+                    "webhooks": ["oncall"],
+                }
             ],
             "webhooks": {"oncall": {"url": "https://hooks.example.com/x", "secret": SECRET}},
             "max_windows_per_check": 5,

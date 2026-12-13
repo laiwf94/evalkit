@@ -154,19 +154,19 @@ SCORE = ScoreMonitor(name="quality", kind="score", evaluator="helpful")
 # (scenario, traffic, false alarms per 1,000 windows measured over 50 seeds
 # of 2,000 windows, as quoted in docs/DESIGN.md)
 STATIONARY: list[tuple[str, Draw, float]] = [
-    ("pass/fail, 400 a window, wandering 0.03", pass_fail(0.78, fixed(400), 0.03), 1.7),
+    ("pass/fail, 400 a window, wandering 0.03", pass_fail(0.78, fixed(400), 0.03), 2.4),
     (
         "pass/fail, Poisson(150) a window, wandering 0.02",
         pass_fail(0.78, lambda rng: max(30, int(rng.poisson(150))), 0.02),
-        1.2,
+        1.6,
     ),
     (
         "pass/fail at p 0.9, 30 to 45 a window",
         pass_fail(0.9, lambda rng: int(rng.integers(30, 46)), 0.0),
-        1.4,
+        2.3,
     ),
-    ("continuous Beta(8, 2), 200 a window", continuous(200), 0.6),
-    ("five-point rubric, 300 a window, wandering mix", five_point(300), 1.4),
+    ("continuous Beta(8, 2), 200 a window", continuous(200), 1.3),
+    ("five-point rubric, 300 a window, wandering mix", five_point(300), 2.2),
 ]
 
 
@@ -242,15 +242,41 @@ def test_planted_score_drops_are_caught_quickly(
     assert float(np.median([d if d is not None else 10**6 for d in found])) <= median
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#98: a one-sd drop joins the baseline while the sum is still building",
-)
 def test_a_one_sd_drop_is_caught_within_thirty_windows(store: Store) -> None:
+    """Its windows are within h on their own, so only the rule that admits a
+    window when the sums were at zero keeps them out of the baseline (#98).
+    Measured over 294 seeds: 4 not caught within 30 windows, median delay 8."""
     draw = pass_fail(0.78, fixed(400), 0.03, drop=WINDOW_SD)
     found = delays(store, SCORE, draw, range(2000, 2060), horizon=100)
+    assert len(found) >= 55
     caught = [d for d in found if d is not None and d <= 30]
     assert len(caught) >= 0.9 * len(found)
+    assert float(np.median([d if d is not None else 10**6 for d in found])) <= 10
+
+
+def test_a_one_sd_drop_mostly_stays_out_of_the_baseline(store: Store) -> None:
+    """Between the start of a one-sd drop and its alert, few shifted windows
+    join the baseline: only those that follow a window whose sum drained to
+    zero: 85 of 585 over these seeds, where the old rule admitted them all."""
+    draw = pass_fail(0.78, fixed(400), 0.03, drop=WINDOW_SD)
+    shift_at, horizon = 120, 100
+    joined = shifted = 0
+    for seed in range(2000, 2060):
+        r = simulate(store, SCORE, draw, shift_at + horizon, seed, shift_at=shift_at)
+        if shift_at in r.alarm_at:
+            continue
+        end = next((w for w in r.fires if w >= shift_at), shift_at + horizon)
+        lo, hi = T0 + shift_at * HOUR, T0 + end * HOUR
+        joined += sum(lo <= k.start < hi for k in store.kept)
+        shifted += end - shift_at
+    assert shifted > 0
+    assert joined <= 0.25 * shifted
+
+
+def test_the_default_baseline_is_three_days_of_hourly_windows() -> None:
+    """72 windows: the reference error a CUSUM accumulates shrinks with the
+    baseline, which is what keeps the stricter admission rule calibrated."""
+    assert SCORE.baseline_windows == INPUT.baseline_windows == 72
 
 
 def test_a_rise_is_not_a_drop(store: Store) -> None:
@@ -290,7 +316,7 @@ def topic_mix(n: int, noise: float, *, wander: float | None = None, new_share: f
 
 
 def test_stationary_inputs_raise_few_false_alarms(store: Store) -> None:
-    """Measured over 6 seeds of 1,500 windows: 2.9 per 1,000 at 60 inputs a
+    """Measured over 6 seeds of 1,500 windows: 3.0 per 1,000 at 60 inputs a
     window and 3.2 at 200 with loose topics. Tighter topics raise it, since
     the distance's z is skewed (#99), and the bound here is the current one."""
     seeds, windows = 4, 1000

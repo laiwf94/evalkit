@@ -11,9 +11,12 @@ to the Unix epoch, so every process agrees where windows start):
   embedded, and the statistic is the cosine distance of the window's centroid
   from the baseline's.
 
-**The baseline** is the latest ``baseline_windows`` windows that were in
-control (never one during an alarm, nor one more than ``h`` off on its own, so
-a drop does not become the new normal), and monitoring starts once
+**The baseline** is the latest ``baseline_windows`` (72) windows that were in
+control: a window joins it only when the sums were at zero before it, and
+never during an alarm nor when it is more than ``h`` off on its own, so a
+drop does not become the new normal while the sum is building (a window is
+independent of the state before it, so under no drift the rule does not bias
+the baseline). Monitoring starts once
 ``min_baseline_windows`` of them exist. A new monitor starts
 ``baseline_windows`` windows in the past, so with history it can watch at once.
 For scores each window is standardised as::
@@ -34,8 +37,8 @@ k)``; the monitor alarms when a watched side passes ``h`` (``direction``:
 half the shift, in standard deviations of a window, that should be caught
 quickly; ``h`` sets the false-alarm rate. With the defaults, 0.5 and 5, a
 baseline known exactly would give about one false alarm per 900 windows per
-watched side; estimating it from 24 windows, as here, gives about one per 400
-in simulation (tests/test_drift.py). Traffic with a strong daily cycle is not
+watched side; estimating it from up to 72 windows, as here, gives 1.3 to 2.4
+per 1,000 in simulation (tests/test_drift_false_alarms.py). Traffic with a strong daily cycle is not
 stationary at hourly windows: the troughs of the cycle accumulate like a drop,
 so such services should use daily windows or a larger ``k``.
 An alarm opens one alert (``evalkit.alerts``). During the alarm each window
@@ -110,7 +113,7 @@ class _Monitor(BaseModel):
     # Decision threshold for the cumulative sum.
     h: float = Field(default=5.0, gt=0, le=1000)
     min_samples: int = Field(default=30, ge=1, le=1_000_000)
-    baseline_windows: int = Field(default=24, ge=2, le=2000)
+    baseline_windows: int = Field(default=72, ge=2, le=2000)
     min_baseline_windows: int = Field(default=6, ge=2, le=2000)
     resolve_windows: int = Field(default=3, ge=1, le=1000)
     webhooks: tuple[str, ...] = Field(default=(), max_length=MAX_WEBHOOKS)
@@ -712,10 +715,19 @@ def decide(
             f"({_iso(start)} to {_iso(end)}); baseline {reference['distance']:.4f} "
             f"± {reference['sd']:.4f}"
         )
-    # A window far off on its own stays out of the baseline even while the sum
-    # is still below h: it is the likely start of a shift, and under no drift
-    # such a window is too rare for leaving it out to bias the baseline.
-    in_control = new.status == "ok" and event is None and deviation(z, direction) <= monitor.h
+    # A window joins the baseline only if the sums were at zero before it, so
+    # a shift too small to stand out on its own is kept out while the sum is
+    # building and never becomes the reference it is measured against (#98).
+    # Under no drift a window is independent of the state before it, so the
+    # rule does not bias the baseline. A window far off on its own stays out
+    # too: it is the likely start of a shift.
+    in_control = (
+        new.status == "ok"
+        and event is None
+        and current.hi == 0.0
+        and current.lo == 0.0
+        and deviation(z, direction) <= monitor.h
+    )
     status: WindowStatus = "alarm" if new.status == "alarm" else "ok"
     return done(status, new, baseline=in_control, event=event, summary=summary, details=details)
 
