@@ -163,6 +163,35 @@ def test_token_f1() -> None:
     assert run(TokenF1("f", expected_key="a"), case({"a": "x y"}), "x y")[0] == 1.0
 
 
+@pytest.mark.parametrize(
+    "output",
+    [
+        "\u201cParis\u201d",
+        "Paris\u2026",
+        "\u00abParis\u00bb",
+        "\uff30\uff41\uff52\uff49\uff53",
+        "Paris\u2014",
+    ],
+)
+def test_token_f1_ignores_typographic_punctuation_and_width(output: str) -> None:
+    assert token_f1(output, "Paris") == 1.0
+
+
+def test_token_f1_treats_composed_and_decomposed_accents_alike() -> None:
+    assert token_f1("caf\u00e9 au lait", "cafe\u0301 au lait") == 1.0
+    assert normalize_answer("\u201cThe caf\u00e9\u201d, said Zo\u00eb.") == [
+        "caf\u00e9",
+        "said",
+        "zo\u00eb",
+    ]
+
+
+def test_normalize_answer_keeps_non_punctuation_symbols() -> None:
+    # Only ASCII punctuation and Unicode punctuation are dropped; a currency sign
+    # outside ASCII is a symbol and stays part of its token.
+    assert normalize_answer("\u20ac5, \u201c10\u201d") == ["\u20ac5", "10"]
+
+
 words = st.lists(st.sampled_from(["red", "car", "the", "blue", "Bike", "a", "x!"]), max_size=8)
 
 

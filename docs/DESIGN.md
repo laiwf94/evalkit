@@ -1192,7 +1192,7 @@ example, the case has no expected value), which is different from 0.
 | `regex` | 1 if the pattern (from the config or the case) matches. 250 ms limit per match. |
 | `json_schema` | 1 if the output is strict JSON that validates (Draft 2020-12): `NaN`, `Infinity` and `-Infinity` count as not JSON. References are never fetched. |
 | `numeric` | 1 if the first, last or whole number is within absolute/relative tolerance. |
-| `token_f1` | Bag-of-tokens F1 after SQuAD normalisation (Rajpurkar et al.): partial credit without embeddings. |
+| `token_f1` | Bag-of-tokens F1 after SQuAD normalisation (Rajpurkar et al.), applied to NFKC text with Unicode punctuation dropped as well as ASCII, so curly quotes, dashes and decomposed accents do not split a token: partial credit without embeddings. |
 | `judge` | Rubric 1-5 mapped to (s-1)/4, or pairwise win/tie/loss against the reference. |
 | `tool_calls` | Matched fraction of the expected tool calls, in order or not; arguments exact, subset, schema or ignored. |
 | `step_efficiency` | min(1, budget / used), counting tool calls or model replies. |

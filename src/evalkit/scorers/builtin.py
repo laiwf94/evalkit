@@ -6,6 +6,7 @@ import json
 import math
 import re
 import string
+import unicodedata
 from collections import Counter
 from typing import Any
 
@@ -207,8 +208,14 @@ def _to_float(value: str | float) -> float | None:
 
 
 def normalize_answer(text: str) -> list[str]:
-    """SQuAD normalisation: lower case, drop punctuation and articles, split on spaces."""
-    text = text.lower().translate(_PUNCT)
+    """SQuAD normalisation: lower case, drop punctuation and articles, split on spaces.
+
+    Text is put in NFKC form first, so composed and decomposed accents and full-width
+    letters compare equal, and punctuation includes the Unicode categories (curly
+    quotes, dashes, the ellipsis character) that models often write.
+    """
+    text = unicodedata.normalize("NFKC", text).lower().translate(_PUNCT)
+    text = "".join(c for c in text if not unicodedata.category(c).startswith("P"))
     return _ARTICLES.sub(" ", text).split()
 
 
