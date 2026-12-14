@@ -359,10 +359,26 @@ def test_input_reference_and_distances() -> None:
     assert ref.mean == pytest.approx((2 * d1 + 1) / 3)
     assert ref.sd == pytest.approx(float(np.std([d1, d1, 1.0], ddof=1)))
     assert ref.distance(a) == pytest.approx(1 - 2 / math.sqrt(5))
-    assert ref.z(ref.mean) == 0.0
+    # The z is taken on log(distance + min_sd), against the same windows' logs.
+    logs = [math.log(d1 + 1e-4), math.log(d1 + 1e-4), math.log(1 + 1e-4)]
+    assert ref.log_mean == pytest.approx(sum(logs) / 3)
+    assert ref.log_sd == pytest.approx(float(np.std(logs, ddof=1)))
+    assert ref.floor == 1e-4
+    assert ref.z(math.exp(ref.log_mean) - 1e-4) == pytest.approx(0.0, abs=1e-12)
+    expected = (math.log(0.5 + 1e-4) - ref.log_mean) / (ref.log_sd * math.sqrt(1 + 1 / 3))
+    assert ref.z(0.5) == pytest.approx(expected)
+    # A tiny negative distance from rounding is read as zero.
+    assert ref.z(-1e-17) == ref.z(0.0)
+    # Identical windows: the plain spread is floored at min_sd, and the log
+    # spread at min_sd / (mean + min_sd), here 1.
     tight = input_reference([(a, 5)] * 4, min_sd=0.01)
     assert tight.mean == pytest.approx(0.0, abs=1e-6)
     assert tight.sd == 0.01
+    assert tight.log_mean == pytest.approx(math.log(0.01), abs=1e-4)
+    assert tight.log_sd == pytest.approx(1.0, abs=1e-4)
+    # So a window that moves away from them stands out without dividing by zero.
+    assert tight.z(0.01) == pytest.approx(math.log(2) / math.sqrt(1.25), abs=1e-3)
+    assert math.isfinite(tight.z(0.0))
 
 
 # Score monitors end to end -----------------------------------------------------

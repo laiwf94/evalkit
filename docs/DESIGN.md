@@ -2476,11 +2476,47 @@ window's against the sum of the baseline's. The spread to judge that
 distance against comes from the baseline itself, as each baseline window's
 distance from the centroid of the others (leave-one-out), which accounts for
 the embedding model, the sample size and the natural topic mix without a
-threshold to tune per model. Distances are not normally distributed, though:
-they have a long right tail, and the CUSUM on their z raises 3.0 to 3.2 false
-alarms per 1,000 windows on stationary topic mixes with loose topics and up
-to 11 with tight topics whose mix wanders. Transforming the distance before
-standardising is tracked in #99.
+threshold to tune per model.
+
+Distances are not normally distributed, though. A window's distance is
+roughly a scaled chi-square (the squared offset of its centroid from the
+baseline's), with as many degrees of freedom as the directions the traffic
+actually varies in: many for loose topics, about as many as there are topics
+when the topics are tight and the noise is the mix itself. Its z then has a
+long right tail, which is exactly what a CUSUM watching for an increase adds
+up. So the z is taken on `log(distance + min_sd)`, mean and spread included
+(#99); `min_sd` (1e-4) keeps a distance of zero finite, and the log spread is
+floored at `min_sd / (mean + min_sd)`, the plain floor carried through the
+logarithm. Measured through `decide` (16 seeds of 1,500 windows; five topics
+in 32 dimensions, `tests/test_drift_false_alarms.py`):
+
+| traffic | false alarms per 1,000, plain | log | skew of z, plain | log |
+|---|---|---|---|---|
+| loose topics, 200 a window | 4.0 | 2.1 | 0.58 | -0.20 |
+| loose topics, 60 a window | 3.2 | 1.6 | 0.70 | -0.21 |
+| tight topics, 200 a window | 7.8 | 2.3 | 1.23 | 0.19 |
+| tight topics, wandering mix | 9.2 | 2.4 | 1.38 | 0.13 |
+
+The cube root (Wilson–Hilferty) is the textbook normalising transform for a
+chi-square, but it left tight topics at 3.4 to 3.6 per 1,000; powers of 1/4
+and 1/5 gave 3.3 and 3.05 on the wandering mix. The log is the only one
+measured that keeps every scenario under 3 with headroom.
+
+The price is a little detection speed at the same `h`. A new topic taking
+10% of traffic (100 seeds, horizon 60 windows) is caught after a median of
+11 windows instead of 9 with 60 loose inputs a window (90 within 30, against
+94), 13 instead of 10 with 200 very loose ones, 3 instead of 2 with tight
+topics and 4 instead of 3 when their mix wanders; a new topic taking 30% is
+caught after 3 instead of 2. That is not a weaker statistic but a lower
+false-alarm rate: on loose topics the distance is already close to normal,
+so the two scales trace the same curve of false alarms against delay, and at
+`h` = 4 the log scale gives back the plain scale's median delays at 3.1 to
+4.7 false alarms per 1,000, where the plain scale needed 3.2 to 9.2 for them.
+Detecting faster at the lower rate would take a more powerful statistic (a
+multivariate CUSUM on the centroid offset, which needs per-dimension
+variances and vector state), not a different transform. `h` stays 5 for
+both kinds of monitor; an operator who wants the old speed can set `h = 4`
+on an input monitor and get it with fewer false alarms than before.
 
 **CUSUM** rather than a threshold per window: a threshold low enough to see
 a one-standard-deviation shift in one window fires on ordinary noise every

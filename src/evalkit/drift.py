@@ -29,7 +29,10 @@ the method of moments (real traffic varies by hour more than sampling alone
 explains, and ignoring it raises false alarms), and the last two terms the
 uncertainty of ``mu`` itself from ``N`` scores in ``W`` windows. For inputs
 each baseline window's distance from the centroid of the others gives the
-mean and spread a new window's distance is standardised against.
+mean and spread a new window's distance is standardised against, on the
+scale of ``log(distance + min_sd)``: distances are right-skewed, and on the
+plain scale the CUSUM added up that tail into 3 to 9 false alarms per 1,000
+stationary windows (#99).
 
 **CUSUM.** In control, ``hi = max(0, hi + z - k)`` and ``lo = max(0, lo - z -
 k)``; the monitor alarms when a watched side passes ``h`` (``direction``:
@@ -38,7 +41,8 @@ half the shift, in standard deviations of a window, that should be caught
 quickly; ``h`` sets the false-alarm rate. With the defaults, 0.5 and 5, a
 baseline known exactly would give about one false alarm per 900 windows per
 watched side; estimating it from up to 72 windows, as here, gives 1.3 to 2.4
-per 1,000 in simulation (tests/test_drift_false_alarms.py). Traffic with a strong daily cycle is not
+per 1,000 for scores and 1.6 to 2.3 for inputs in simulation
+(tests/test_drift_false_alarms.py). Traffic with a strong daily cycle is not
 stationary at hourly windows: the troughs of the cycle accumulate like a drop,
 so such services should use daily windows or a larger ``k``.
 An alarm opens one alert (``evalkit.alerts``). During the alarm each window
@@ -145,7 +149,7 @@ class InputMonitor(_Monitor):
     sample_size: int = Field(default=200, ge=2, le=5000)
     min_samples: int = Field(default=50, ge=2, le=5000)
     min_baseline_windows: int = Field(default=6, ge=3, le=2000)
-    # Floor for the spread of baseline distances.
+    # Floor for the spread of baseline distances, and the offset in log(distance + min_sd).
     min_sd: float = Field(default=1e-4, gt=0, le=1)
 
 
@@ -395,25 +399,57 @@ def score_reference(windows: Sequence[Moments], min_sd: float) -> ScoreReference
 
 @dataclass(frozen=True)
 class InputReference:
+    """The baseline an input window's centroid distance is judged against.
+
+    Distances are non-negative and right-skewed (roughly a scaled chi-square:
+    a squared offset of the centroid), and a CUSUM watching for an increase
+    adds up exactly that tail, so the z is taken on ``log(distance + floor)``,
+    which is close to normal for every topic mix measured (#99). ``floor`` is
+    the monitor's ``min_sd``: differences below it count as noise, and a
+    distance of zero stays finite. ``mean`` and ``sd`` are on the plain
+    distance scale, for people reading an alert.
+    """
+
     center: np.ndarray[Any, Any]  # sum of the baseline's unit vectors
     mean: float  # of the baseline windows' leave-one-out distances
     sd: float
+    log_mean: float  # of log(distance + floor) over the same windows
+    log_sd: float
+    floor: float
     windows: int
 
     def distance(self, c: Vector) -> float:
         return cosine_distance(c, self.center)
 
     def z(self, distance: float) -> float:
-        return (distance - self.mean) / (self.sd * math.sqrt(1 + 1 / self.windows))
+        y = math.log(max(distance, 0.0) + self.floor)
+        return (y - self.log_mean) / (self.log_sd * math.sqrt(1 + 1 / self.windows))
 
 
 def input_reference(windows: Sequence[tuple[Vector, int]], min_sd: float) -> InputReference:
-    """The baseline from earlier windows' centroids and sizes (at least three)."""
+    """The baseline from earlier windows' centroids and sizes (at least three).
+
+    The spread of the log distances is floored at ``min_sd / (mean + min_sd)``,
+    the plain-scale floor carried through the logarithm at the baseline's mean
+    distance, so a baseline of identical windows still has a finite z.
+    """
     total = np.sum([c.astype(np.float64) * n for c, n in windows], axis=0)
     distances = [cosine_distance(c, total - c.astype(np.float64) * n) for c, n in windows]
     mean = float(np.mean(distances))
     sd = float(np.std(distances, ddof=1)) if len(distances) > 1 else 0.0
-    return InputReference(total, mean, max(sd, min_sd), len(windows))
+    logs = [math.log(max(d, 0.0) + min_sd) for d in distances]
+    log_mean = float(np.mean(logs))
+    log_sd = float(np.std(logs, ddof=1)) if len(logs) > 1 else 0.0
+    log_floor = min_sd / (max(mean, 0.0) + min_sd)
+    return InputReference(
+        total,
+        mean,
+        max(sd, min_sd),
+        log_mean,
+        max(log_sd, log_floor),
+        min_sd,
+        len(windows),
+    )
 
 
 # The detector ----------------------------------------------------------------
@@ -673,7 +709,13 @@ def decide(
         window["value"] = distance
         z = ref_i.z(distance)
         direction = "increase"
-        reference = {"distance": ref_i.mean, "sd": ref_i.sd, "windows": ref_i.windows}
+        reference = {
+            "distance": ref_i.mean,
+            "sd": ref_i.sd,
+            "log_distance": ref_i.log_mean,
+            "log_sd": ref_i.log_sd,
+            "windows": ref_i.windows,
+        }
     else:  # pragma: no cover - excluded by the skip above
         return done("skipped", state, baseline=False)
     window["z"] = z

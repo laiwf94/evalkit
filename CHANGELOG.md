@@ -492,6 +492,11 @@ product from week 5 (#26).
   window standard deviation no longer drifts into its own reference: nine in
   ten are caught within 30 windows (median 8), at 1.3 to 2.4 false alarms per
   1,000 stationary windows (#98).
+  Input monitors standardise `log(distance + min_sd)` instead of the plain
+  centroid distance, whose right tail the CUSUM added up into 3.2 to 9.2
+  false alarms per 1,000 stationary windows; they now raise 1.6 to 2.4, tight
+  topics with a wandering mix included. A new topic taking a tenth of traffic
+  is caught a window or two later at the default `h` (#99).
 - **Trace promotion** (`src/evalkit/promote.py`, `evalkit promote`,
   `POST /v1/promotions`): a filter language (comparisons, `~`, `^=`, `in`,
   `has`, `not`/`and`/`or`) over span columns, attributes and online scores,

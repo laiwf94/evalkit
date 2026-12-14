@@ -49,6 +49,7 @@ class Run:
     resolves: list[int]  # windows that resolved one
     alarm_windows: int  # windows spent in alarm
     alarm_at: set[int]  # windows that started in alarm
+    z: list[float]  # the z of every window scored while not in alarm
 
 
 class Store:
@@ -80,13 +81,15 @@ def simulate(
     store.kept.clear()
     rng = np.random.default_rng(seed)
     state = DetectorState()
-    run = Run([], [], 0, set())
+    run = Run([], [], 0, set(), [])
     for w in range(windows):
         if state.status == "alarm":
             run.alarm_at.add(w)
         seen = draw(rng, shift_at is not None and w >= shift_at)
         start = T0 + w * HOUR
         out = decide(None, monitor, state=state, start=start, end=start + HOUR, seen=seen)  # type: ignore[arg-type]
+        if out.window["z"] is not None and state.status != "alarm":
+            run.z.append(out.window["z"])
         state = out.state
         if out.event == "fire":
             run.fires.append(w)
@@ -315,20 +318,74 @@ def topic_mix(n: int, noise: float, *, wander: float | None = None, new_share: f
     return draw
 
 
-def test_stationary_inputs_raise_few_false_alarms(store: Store) -> None:
-    """Measured over 6 seeds of 1,500 windows: 3.0 per 1,000 at 60 inputs a
-    window and 3.2 at 200 with loose topics. Tighter topics raise it, since
-    the distance's z is skewed (#99), and the bound here is the current one."""
+# (scenario, traffic, false alarms per 1,000 windows and skew of z on the
+# plain distance, then on log(distance + min_sd), measured over 16 seeds of
+# 1,500 windows, as quoted in docs/DESIGN.md)
+INPUT_STATIONARY: list[tuple[str, Draw, tuple[float, float], tuple[float, float]]] = [
+    ("loose topics, 200 a window", topic_mix(200, 1.0), (4.0, 2.1), (0.58, -0.20)),
+    ("60 a window", topic_mix(60, 0.5), (3.2, 1.6), (0.70, -0.21)),
+    ("tight topics, 200 a window", topic_mix(200, 0.15), (7.8, 2.3), (1.23, 0.19)),
+    (
+        "tight topics, wandering mix",
+        topic_mix(200, 0.15, wander=200),
+        (9.2, 2.4),
+        (1.38, 0.13),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("label", "draw", "rates", "skews"), INPUT_STATIONARY, ids=[s[0] for s in INPUT_STATIONARY]
+)
+def test_stationary_inputs_raise_few_false_alarms(
+    store: Store,
+    label: str,
+    draw: Draw,
+    rates: tuple[float, float],
+    skews: tuple[float, float],
+) -> None:
+    """Input monitors meet the score monitors' bound of 3 per 1,000 windows,
+    tight topics with a wandering mix included. On the plain distance they
+    raised up to 9 (#99): its z had a long right tail, which is exactly what a
+    CUSUM watching for an increase adds up."""
     seeds, windows = 4, 1000
     fires = 0
+    z: list[float] = []
     for seed in range(seeds):
-        r = simulate(store, INPUT, topic_mix(60, 0.5), windows, seed)
+        r = simulate(store, INPUT, draw, windows, seed)
         fires += len(r.fires)
+        z += r.z
         assert len(r.resolves) >= len(r.fires) - 1
-    assert fires <= 6 * seeds * (windows - INPUT.min_baseline_windows) / 1000
+    assert fires <= 3 * seeds * (windows - INPUT.min_baseline_windows) / 1000, (label, fires, rates)
+    # The z on the log scale is close to symmetric (the plain one: 0.58 to 1.38).
+    values = np.array(z)
+    skew = float(np.mean((values - values.mean()) ** 3) / values.std() ** 3)
+    assert abs(skew) <= 0.35, (label, skew, skews)
 
 
 def test_a_new_topic_is_caught(store: Store) -> None:
     found = delays(store, INPUT, topic_mix(60, 0.5, new_share=0.3), range(3000, 3030))
     caught = [d for d in found if d is not None and d <= 5]
     assert len(caught) >= 0.9 * len(found)
+
+
+@pytest.mark.parametrize(
+    ("draw", "within", "share", "median"),
+    [
+        # Loose topics, 60 a window. Measured over 100 seeds: median 11 windows,
+        # 90 caught within 30 (the plain distance: 9 and 94, at twice the
+        # false alarms).
+        (topic_mix(60, 0.5, new_share=0.1), 30, 0.85, 12),
+        # Tight topics with a wandering mix: median 4, 99 within 30 (plain: 3).
+        (topic_mix(200, 0.15, wander=200, new_share=0.1), 8, 0.95, 5),
+    ],
+    ids=["loose", "tight-wandering"],
+)
+def test_a_new_topic_taking_a_tenth_of_traffic_is_caught(
+    store: Store, draw: Draw, within: int, share: float, median: int
+) -> None:
+    found = delays(store, INPUT, draw, range(3000, 3040))
+    assert len(found) >= 38
+    caught = [d for d in found if d is not None and d <= within]
+    assert len(caught) >= share * len(found)
+    assert float(np.median([d if d is not None else 10**6 for d in found])) <= median
