@@ -1,0 +1,5 @@
+# EVALKIT_PRICES_FILE for the traces demo: the judge's fake model, priced so
+# that its daily budget in online.toml runs out.
+[prices.demo-judge.judge-1]
+input = 3.00
+output = 15.00

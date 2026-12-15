@@ -2737,6 +2737,75 @@ scoring them is what evalkit is for, and the receiver redacts before storing.
 out of spans for services whose data may not leave them at all. Token counts
 and models are still recorded.
 
+### The production-traces demo
+
+`examples/traces/demo.sh` puts the receiver, online evaluators, drift alerts
+and promotion behind one story, with the parts a deployment would run left
+real. Two services trace with the SDK: a booking application (one
+`invoke_agent booker` root per conversation and an `execute_tool` span per
+tool call) and the reference agent (a `chat booker` server span per step,
+under the application's `traceparent`). Both export OTLP/HTTP JSON to
+`evalkit serve` over a socket, so the spans go through the HTTP layer, the
+parser, sampling, redaction, the write and the online queueing exactly as
+production traffic does.
+
+**Simulated time, real code.** A drift monitor needs dozens of closed windows
+before it watches, and windows are at least a minute (two hours here), so
+the demo cannot wait for real time. `replay.py` gives each conversation a
+moment in its simulated hour and runs the SDK's clock from there, 100 times
+faster than real time, so a conversation's spans keep their order and
+nesting. After each simulated hour it flushes the SDK, then runs the online
+scorer's `run_once` until the queue is empty with a clock set to the end of
+the hour, and the drift watcher's with the same clock, so scores are saved in
+the window their traffic belongs to. The dispatcher sends on the real clock,
+so signatures are fresh when the receiver checks them. These are the classes
+`evalkit worker` runs, with the clock parameters they already have for tests;
+nothing in evalkit knows it is being replayed. What the demo does not show is
+real scoring lag and a monitor waiting out `settle_seconds` (0 here).
+
+**Why the traffic is shaped as it is.** The quality drop has to be one an
+operator would recognise and one that a regression run can reproduce. Booking
+without looking the tables up is that: it fails only where the requested or
+default time is not free, so the booking rate falls from 80% to 33% while
+plenty of conversations still succeed, and the same requests fail again
+against the same tools. The sandbox in `examples/traces/sandbox.toml` is
+both production's tools in the replay and the regression run's sandbox,
+which is what makes a promoted failure reproducible. Users who name a fully
+booked day or no day at all fail before and after the drop, so the baseline
+is not a perfect 100% and the regression scorer accepts a plain "no free
+tables". About 17 conversations are scored per window, so `min_samples` is
+10 and the baseline 24 windows; with the default CUSUM the drop alarms on
+the third degraded window.
+
+**Reproducible samples.** Trace ids decide which 5% each evaluator scores,
+and random ids made the alert's timing vary from run to run (the first or
+the second degraded window in two trial runs), with a small chance of a false
+alarm in the 17 watched windows before the drop. The SDK's `Tracer` now takes `ids`, a `random.Random` to
+draw ids from (as OpenTelemetry SDKs accept an id generator), and the demo
+seeds it, so every run takes the same samples and raises the same alert in
+the same window. The windows are aligned to the end of the replay, which is
+aligned to the window length, so the result does not depend on the time of
+day either. Only the judge's budget refusals vary a little between runs,
+because concurrent reservations race for the last of the day's budget,
+which is what the ledger is for.
+
+**Promoting agent traces.** An agent failure is a dialogue, not one message:
+the second turn is often where the date was given. A promotion with a
+conversation template (`--goal`) takes the user messages of the root span's
+input in order as the scripted user's turns, so the promoted case replays
+the dialogue against any agent target without editing. Dedupe then compares
+the turns, since the JSON around them is the same template in every draft
+and would make every pair look alike.
+
+**Numbers.** On the 4-core container used for the benchmarks above, the
+10,000 conversations (54,597 spans) take 77 to 81 s, most of it the agent's
+HTTP round trips and the SDK encoding on one core; the API stores them as
+they arrive. Ingestion throughput on its own is `benchmarks/ingest.py`'s job:
+on this container in December 2026 it measured 3,699 spans per second end to
+end on PostgreSQL 16 (100,000 spans, the week 7 target is 2,000) and 1,542
+on SQLite, whose parsing and redaction stages also ran about 30% slower than
+in the measurements above.
+
 ## Limits
 
 | Limit | Value | Why |
@@ -2783,7 +2852,7 @@ and models are still recorded.
 | Span start time | within `max_age_days` (30 default, 3,650 max) of now, at most a day ahead | Each day is a partition on PostgreSQL. |
 | Online evaluators | 64; one scorer each; budget up to $1,000,000 a day | |
 | Online claims | batch 1-1,000 (32 default), 1-256 scorers at once (8), lease 2-3,600 s (120), 1-20 attempts (3) | A lease outlives a judge call with its retries; attempts stop a span that kills its worker. |
-| Drift monitors | 64; windows 60 s to 7 days (1 h); baseline 2-2,000 windows (24, watching from 6); 200 windows a check; input samples 2-5,000 (200) | A check is bounded however far behind a monitor is; a sample is embedded in a few requests. |
+| Drift monitors | 64; windows 60 s to 7 days (1 h); baseline 2-2,000 windows (72, watching from 6); 200 windows a check; input samples 2-5,000 (200) | A check is bounded however far behind a monitor is; a sample is embedded in a few requests. |
 | Tracing SDK, per span | 128 attributes, 128 events, 128 links, 64 KiB per string, 1,000 items per list or map, nesting 8 | Extra attributes and events are counted as dropped, as OTLP reports them. |
 | Tracing SDK queue | 2,048 spans, batches of 512, every 5 s (`OTEL_BSP_*`) | Full: new spans are dropped and counted, never blocking the application. |
 | Webhooks and alerts | 32 webhooks; 1-50 attempts (8), backoff up to a day (10 s doubling, capped at 1 h); silences up to 365 days; summaries 2,000 characters | Retries outlast a receiver's deploy without retrying for ever. |

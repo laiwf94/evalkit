@@ -54,6 +54,14 @@ with MinHash like generated drafts. A span that is already a pending or
 approved draft of an earlier promotion into the same dataset is skipped, so
 running the same promotion twice adds nothing.
 
+**Agent conversations.** With ``conversation`` set, a draft's input is a
+conversation case (``evalkit.datasets.Conversation``) instead of text: the
+user's messages in the span's input become ``user_turns`` for the scripted
+simulator, and the goal, persona, turn limit and success phrases come from
+the spec. A failing agent trace then replays against an agent target with
+nothing to rewrite by hand. Dedupe compares the user turns, not the JSON
+around them, which is the same for every draft.
+
 ``preview`` writes nothing; ``promote`` stores the plan as a generation of
 kind ``promotion``.
 """
@@ -66,17 +74,19 @@ import uuid
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import ColumnElement, and_, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from evalkit.datasets import (
     MAX_LINE_BYTES,
     MAX_TAGS,
+    MAX_TURNS,
     NAME_PATTERN,
     Case,
+    Conversation,
     Label,
     canonical_json,
     get_dataset,
@@ -86,7 +96,7 @@ from evalkit.datasets import (
 from evalkit.db.models import CaseDraft, Generation, OnlineScore, TraceSpan
 from evalkit.dedupe import Deduper
 from evalkit.errors import InvalidInputError, NotFoundError
-from evalkit.generate import MAX_ERRORS_KEPT, DedupeSpec, DraftCase, mark_duplicates, unique_ids
+from evalkit.generate import MAX_ERRORS_KEPT, DedupeSpec, DraftCase, unique_ids
 from evalkit.generate import input_text as case_text
 from evalkit.redaction import Redactor
 from evalkit.traces import day_of
@@ -611,6 +621,21 @@ def span_record(span: TraceSpan, scores: Mapping[str, float] | None = None) -> d
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
+class ConversationTemplate(BaseModel):
+    """What a promoted agent trace needs besides the user's messages to be a
+    conversation case: the simulated user's goal and persona, the turn limit
+    and the phrases that mean the goal is met."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    goal: str = Field(min_length=1, max_length=10_000)
+    persona: str = Field(default="", max_length=10_000)
+    max_turns: int = Field(default=10, ge=1, le=MAX_TURNS)
+    success: tuple[Annotated[str, Field(min_length=1, max_length=1000)], ...] = Field(
+        default=(), max_length=32
+    )
+
+
 class PromoteSpec(BaseModel):
     """What to promote and where: the body of ``POST /v1/promotions`` and the
     options of ``evalkit promote``."""
@@ -628,6 +653,8 @@ class PromoteSpec(BaseModel):
     id_prefix: str = Field(default="trace", pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
     # The input text becomes {input_key: text} instead of a bare string.
     input_key: str | None = Field(default=None, min_length=1, max_length=64)
+    # Make each input a conversation case from the span's user messages.
+    conversation: ConversationTemplate | None = None
     # Keep the output the span produced in the draft's metadata, for the reviewer.
     keep_output: bool = True
     dedupe: DedupeSpec = DedupeSpec()
@@ -659,6 +686,8 @@ class PromoteSpec(BaseModel):
     def _window(self) -> PromoteSpec:
         if self.since is not None and self.until is not None and self.until <= self.since:
             raise ValueError("until must be after since")
+        if self.conversation is not None and self.input_key is not None:
+            raise ValueError("input_key and conversation cannot be used together")
         return self
 
     def expr(self) -> Expr:
@@ -819,7 +848,9 @@ def build_draft(
     red = _Redacting(redactor)
     messages = span.messages.get("input") if isinstance(span.messages, dict) else None
     value: Any
-    if span.input_text:
+    if spec.conversation is not None:
+        value = _conversation(spec.conversation, span, messages, red)
+    elif span.input_text:
         text = red.text(span.input_text)
         value = text if spec.input_key is None else {spec.input_key: text}
     elif messages:
@@ -857,6 +888,40 @@ def build_draft(
         case.model_dump(mode="json"),
         redactions=red.counts,
     )
+
+
+def _conversation(
+    template: ConversationTemplate, span: TraceSpan, messages: Any, red: _Redacting
+) -> dict[str, Any]:
+    """A conversation case whose user says what the span's user said, in order."""
+    turns = [m["content"] for m in messages or () if m["role"] == "user" and m["content"]]
+    if not turns and span.input_text:
+        turns = [span.input_text]
+    if not turns:
+        raise ValueError("the span has no user messages to replay")
+    try:
+        conversation = Conversation(
+            goal=template.goal,
+            persona=template.persona,
+            max_turns=template.max_turns,
+            user_turns=tuple(red.text(t) for t in turns),
+            success=template.success,
+        )
+    except ValidationError as exc:
+        problem = exc.errors()[0]
+        where = ".".join(str(part) for part in problem["loc"])
+        raise ValueError(f"not a conversation case: {where}: {problem['msg']}") from None
+    return conversation.model_dump(mode="json", exclude_defaults=True)
+
+
+def draft_text(value: Any, spec: PromoteSpec) -> str:
+    """What dedupe compares for one input: the user turns of a conversation,
+    else the input text."""
+    if spec.conversation is not None and isinstance(value, dict):
+        turns = value.get("user_turns")
+        if isinstance(turns, list) and all(isinstance(t, str) for t in turns):
+            return "\n".join(turns)
+    return case_text(value, spec.input_key)
 
 
 def preview(session: Session, spec: PromoteSpec, redactor: Redactor) -> PromotionPlan:
@@ -919,8 +984,15 @@ def _dedupe(session: Session, spec: PromoteSpec, plan: PromotionPlan) -> None:
         existing = load_cases(session, get_dataset(session, spec.dataset))
     except NotFoundError:
         existing = []
-    against = [(c.id, case_text(c.input, spec.input_key)) for c in existing]
-    mark_duplicates(work, against, spec.dedupe.deduper(), spec.input_key)
+    against = [(c.id, draft_text(c.input, spec)) for c in existing]
+    pending = [d for d in work if d.status == "pending"]
+    found = spec.dedupe.deduper().find_duplicates(
+        [(d.case.id, draft_text(d.case.input, spec)) for d in pending], against
+    )
+    by_id = {d.case.id: d for d in pending}
+    for dup in found.duplicates:
+        marked = by_id[dup.id]
+        marked.status, marked.duplicate_of, marked.similarity = "duplicate", dup.of, dup.similarity
     for draft, done in zip(plan.drafts, work, strict=True):
         draft.id = done.case.id
         draft.case["id"] = done.case.id
@@ -986,6 +1058,7 @@ __all__ = [
     "FIELDS",
     "And",
     "Compare",
+    "ConversationTemplate",
     "FieldRef",
     "FilterError",
     "Has",
@@ -996,6 +1069,7 @@ __all__ = [
     "PromoteSpec",
     "PromotionPlan",
     "PromotionReport",
+    "draft_text",
     "evaluate",
     "parse_filter",
     "preview",

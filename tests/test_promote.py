@@ -22,7 +22,7 @@ from evalkit import promote as promote_mod
 from evalkit.api import create_app
 from evalkit.cli import main
 from evalkit.config import Settings
-from evalkit.datasets import Case, get_dataset, import_dataset, load_cases
+from evalkit.datasets import Case, Conversation, get_dataset, import_dataset, load_cases
 from evalkit.db import make_engine, make_session_factory, upgrade
 from evalkit.db.models import CaseDraft, Generation, OnlineScore, TraceSpan
 from evalkit.generate import approve, list_drafts, reject
@@ -40,6 +40,7 @@ from evalkit.promote import (
     Op,
     Or,
     PromoteSpec,
+    draft_text,
     evaluate,
     parse_filter,
     preview,
@@ -560,6 +561,108 @@ def test_input_messages_are_used_when_there_is_no_user_text(
     assert plan.invalid == 1
 
 
+def agent_span(trace: int, span_id: int, *turns: str, answer: str = "Sorry.") -> dict[str, Any]:
+    """An agent invocation whose input messages hold a whole dialogue."""
+    messages = []
+    for i, turn in enumerate(turns):
+        if i:
+            messages.append({"role": "assistant", "parts": [{"type": "text", "content": "Which?"}]})
+        messages.append({"role": "user", "parts": [{"type": "text", "content": turn}]})
+    return chat_span(
+        trace,
+        span_id,
+        start_ns=NOW_NS + trace,
+        answer=answer,
+        attributes={
+            "gen_ai.operation.name": "invoke_agent",
+            "gen_ai.input.messages": json.dumps(messages),
+        },
+    )
+
+
+BOOKING = {
+    "goal": "Get a table booked.",
+    "max_turns": 6,
+    "success": ["confirmation BK-"],
+}
+
+
+def test_agent_traces_become_conversation_cases(sessions: sessionmaker[Session]) -> None:
+    ingest(
+        sessions,
+        agent_span(1, 1, "Book a table for 2", "On 2027-01-09 for ORD-12345"),
+        agent_span(2, 2, "Book a table for 2", "On 2027-01-09 for ORD-12345"),
+        agent_span(3, 3, "Book a table for 2", "On 2027-01-10 please"),
+        agent_span(4, 4, "Is anything free on 2027-01-11?"),
+    )
+    with sessions() as s:
+        plan = preview(s, spec(filter="operation = 'invoke_agent'", conversation=BOOKING), ORDERS)
+    by_source = {d.source: d for d in plan.drafts}
+    first = by_source[f"trace:{2:032x}/{2:016x}"]
+    # The user's messages in order, redacted again; the assistant's are left to the agent.
+    assert first.case["input"] == {
+        "goal": "Get a table booked.",
+        "max_turns": 6,
+        "user_turns": ["Book a table for 2", "On 2027-01-09 for [ORDER_ID]"],
+        "success": ["confirmation BK-"],
+    }
+    assert first.redactions == {"ORDER_ID": 1}
+    # The same dialogue is one draft; one that differs in a turn is its own case,
+    # although its JSON is mostly the same template.
+    statuses = sorted(d.status for d in plan.drafts)
+    assert statuses == ["duplicate", "pending", "pending", "pending"]
+    assert by_source[f"trace:{1:032x}/{1:016x}"].duplicate_of == first.id
+    single = by_source[f"trace:{4:032x}/{4:016x}"].case["input"]
+    assert single["user_turns"] == ["Is anything free on 2027-01-11?"]
+    # Every draft is a valid conversation case.
+    for d in plan.drafts:
+        Conversation.model_validate(d.case["input"])
+
+
+def test_conversation_drafts_dedupe_on_turns_against_the_dataset(
+    sessions: sessionmaker[Session],
+) -> None:
+    ingest(sessions, agent_span(1, 1, "Book a table on 2027-01-09 at 21:45!"))
+    known = {**BOOKING, "user_turns": ["Book a table on 2027-01-09 at 21:45"]}
+    with sessions() as s:
+        import_dataset(s, "regressions", [Case(id="known", input=known)])
+        plan = preview(s, spec(filter="has input", conversation=BOOKING), Redactor())
+    (draft,) = plan.drafts
+    assert (draft.status, draft.duplicate_of) == ("duplicate", "known")
+    assert draft_text(draft.case["input"], spec(conversation=BOOKING)) == (
+        "Book a table on 2027-01-09 at 21:45!"
+    )
+    # Without a conversation template the text is the input itself.
+    assert draft_text("plain", spec()) == "plain"
+    assert draft_text({"q": "x"}, spec(input_key="q")) == "x"
+
+
+def test_conversation_cases_need_user_turns_that_fit(sessions: sessionmaker[Session]) -> None:
+    events = [{"name": "gen_ai.assistant.message", "attributes": {"content": "Hello"}}]
+    ingest(
+        sessions,
+        span(9, 9, attributes={"gen_ai.operation.name": "chat"}, events=events),
+        agent_span(8, 8, *[f"turn {i}" for i in range(60)]),
+        agent_span(7, 7, "Fine"),
+    )
+    with sessions() as s:
+        plan = preview(s, spec(filter="has name", conversation=BOOKING), Redactor())
+    assert [d.case["input"]["user_turns"] for d in plan.drafts] == [["Fine"]]
+    assert plan.invalid == 2
+    errors = sorted(e["error"] for e in plan.errors)
+    assert errors[0].startswith("not a conversation case: user_turns:")
+    assert errors[1] == "the span has no user messages to replay"
+
+
+def test_conversation_and_input_key_are_exclusive() -> None:
+    with pytest.raises(ValidationError, match="cannot be used together"):
+        spec(conversation=BOOKING, input_key="q")
+    with pytest.raises(ValidationError):
+        spec(conversation={"goal": ""})
+    with pytest.raises(ValidationError):
+        spec(conversation={"goal": "x", "max_turns": 0})
+
+
 def test_pushdown_gives_the_same_answer_as_the_full_filter(
     sessions: sessionmaker[Session],
 ) -> None:
@@ -645,7 +748,9 @@ def test_day_bounds_match_the_partitions() -> None:
 # --- CLI and API ----------------------------------------------------------------
 
 
-def test_promote_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_promote_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     db = f"sqlite:///{tmp_path / 'cli.db'}"
     for var in ("ANTHROPIC_API_KEY", "EVALKIT_DATABASE_URL", "EVALKIT_REDACTION_FILE"):
         monkeypatch.delenv(var, raising=False)
@@ -720,6 +825,35 @@ def test_promote_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     (billing,) = plan["drafts"]
     assert billing["case"]["metadata"]["service"] == "billing"
     assert "output" not in billing["case"]["metadata"]
+
+    code, text = run("promote", "agents", "--filter", "has input", "--success", "BK-")
+    assert code == 2
+    assert "need --goal" in capsys.readouterr().err
+    code, text = run(
+        "promote",
+        "agents",
+        "--filter",
+        "status = 'error'",
+        "--goal",
+        "Get help",
+        "--persona",
+        "Terse",
+        "--max-turns",
+        "3",
+        "--success",
+        "refund",
+        "--dry-run",
+    )
+    assert code == 0
+    assert '    turns:    ["Mail me at [EMAIL] about [ORDER_ID]"]' in text.splitlines()
+    code, text = run(
+        "promote", "agents", "--filter", "status = 'error'", "--goal", "Get help", "--json"
+    )
+    (draft,) = json.loads(text)["plan"]["drafts"]
+    assert draft["case"]["input"] == {
+        "goal": "Get help",
+        "user_turns": ["Mail me at [EMAIL] about [ORDER_ID]"],
+    }
 
 
 @pytest.fixture

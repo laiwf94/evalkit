@@ -1,0 +1,20 @@
+# EVALKIT_DRIFT_FILE for the traces demo. replay.py writes a copy with the port
+# of its webhook receiver in place of 8769.
+[drift]
+window_seconds = 7200    # two-hour windows: about 17 scored conversations each
+settle_seconds = 0
+
+[drift.webhooks.oncall]
+url = "http://127.0.0.1:8769/hook"
+secret_env = "EVALKIT_DEMO_WEBHOOK_SECRET"
+allow_private = true     # the receiver is on this machine
+
+[[drift.monitors]]
+kind = "score"
+name = "booking_drop"
+evaluator = "booked"
+direction = "decrease"
+min_samples = 10
+baseline_windows = 24
+min_baseline_windows = 6
+webhooks = ["oncall"]

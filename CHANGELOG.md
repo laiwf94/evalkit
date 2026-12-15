@@ -8,8 +8,8 @@ and the API.
 
 The first version: an evaluation and regression-testing harness, the
 scale-out work of week 1 of the roadmap (#22), providers and prompts from
-week 2 (#23), agents and conversations from week 3 (#24), and datasets as a
-product from week 5 (#26).
+week 2 (#23), agents and conversations from week 3 (#24), datasets as a
+product from week 5 (#26), and production traces from week 7 (#28).
 
 ### Evaluating and gating
 
@@ -439,7 +439,7 @@ product from week 5 (#26).
   `tests/test_datasets_demo.py` checks each step against values worked out
   from the documents.
 
-### Production traces (#28, in progress)
+### Production traces (#28)
 
 - **OTLP/HTTP receiver.** `POST /v1/traces` accepts OpenTelemetry trace
   exports in JSON (gzip or not) behind the API's bearer tokens and answers
@@ -520,3 +520,25 @@ product from week 5 (#26).
   messages, tokens and finish reasons. Configured by `configure()` or the
   standard `OTEL_*` variables. `benchmarks/trace_sdk.py` measures what it
   costs the application.
+  A `Tracer` takes `ids`, a seeded `random.Random`, for reproducible trace
+  and span ids.
+- **Agent traces as conversation cases**: `evalkit promote --goal` (with
+  `--persona`, `--max-turns`, `--success`; `conversation` in
+  `POST /v1/promotions`) makes each draft a conversation whose scripted user
+  says the span's user messages in order, so a failing agent dialogue replays
+  against an agent target unchanged. Dedupe compares the user turns.
+- **The reference agent traces itself**: with an OTLP endpoint set,
+  `examples/agent_server.py` records each step as a `chat booker` server span
+  under the caller's `traceparent`, with the transcript, the reply or tool
+  calls, the finish reason and tokens.
+- **Production traces end to end** (`examples/traces/demo.sh`, run in CI): a
+  booking application and the agent send 10,000 traced conversations over 60
+  simulated hours to `evalkit serve`; `booked` scores 5% of them and a judge
+  another 5% under a daily budget that runs out (spend stays within it every
+  day); the agent starts booking blind at hour 44, the booking rate falls from
+  80% to 33%, and the drift monitor raises one alert, delivered once to a
+  webhook receiver that checks the signature. The failed bookings are promoted
+  into 49 conversation cases that the fixed agent resolves and the blind agent
+  fails, and the gate fails the blind agent. `examples/traces/replay.py` drives
+  the scorer and watcher on a simulated clock; `tests/test_traces_demo.py`
+  tests its parts and a 600-conversation replay through the API.

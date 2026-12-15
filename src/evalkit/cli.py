@@ -1129,6 +1129,15 @@ async def cmd_promote(args: argparse.Namespace, app: App) -> int:
     }
     if args.tag:
         fields["tags"] = tuple(args.tag)
+    if args.goal is not None:
+        fields["conversation"] = {
+            "goal": args.goal,
+            "persona": args.persona,
+            "max_turns": args.max_turns,
+            "success": tuple(args.success),
+        }
+    elif args.persona or args.success or args.max_turns != 10:
+        raise CliError("--persona, --success and --max-turns need --goal", EXIT_INPUT)
     try:
         spec = PromoteSpec.model_validate(fields)
     except ValidationError as exc:
@@ -1159,7 +1168,11 @@ def _format_promotion(r: PromotionReport, dry_run: bool) -> str:
         lines.append(f"redacted at promotion: {shown}")
     for d in p.drafts:
         lines.append(f"[{d.status}] {d.id} from {d.source}")
-        lines.append(f"    input:    {_short(d.case['input'], 90)}")
+        value = d.case["input"]
+        if isinstance(value, dict) and "user_turns" in value:
+            lines.append(f"    turns:    {_short(value['user_turns'], 90)}")
+        else:
+            lines.append(f"    input:    {_short(value, 90)}")
         output = d.case["metadata"].get("output")
         if output is not None:
             lines.append(f"    output:   {_short(output, 90)}")
@@ -1970,6 +1983,21 @@ def _add_generate_commands(sub: Any) -> None:
     pro.add_argument("--tag", action="append", default=[], help="case tag (default: production)")
     pro.add_argument("--split", help="the cases' split")
     pro.add_argument("--input-key", help="store the input as {KEY: text}")
+    pro.add_argument(
+        "--goal",
+        help="make conversation cases: the user's messages in each span become the "
+        "scripted user's turns, pursuing this goal",
+    )
+    pro.add_argument("--persona", default="", help="with --goal: the simulated user's persona")
+    pro.add_argument(
+        "--max-turns", type=int, default=10, help="with --goal: assistant turns at most (10)"
+    )
+    pro.add_argument(
+        "--success",
+        action="append",
+        default=[],
+        help="with --goal: a phrase that means the goal is met (repeatable)",
+    )
     pro.add_argument("--no-output", action="store_true", help="leave the span's output out")
     pro.add_argument("--dry-run", action="store_true", help="show the redacted drafts only")
     pro.add_argument("--json", action="store_true", help="print JSON instead of text")

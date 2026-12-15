@@ -1,0 +1,4 @@
+# EVALKIT_TRACES_FILE for the traces demo: keep every trace.
+[traces]
+sample_rate = 1.0
+max_age_days = 7

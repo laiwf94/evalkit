@@ -67,11 +67,13 @@ class Recording(ref.Agent):  # type: ignore[name-defined,misc]
         self.requests: list[tuple[str, int, str]] = []
         self.under_way: set[str] = set()
 
-    def handle(self, raw: bytes, key: str | None) -> tuple[int, bytes]:
+    def handle(
+        self, raw: bytes, key: str | None, headers: dict[str, str] | None = None
+    ) -> tuple[int, bytes]:
         body = json.loads(raw)
         with self.lock:
             self.requests.append((body["session_id"], body["step"], body["request_id"]))
-        status, answer = super().handle(raw, key)
+        status, answer = super().handle(raw, key, headers)
         assert status == 200, answer
         calls = json.loads(answer)["message"]["tool_calls"]
         with self.lock:

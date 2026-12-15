@@ -29,6 +29,7 @@ $ ./examples/demo.sh                 # no API key needed: fake targets, throwawa
 $ ./examples/rag/demo.sh             # a RAG pipeline against local fakes
 $ ./examples/datasets/demo.sh        # generated cases, annotators, a slice gate and clusters
 $ ./examples/decisions/demo.sh       # plan a dataset's size, stop a broken build early, rank six runs
+$ ./examples/traces/demo.sh          # 10,000 traced conversations, online scores, a drift alert, promotion
 ```
 
 The demo runs a baseline and two candidates on a bundled 120-case dataset. The
@@ -752,7 +753,9 @@ fails, or with `--strict` when one warns:
 
 [examples/agent_server.py](examples/agent_server.py) is a reference agent that
 passes every check. It is a table-booking agent with no dependencies, and its
-tools are in [examples/agents/booking.toml](examples/agents/booking.toml):
+tools are in [examples/agents/booking.toml](examples/agents/booking.toml). With
+an OTLP endpoint in the standard variables it traces every step with the
+Python tracing SDK (see [Production traces end to end](#production-traces-end-to-end)):
 
 ```bash
 python examples/agent_server.py --port 8765 &
@@ -1610,7 +1613,9 @@ and failures. Without `configure`, the standard `OTEL_EXPORTER_OTLP_*`,
 `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER*` and `OTEL_BSP_*` variables are
 read; `EVALKIT_TRACE_TOKEN` adds the bearer token and
 `EVALKIT_TRACE_CAPTURE_CONTENT=false` keeps prompts and completions out of
-spans. With no endpoint configured, tracing is off. Spans are sent in
+spans. A `Tracer` can also be built directly, with
+`clock` (Unix nanoseconds) and `ids` (a seeded `random.Random`, for
+reproducible trace ids in tests and replays). With no endpoint configured, tracing is off. Spans are sent in
 batches from one background thread. When the queue is full, new spans are
 dropped and counted (`et.get_tracer().stats()`) instead of blocking.
 
@@ -1807,6 +1812,85 @@ dataset are marked `duplicate`, and spans already promoted into the dataset
 failures. `--limit` (200) bounds the drafts and `--scan-limit` (100,000) the
 spans read, newest first.
 
+Agent traces can become conversation cases instead of text: with `--goal`,
+each draft's input is a conversation whose scripted user says what the
+span's user said, in order (the user messages in its input), pursuing that
+goal, with `--persona`, `--max-turns` and `--success` phrases as in a
+conversation dataset. The cases then run against an agent target as they
+are, and dedupe compares the user turns:
+
+```console
+$ evalkit promote booking-regressions --filter 'score.booked < 1 and output ~ "did not go through"' \
+    --goal "Get a table booked." --success "confirmation BK-" --max-turns 4 --dry-run
+...
+[pending] trace-63b89e661ef1 from trace:313299568b9192368d686c0412266a78/e1fee04692f9a8d7
+    turns:    ["I'd like to book a table for 4.", "2027-01-10, please."]
+    output:   "Sorry, the booking did not go through. Please try again later."
+    scores:   booked 0
+```
+
+In `POST /v1/promotions` the same is `"conversation": {"goal", "persona",
+"max_turns", "success"}`.
+
+### Production traces end to end
+
+[examples/traces/demo.sh](examples/traces/demo.sh) runs everything above
+against a booking agent in production. A booking application and the
+reference agent ([examples/agent_server.py](examples/agent_server.py), which
+traces each step as a `chat booker` span when an OTLP endpoint is set) both
+trace with the Python SDK and export to `evalkit serve`. Over 60 simulated
+hours, 10,000 users ask for tables: on a date, at a time, what is free, with
+the date in a second message, or with no date at all. Their tool calls are
+answered from [examples/traces/sandbox.toml](examples/traces/sandbox.toml).
+At hour 44 the agent starts booking without looking the tables up, which is
+the planted quality drop. Then:
+
+- **Online evaluators** ([online.toml](examples/traces/online.toml)): `booked`
+  checks 5% of the conversations for a confirmation code; `helpful`, a judge
+  served by a fake model, rates another 5% under a $0.15 daily budget that
+  runs out each full day.
+- **Drift**: the `booking_drop` monitor on `booked` (two-hour windows, the
+  default CUSUM) raises one alert, which reaches a webhook receiver that
+  checks its signature.
+- **Promotion**: the conversations that failed with "did not go through"
+  become conversation cases with `--goal`, and are approved into a dataset.
+- **The regression run** ([regression.toml](examples/traces/regression.toml))
+  replays them against the fixed agent and the one that books blind, through
+  the same sandbox, and the gate fails the blind one.
+
+```console
+$ ./examples/traces/demo.sh
+...
+10,000 conversations over 60 simulated hours (2026-12-12T14:00:00+00:00 to 2026-12-15T02:00:00+00:00), replayed in 77.2 s
+  booker       10,000 traces  28,019 spans stored
+  booking-app  10,000 traces  26,578 spans stored
+booked: 80.1% of conversations before the drop at 2026-12-14T10:00:00+00:00, 32.8% after
+online booked: 519 scored
+online helpful: 31 over_budget, 445 scored
+  helpful on 2026-12-12: 102 judge calls, 0 refused, $0.0721 spent of $0.15
+  helpful on 2026-12-13: 163 judge calls, 16 refused, $0.1162 spent of $0.15
+  helpful on 2026-12-14: 165 judge calls, 15 refused, $0.1161 spent of $0.15
+  helpful on 2026-12-15: 15 judge calls, 0 refused, $0.0104 spent of $0.15
+alert booking_drop firing: booked scores fell to a mean of 0.417 over 12 spans (2026-12-14T14:00:00Z to 2026-12-14T16:00:00Z); baseline 0.810
+webhook alert.firing delivery dee2dbb1da564b40b2a7e301083830d1: signature valid
+...
+75 drafts for booking-regressions: 49 pending, 26 duplicate
+...
+run a5667569812a4a28bda7950f4a330871  fixed  completed
+resolved               100.0%    [100.0%, 100.0%]     49           0
+run 66f11828c9e147e495c553889276b8b9  blind  completed
+resolved                 0.0%        [0.0%, 0.0%]     49           0
+...
+FAIL: resolved
+```
+
+The spans carry simulated times, and the online scorer and drift watcher in
+[examples/traces/replay.py](examples/traces/replay.py) are given clocks set to
+the end of each simulated hour. Ingestion, sampling, queueing, budgets, CUSUM,
+alerting and delivery are the code a deployment runs. Trace ids are seeded, so
+every run takes the same samples and raises the same alert. `TRACES=2000
+./examples/traces/demo.sh` runs a smaller replay.
+
 ## Tests
 
 No test calls the real API. The Claude client is exercised through the real SDK
@@ -1829,8 +1913,8 @@ tests compare the bodies they received with the exact bodies expected.
 | Traces | `tests/test_otlp.py` parses full export requests, every attribute value type, enum names and numbers, ids, times, events and links, and refuses each malformed field of a span alone (its index reported, the rest of the request stored) and each malformed request whole; GenAI messages are read from all three conventions, with tool calls and results rendered. Hypothesis: arbitrary bodies raise only the parser's own error, and a span corrupted at random never takes its neighbours with it. `tests/test_otlp_fixtures.py` reads five export requests shaped as instrumentation sends them (`tests/fixtures/otlp`: an agent loop on Anthropic under the current conventions, Gemini with structured message values, enum names and numeric integers, the older per-message events with OpenAI tool calls, indexed prompt attributes past index 9, and plain HTTP, database and embeddings spans) against readings written by hand. It then breaks every span of every fixture in each of 35 ways (ids, times, kinds, statuses, attribute values, events, links), checks the broken span alone is rejected with its index and the rest read exactly as before, and checks that truncating a body at any point fails it whole. The receiver stores each fixture once across a plain and a gzipped retry. `tests/test_traces.py`: sampling keeps the configured fraction of 20,000 random traces within four standard deviations and never half a trace across batches; a resent request stores nothing and leaves the per-trace summary unchanged; a late root sets the trace's name and service; a trace across midnight has a row per day; every string stored (name, status, attributes, events, links, resource, messages) is redacted; the receiver answers like an OTLP collector, takes gzip and refuses a gzip bomb. `tests/e2e/test_traces_postgres.py` runs the same requests through PostgreSQL's COPY path and SQLite's and gets identical rows, checks one partition per day, recreates a partition dropped under a running process, and has eight instances store 1,800 overlapping spans at once with each stored exactly once. |
 | Online evaluators | `tests/test_online.py`: filters match on each field, prefixes and exact attribute types; sampling picks 5% of 20,000 traces within half a point, the same traces every time, independently for two evaluators and of the ingestion sample. Spans are queued in the write that stores them, once, only for sampled traces and matching spans. Claims are disjoint and oldest first; an expired claim is taken over with a higher fence and the stalled worker's score is refused; a stopped worker gives its spans back. Reservations never pass the limit, sixteen threads racing for a budget that fits seven get exactly seven, a Hypothesis state machine (`tests/test_budget_races.py`) drives the ledger through random reservations, refunds, partial costs, overruns and midnights and matches a model after every step, concurrent calls answered, failed (billed or not), cancelled or crashing spend exactly what their outcomes say with nothing left reserved and a sampler never seeing the row over the limit, calls in flight at midnight settle on the day they reserved, a new UTC day starts from nothing, and the reservation bound is at least the cost of the same tokens however they are cached. Calls refused by the budget send nothing; failures that cannot have been billed are refunded and the rest (timeouts, server errors, cancellations) are charged in full. Forty spans against a $0.05 budget score until the money runs out, record the rest as over budget, spend at most $0.05, and score again the next day. `tests/e2e/test_online_postgres.py` queues through the COPY path (the same rows as SQLite, nothing again when four instances resend the request), has eight workers claim 300 spans in disjoint batches, has 32 threads race to create and reserve from one budget row (exactly 11 of 9,000 micro-dollars fit 100,000), has four workers score 60 spans at once within a $0.06 budget, and has four event loops send 120 calls of mixed outcomes at one budget row. |
 | Drift and alerts | `tests/test_drift.py` checks the baseline against values worked out by hand (two windows of four at 0.5 and 0.7: mean 0.6, between-window variance 0; three of 100 at 0.6, 0.8 and 0.7: tau² 0.0096), each CUSUM step and both directions, and the leave-one-out centroid distances. Over 4,608 stationary windows whose true rate wanders by 0.03 from hour to hour the step function raises about one false alarm per 400 windows, while standardising by sampling noise alone raises one per 40. `tests/test_drift_false_alarms.py` runs `decide` itself, rolling baseline included, on five stationary score shapes (pass/fail at 400 a window and at 30 to 45, Poisson volumes, continuous scores, a five-point rubric) and four stationary topic mixes (loose and tight topics, 60 and 200 inputs a window, a mix that wanders from hour to hour), and holds score and input monitors alike to at most 3 false alarms per 1,000 windows, with the input z close to symmetric on its log scale; a new topic taking a tenth of traffic is caught after a median of 11 windows on loose topics and 4 on tight ones; planted drops of two and three window standard deviations are caught within 12 and 6 windows, and nine in ten drops of one within 30, with few of the shifted windows let into the baseline before the alarm. A pass rate falling from 0.8 to 0.65 alarms on its second window, raises exactly one alert whose webhook carries a valid signature, and resolves after three good windows; two workers racing for the monitor process each window once; a worker that loses its lease writes nothing; reconfiguring a monitor resolves its alert and relearns; a hand resolution re-arms it. Questions shifting from billing to shipping alarm on the first shifted window through real span storage and a bag-of-words embedder. `tests/test_alerts.py` checks the HMAC against a direct computation, replays, rotation and malformed headers; one firing alert per monitor even when the existence check is bypassed; deliveries pinned to the checked address, retried with the computed backoff (`Retry-After` honoured), failed at once on 4xx and redirects, never sent before their alert fired, silenced while a silence matches, and refused to a stale claim. `tests/e2e/test_drift_postgres.py`: eight threads opening the same alert at once make one, six dispatchers claim 120 deliveries in disjoint batches, and four workers racing in five-window steps process 24 windows once each with one alert. |
-| Tracing SDK | `tests/test_trace_sdk.py` reads everything the SDK sends with the receiver's own parser. It covers every attribute type (int64 overflow, NaN, bytes, nested maps), bounds and copies at set time, status and end rules, and exceptions. Spans nest through threads, copied contexts and asyncio tasks, and through all four kinds of decorated callable, including `send`, `throw` and early `close`. Sampling 20,000 traces at 25% stays within four standard deviations and agrees with the receiver trace by trace, and traces stay whole. Other tests check `traceparent` round trips and refusals, batches that fill or time out, a full queue that drops without blocking, failed and partly refused exports, shutdown that drains or gives up, retries with `Retry-After` cut short by shutdown, and every configuration variable with bad values. `tests/test_trace_sdk_wrappers.py` runs the real anthropic SDK against a fake API (tool calls, images, thinking, cache tokens, errors, raw and managed streams, sync and async) and an OpenAI-shaped client (tool calls, streamed tool arguments, failures mid-stream). It then starts the API under uvicorn and sends 25 traced requests over HTTP, all stored with their parent links. |
-| Trace promotion | `tests/test_promote.py`: operator precedence, every field form and literal, and twenty malformed filters each reported with what went wrong and the position; bounds on length, nesting and list size. Hypothesis checks that 400 random syntax trees print to filters that parse back to the same tree, and that arbitrary text, including keyword soup, either parses or fails with a `FilterError` inside the text. Hypothesis also evaluates random filters on random records: evaluation never raises, pushdown never excludes a selected span, the negated operators are exactly `not` of their positive forms, and De Morgan's laws hold through the parser; and on 2,400 stored spans over three pages, preview reads exactly the rows pushdown allows and selects exactly those the filter does. Forty evaluation cases pin missing values, `null`, type strictness (`true` is not `1`, `"120"` is not `120`), lists and negation. Over stored spans: newest first, scores joined, order ids redacted at promotion that ingestion let through, the same question in two traces made one draft, a near-duplicate of a dataset case marked, pages of equal start times read exactly once, the window's exclusive end, SQL narrowing agreeing with the full filter, and a second promotion adding only the rejected span. The CLI and `POST /v1/promotions` are driven end to end through review and approval. |
+| Tracing SDK | `tests/test_trace_sdk.py` reads everything the SDK sends with the receiver's own parser. It covers every attribute type (int64 overflow, NaN, bytes, nested maps), bounds and copies at set time, status and end rules, and exceptions. Spans nest through threads, copied contexts and asyncio tasks, and through all four kinds of decorated callable, including `send`, `throw` and early `close`. Sampling 20,000 traces at 25% stays within four standard deviations and agrees with the receiver trace by trace, and traces stay whole. Other tests check `traceparent` round trips and refusals, batches that fill or time out, a full queue that drops without blocking, failed and partly refused exports, shutdown that drains or gives up, retries with `Retry-After` cut short by shutdown, and every configuration variable with bad values. `tests/test_trace_sdk_wrappers.py` runs the real anthropic SDK against a fake API (tool calls, images, thinking, cache tokens, errors, raw and managed streams, sync and async) and an OpenAI-shaped client (tool calls, streamed tool arguments, failures mid-stream). It then starts the API under uvicorn and sends 25 traced requests over HTTP, all stored with their parent links. A seeded id source gives the same trace and span ids on every run, different ones for another seed. |
+| Trace promotion | `tests/test_promote.py`: operator precedence, every field form and literal, and twenty malformed filters each reported with what went wrong and the position; bounds on length, nesting and list size. Hypothesis checks that 400 random syntax trees print to filters that parse back to the same tree, and that arbitrary text, including keyword soup, either parses or fails with a `FilterError` inside the text. Hypothesis also evaluates random filters on random records: evaluation never raises, pushdown never excludes a selected span, the negated operators are exactly `not` of their positive forms, and De Morgan's laws hold through the parser; and on 2,400 stored spans over three pages, preview reads exactly the rows pushdown allows and selects exactly those the filter does. Forty evaluation cases pin missing values, `null`, type strictness (`true` is not `1`, `"120"` is not `120`), lists and negation. Over stored spans: newest first, scores joined, order ids redacted at promotion that ingestion let through, the same question in two traces made one draft, a near-duplicate of a dataset case marked, pages of equal start times read exactly once, the window's exclusive end, SQL narrowing agreeing with the full filter, and a second promotion adding only the rejected span. The CLI and `POST /v1/promotions` are driven end to end through review and approval. With a conversation template, agent spans become conversation cases whose user turns are the span's user messages in order, redacted again; the same dialogue is one draft while dialogues that differ in one turn stay apart (their JSON is mostly the shared template), a case already in the dataset with the same turns is marked, spans with no user messages or too many turns are unusable with the reason, and `--goal` with `--persona`, `--max-turns` and `--success` is driven through the CLI. |
 | Hashing and redaction | Hypothesis: the dataset hash ignores key order, whitespace and line order but changes with any field; generated emails and Luhn-valid card numbers are always removed; redaction is idempotent. A catastrophic regex is stopped by its time limit. |
 | Worker daemons | On PostgreSQL, an API that only queues and four `evalkit worker` processes share an 800-case run; one is SIGKILLed and the others finish it with every case recorded once. A cancel reaches workers by notification in well under the 20 s their heartbeat would take, a SIGTERMed worker exits 0 after handing its cases to the other, and eight threads taking slots at once on a run capped at three get exactly three. In-process tests cover priority order, caps, drains that finish in-flight cases and drains that time out. |
 | Crash safety | A CLI run on PostgreSQL is killed with SIGKILL mid-run; a resume joins at once and takes the dead process's cases over when their leases expire, with every case recorded exactly once. Four processes share one run on PostgreSQL and one is SIGKILLed: the other three finish it, each case recorded and paid for once. Eight threads claiming at once get disjoint batches. In-process tests interrupt runs, take cases over from under a running process (its late results are refused) and check that finished work is saved and not repeated. |
@@ -1845,6 +1929,7 @@ tests compare the bodies they received with the exact bodies expected.
 | A booking agent end to end | `tests/test_booking_end_to_end.py` serves the reference agent and its `--skip-lookup` twin on local sockets and drives the CLI through `examples/agents` unchanged. 50 dialogues with a scripted user end on goal reached, give-up or the turn limit. A run SIGKILLed mid-dialogue in a child process resumes with every outcome, step and turn equal to an uninterrupted run, the agent answers each step once over both processes, and at least one dialogue is finished from where the kill left it. The blind agent confirms as many bookings and fails the gate on `tool_calls` (-54%). |
 | A RAG pipeline end to end | `tests/test_rag_demo.py` serves `examples/rag/server.py` on a local socket and drives the CLI through `examples/rag` unchanged. Every case stores the recorded ranking and an answer copied from an answering document among its top 3; on the regressed retriever the eight questions that lose that document score 0 on `answer_completeness` and `context_recall`, mean recall@3 is exactly 5/9, the RAG report attributes all eight to a retrieval miss, and the gate fails on recall@3, nDCG@5 and answer completeness. A rerun sends nothing to the fakes. |
 | Decision statistics end to end | `tests/test_decisions_demo.py` serves `examples/decisions/server.py` on a local socket and drives the CLI through `examples/decisions` unchanged. The 60-case pilot has both builds at 51 of 60 with 8 disagreements, and the plan asks for exactly 471 cases at a simulated power within 3 points of 80%; on those 471 the build under review is exactly 24 questions worse and the gate fails it. gate-run on the broken build stops at the checkpoint of 40 cases with most cases never run. The six candidates score what the server says, the tournament settles in the true order after 544 comparisons, and the same tournament again sends nothing to the fakes and costs nothing. |
+| Production traces end to end | `tests/test_traces_demo.py` drives the traced reference agent through a booking: every step is a `chat booker` span under the caller's `traceparent`, read back by the receiver's parser with the transcript, tool calls and results, finish reason and tokens; a replayed step is marked and a malformed request ends its span in error; with no endpoint the agent makes no spans. The replay's traffic mix, schedule, simulated clock, fake judge and signature check are tested on their own, as is every expectation it enforces. A replay of 600 conversations then runs through the API under uvicorn: all stored with every step under its root, each evaluator scoring exactly the traces its hash sample keeps, the judge within its daily budget with nothing left reserved, and the drop visible in the booking rate. CI runs `examples/traces/demo.sh` in full: one alert after the drop, delivered once with a valid signature, and promoted failures that the fixed agent resolves and the blind one fails. |
 | Slices | `tests/test_slices.py` plants a regression in one tag: two fake runs at 80% accuracy whose differences cancel over 400 cases (-1.0%, no detectable change), while the 40 `billing` cases lose 25 and win none. `--by tag` finds billing worse and `--require-slice billing` fails the gate; splits and regions, which dilute it, pass. Holm-adjusted p-values equal Holm over the tested pairs (Hypothesis), 40 null slices report a false regression in at most 2 of 20 trials, too-small slices are left out of the family and fail a rule that requires them, and on two dataset versions the slices cover only the unchanged cases. With pass/fail scores, one region of 50 among 20 that loses 60% of its passing cases is found worse in all 20 trials (40%: 15 of 20, near the edge of what 20 Holm-corrected tests can see), the gate requiring it fails exactly when it is found, and with nothing planted `any_slice` fails at most 2 of 20 trials. |
 | Near-duplicates | `tests/test_dedupe.py` checks shingles and exact Jaccard values worked out by hand, MinHash estimates on sets of known overlap (within four standard errors) and their bias over 300 random pairs (under 0.01), batched signatures equal to the minimum computed directly (Hypothesis, including sets larger than a block), the band layout's curve, and 60 planted one-word edits among 400 random texts: every one is found, pointing at its original, and no random text is flagged. On real texts with random word edits, four shingling settings keep the estimate within four standard errors of the exact Jaccard (Hypothesis, derandomised); every reported duplicate's similarity is too, pairs four standard errors above the threshold are always caught and pairs below never; and the share of pairs of known similarity that become LSH candidates follows 1 - (1 - s^r)^b at seven points from 0.5 to 0.9. |
 | Generation and review | `tests/test_generate.py` drives a scripted model through three documents: an empty case is invalid, a near-copy of a dataset case, an exact repeat and a near-repeat in one reply are marked duplicate of the right case, a refusal, a cut-off reply, a reply off the schema and a failed call are errors for their document, and a rerun is served from the cache. Approval makes one edit version, re-checks against cases added since, forces named duplicates in, creates a missing dataset, recovers when the edit went in but the drafts were not marked, and retries a conflicting writer; through the CLI and the API too. |
@@ -1950,7 +2035,7 @@ src/evalkit/cli.py         command line
 src/evalkit/db/            SQLAlchemy models and Alembic migrations
 sdk/python/evalkit_trace/  the tracing SDK (standard library only): spans, context, sampling,
                            batching OTLP/HTTP JSON export, anthropic and OpenAI-compatible wrappers
-examples/                  demos, bundled datasets, live, three-provider, agent, RAG and dataset-building configs, CI workflow
+examples/                  demos, bundled datasets, live, three-provider, agent, RAG, dataset-building and production-trace configs, CI workflow
 benchmarks/                harness benchmarks
 ```
 

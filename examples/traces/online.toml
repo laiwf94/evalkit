@@ -1,0 +1,22 @@
+# EVALKIT_ONLINE_FILE for the traces demo: read by the API, which queues the
+# sampled spans as it stores them, and by replay.py, which scores them.
+[online]
+concurrency = 8
+batch_size = 64
+
+# Did the conversation end with a booking? 5% of conversations, no model calls.
+[[online.evaluators]]
+name = "booked"
+sample_rate = 0.05
+daily_budget_usd = 0.0
+filter = { services = ["booking-app"], operations = ["invoke_agent"] }
+scorer = { type = "regex", pattern = "confirmation BK-\\d{6}" }
+
+# A judge on another 5%, with a daily budget too small for all of them: the
+# calls that would not fit are refused and recorded as over_budget.
+[[online.evaluators]]
+name = "helpful"
+sample_rate = 0.05
+daily_budget_usd = 0.15
+filter = { services = ["booking-app"], operations = ["invoke_agent"] }
+scorer = { type = "judge", provider = "demo-judge", model = "judge-1", max_tokens = 256, rubric = "Did the assistant get the user a table, or say clearly why it could not?" }

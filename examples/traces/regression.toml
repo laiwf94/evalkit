@@ -1,0 +1,27 @@
+# The failures promoted from production, replayed against the booking agent:
+# each case's user says what a user said in a failing trace, and the agent's
+# tools answer from the same sandbox production had. The agent's URL is
+# operator config (EVALKIT_HTTP_TARGETS_FILE: [endpoints.booker]).
+label = "regression"
+
+[dataset]
+name = "booking-regressions"
+
+[target]
+type = "http_agent"
+endpoint = "booker"
+sandbox = "sandbox.toml"
+max_steps = 8
+
+[target.simulator]
+type = "scripted"
+
+# The dialogue ended with a booking, or with a plain answer that nothing is
+# free on the day (2027-01-11 is fully booked): what a working agent says.
+[[scorers]]
+type = "regex"
+name = "resolved"
+pattern = "confirmation BK-\\d{6}|There are no free tables"
+
+[options]
+concurrency = 8

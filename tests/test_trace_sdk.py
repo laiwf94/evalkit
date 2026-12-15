@@ -535,6 +535,30 @@ def test_sampling_keeps_the_rate_and_agrees_with_the_receiver() -> None:
     assert all(server_sampled(s.trace_id, 0.25) for s in spans)
 
 
+def test_a_seeded_id_source_makes_traces_reproducible() -> None:
+    def ids(seed: int) -> list[tuple[str, str, str]]:
+        t, exp = memory_tracer(ids=random.Random(seed), clock=lambda: 1_000)
+        for _ in range(3):
+            with t.span("root", root=True), t.span("child"):
+                pass
+        assert t.flush()
+        return [(s.trace_id, s.span_id, s.parent_span_id or "") for s in parsed(exp)]
+
+    first = ids(7)
+    assert first == ids(7)
+    assert first != ids(8)
+    assert len({trace for trace, _, _ in first}) == 3
+    # The ids drawn are exactly the seeded generator's, never zero.
+    draw = random.Random(7)
+    assert f"{draw.getrandbits(128):032x}" in {trace for trace, _, _ in first}
+    # Without a source the ids differ every time.
+    plain, exp = memory_tracer()
+    with plain.span("a"), plain.span("b"):
+        pass
+    assert plain.flush()
+    assert len({s.span_id for s in parsed(exp)}) == 2
+
+
 def test_unsampled_spans_carry_ids_and_record_nothing() -> None:
     t, exp = memory_tracer(sample_rate=0)
     with t.span("dropped", attributes={"a": 1}) as s:

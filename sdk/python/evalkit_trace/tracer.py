@@ -62,16 +62,18 @@ def sampled(trace_id: str, rate: float) -> bool:
     return int(trace_id[-14:], 16) < rate * (1 << _RANDOM_BITS)
 
 
-def _new_trace_id() -> str:
+def _new_trace_id(ids: random.Random | None = None) -> str:
+    draw = random.getrandbits if ids is None else ids.getrandbits
     while True:
-        n = random.getrandbits(128)
+        n = draw(128)
         if n:
             return f"{n:032x}"
 
 
-def _new_span_id() -> str:
+def _new_span_id(ids: random.Random | None = None) -> str:
+    draw = random.getrandbits if ids is None else ids.getrandbits
     while True:
-        n = random.getrandbits(64)
+        n = draw(64)
         if n:
             return f"{n:016x}"
 
@@ -85,6 +87,10 @@ class Tracer:
 
     With no exporter the tracer is off: every span is a ``NonRecordingSpan``
     that makes no ids, carrying its parent's context (if any) through.
+
+    ``clock`` gives span times in Unix nanoseconds, and ``ids``, a seeded
+    ``random.Random``, makes trace and span ids reproducible (tests, replays
+    of recorded traffic); by default they come from the ``random`` module.
     """
 
     def __init__(
@@ -100,6 +106,7 @@ class Tracer:
         delay: float = 5.0,
         limits: Limits | None = None,
         clock: Callable[[], int] = time.time_ns,
+        ids: random.Random | None = None,
     ) -> None:
         if not 0 <= sample_rate <= 1:
             raise ValueError("sample_rate must be between 0 and 1")
@@ -107,6 +114,7 @@ class Tracer:
         self.capture_content = capture_content
         self.limits = limits or Limits()
         self.clock = clock
+        self.ids = ids
         self.resource = {
             "telemetry.sdk.name": "evalkit-trace",
             "telemetry.sdk.language": "python",
@@ -162,12 +170,12 @@ class Tracer:
                 return parent
             return NonRecordingSpan(parent if isinstance(parent, SpanContext) else parent.context)
         if root or parent is None:
-            trace_id, parent_id = _new_trace_id(), None
+            trace_id, parent_id = _new_trace_id(self.ids), None
             keep = sampled(trace_id, self.sample_rate)
         else:
             ctx = parent if isinstance(parent, SpanContext) else parent.context
             trace_id, parent_id, keep = ctx.trace_id, ctx.span_id, ctx.sampled
-        context = SpanContext(trace_id, _new_span_id(), sampled=keep)
+        context = SpanContext(trace_id, _new_span_id(self.ids), sampled=keep)
         if not context.sampled:
             return NonRecordingSpan(context)
         span = Span(

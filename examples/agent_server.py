@@ -31,6 +31,18 @@ Protocol behaviour worth copying:
 * with one step left in the budget it answers in text instead of calling a tool.
 
 ``GET /healthz`` answers ``ok``; ``GET /stats`` counts answered and replayed requests.
+
+Tracing: with the evalkit tracing SDK (``sdk/python``, found next to this file
+in a checkout) and an endpoint in the standard variables, every step becomes
+a ``chat booker`` server span under the caller's ``traceparent``, recorded
+with the GenAI semantic conventions: the transcript it read, the reply or
+tool calls it made, the stop reason and token counts. So evalkit's online
+evaluators, drift monitors and ``evalkit promote`` can read its traffic::
+
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:8080/v1/traces \
+    EVALKIT_TRACE_TOKEN=... OTEL_SERVICE_NAME=booker python examples/agent_server.py
+
+With no endpoint (or without the SDK) tracing is off and costs nothing.
 """
 
 from __future__ import annotations
@@ -42,12 +54,17 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Mapping
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
 PROTOCOL = "evalkit-agent/1"
+AGENT = "booker"
+MODEL = "booker-rules-1"  # no model: the rules in respond(), named for the spans
+PROVIDER = "evalkit.example"
 MAX_BODY = 1024 * 1024
 MAX_STORED = 10_000
 DATE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
@@ -190,18 +207,105 @@ def respond(body: Any, *, skip_lookup: bool = False) -> Any:
     )
 
 
-class Agent:
-    """The answers given so far, by request id, and counts for ``/stats``."""
+def load_tracer() -> Any:
+    """The evalkit tracing SDK's global tracer (configured from the standard
+    OpenTelemetry variables), or None when the SDK cannot be imported."""
+    try:
+        et = import_module("evalkit_trace")
+    except ImportError:
+        # A checkout keeps the SDK in sdk/python, next to examples/.
+        sys.path.append(str(Path(__file__).resolve().parent.parent / "sdk" / "python"))
+        try:
+            et = import_module("evalkit_trace")
+        except ImportError:
+            return None
+    return et.get_tracer()
 
-    def __init__(self, *, skip_lookup: bool = False, delay_ms: float = 0.0) -> None:
+
+def genai_messages(messages: list[Any]) -> list[dict[str, Any]]:
+    """Protocol messages in the GenAI conventions' role-and-parts shape."""
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        parts: list[dict[str, Any]] = []
+        if m.get("role") == "tool":
+            for r in m.get("results") or []:
+                if isinstance(r, dict):
+                    response = r["result"] if "result" in r else {"error": r.get("error")}
+                    parts.append(
+                        {"type": "tool_call_response", "id": r.get("id"), "response": response}
+                    )
+        else:
+            if m.get("content"):
+                parts.append({"type": "text", "content": str(m["content"])})
+            for c in m.get("tool_calls") or []:
+                if isinstance(c, dict):
+                    parts.append(
+                        {
+                            "type": "tool_call",
+                            "id": c.get("id"),
+                            "name": c.get("name"),
+                            "arguments": c.get("arguments"),
+                        }
+                    )
+        out.append({"role": m.get("role"), "parts": parts})
+    return out
+
+
+def _step_attributes(body: Any, answer: Any) -> dict[str, Any]:
+    """What a ``chat booker`` span records about one answered step."""
+    message = answer["message"]
+    finish = answer.get("stop_reason") or ("tool_call" if message["tool_calls"] else "stop")
+    output = genai_messages([{"role": "assistant", **message}])[0] | {"finish_reason": finish}
+    return {
+        "gen_ai.input.messages": json.dumps(genai_messages(body["messages"])),
+        "gen_ai.output.messages": json.dumps([output]),
+        "gen_ai.response.finish_reasons": [finish],
+        "gen_ai.usage.input_tokens": answer["usage"]["input_tokens"],
+        "gen_ai.usage.output_tokens": answer["usage"]["output_tokens"],
+        "booker.step": body.get("step"),
+    }
+
+
+class Agent:
+    """The answers given so far, by request id, and counts for ``/stats``.
+
+    ``skip_lookup`` can be changed while serving: the traces example flips it
+    to plant a quality drop in the middle of its traffic. ``tracer`` is an
+    evalkit tracing SDK tracer, or None for no spans."""
+
+    def __init__(
+        self, *, skip_lookup: bool = False, delay_ms: float = 0.0, tracer: Any = None
+    ) -> None:
         self.skip_lookup = skip_lookup
         self.delay_ms = delay_ms
+        self.tracer = tracer if tracer is not None and tracer.enabled else None
         self.stored: OrderedDict[str, bytes] = OrderedDict()
         self.lock = threading.Lock()
         self.answered = 0
         self.replayed = 0
 
-    def handle(self, raw: bytes, key: str | None) -> tuple[int, bytes]:
+    def handle(
+        self, raw: bytes, key: str | None, headers: Mapping[str, str] | None = None
+    ) -> tuple[int, bytes]:
+        if self.tracer is None:
+            return self._handle(raw, key, None)
+        parent = import_module("evalkit_trace").extract(headers or {})
+        attributes = {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.provider.name": PROVIDER,
+            "gen_ai.agent.name": AGENT,
+            "gen_ai.request.model": MODEL,
+            "gen_ai.response.model": MODEL,
+        }
+        with self.tracer.span(
+            f"chat {AGENT}", kind="server", parent=parent, attributes=attributes
+        ) as span:
+            status, payload = self._handle(raw, key, span)
+            if status != HTTPStatus.OK:
+                span.set_status("error", json.loads(payload)["error"])
+            return status, payload
+
+    def _handle(self, raw: bytes, key: str | None, span: Any) -> tuple[int, bytes]:
         try:
             body = json.loads(raw)
         except (ValueError, RecursionError):
@@ -214,11 +318,16 @@ class Agent:
                 if stored is not None:
                     self.stored.move_to_end(rid)
                     self.replayed += 1
+                    if span is not None:
+                        span.set_attribute("booker.replayed", True)
                     return HTTPStatus.OK, stored
         try:
-            answer = json.dumps(respond(body, skip_lookup=self.skip_lookup)).encode()
+            reply = respond(body, skip_lookup=self.skip_lookup)
         except BadRequestError as exc:
             return HTTPStatus.BAD_REQUEST, _error(str(exc))
+        answer = json.dumps(reply).encode()
+        if span is not None:
+            span.set_attributes(_step_attributes(body, reply))
         if self.delay_ms:
             time.sleep(self.delay_ms / 1000)  # stands in for model calls
         with self.lock:
@@ -257,7 +366,9 @@ def make_server(host: str, port: int, agent: Agent) -> ThreadingHTTPServer:
                 self._refuse(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, _error("the body is too large"))
                 return
             raw = self.rfile.read(int(length))
-            status, payload = agent.handle(raw, self.headers.get("Idempotency-Key"))
+            status, payload = agent.handle(
+                raw, self.headers.get("Idempotency-Key"), dict(self.headers.items())
+            )
             self._send(status, payload)
 
         def _refuse(self, status: int, payload: bytes) -> None:
@@ -293,9 +404,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-lookup", action="store_true", help="book without find_slots")
     parser.add_argument("--delay-ms", type=float, default=0.0, help="wait this long per answer")
     args = parser.parse_args(argv)
-    server = make_server(
-        args.host, args.port, Agent(skip_lookup=args.skip_lookup, delay_ms=args.delay_ms)
-    )
+    tracer = load_tracer()
+    agent = Agent(skip_lookup=args.skip_lookup, delay_ms=args.delay_ms, tracer=tracer)
+    server = make_server(args.host, args.port, agent)
     port = server.server_address[1]
     if args.port_file:
         tmp = Path(args.port_file + ".tmp")
@@ -308,6 +419,8 @@ def main(argv: list[str] | None = None) -> int:
         pass
     finally:
         server.server_close()
+        if tracer is not None:
+            tracer.shutdown(5.0)
     return 0
 
 

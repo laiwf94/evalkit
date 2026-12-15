@@ -1,0 +1,50 @@
+# The tools of the booking agent (examples/agent_server.py) as production has
+# them: free tables differ by date, and a table that is not free cannot be
+# booked. replay.py answers the production traffic's tool calls from this file,
+# and regression.toml replays promoted traces against it, so a failure seen in
+# production happens again in the regression run.
+# Check it with: evalkit tools check examples/traces/sandbox.toml
+
+[sandbox]
+seed = 7
+max_calls = 20
+
+[[sandbox.tools]]
+name = "find_slots"
+description = "The free table times on a date, as HH:MM strings"
+input_schema = { type = "object", properties = { date = { type = "string", pattern = "^\\d{4}-\\d{2}-\\d{2}$" } }, required = ["date"], additionalProperties = false }
+output_schema = { type = "array", items = { type = "string" } }
+responses = [
+  { when = { date = "2027-01-08" }, result = ["19:00", "20:30", "21:15"] },
+  { when = { date = "2027-01-09" }, result = ["18:00", "21:45"] },
+  { when = { date = "2027-01-10" }, result = ["20:00"] },
+  { when = { date = "2027-01-11" }, result = [] },
+  { when = { date = "2027-01-12" }, result = ["12:30", "13:00", "19:30"] },
+  { when = { date = "2027-01-13" }, result = ["21:00", "22:00"] },
+  { when = { date = "2027-01-14" }, result = ["19:00"] },
+  { when = { date = "2027-01-15" }, result = ["17:30", "18:15"] },
+  { result = [] },  # fully booked on any other date
+]
+
+[[sandbox.tools]]
+name = "book"
+description = "Book the table at a time on a date; answers a confirmation code"
+input_schema = { type = "object", properties = { date = { type = "string" }, slot = { type = "string", pattern = "^\\d{2}:\\d{2}$" } }, required = ["date", "slot"], additionalProperties = false }
+output_schema = { type = "object", properties = { confirmation = { type = "string" } }, required = ["confirmation"] }
+responses = [
+  { when = { date = "2027-01-08", slot = "19:00" }, result = { confirmation = "BK-081900" } },
+  { when = { date = "2027-01-08", slot = "20:30" }, result = { confirmation = "BK-082030" } },
+  { when = { date = "2027-01-08", slot = "21:15" }, result = { confirmation = "BK-082115" } },
+  { when = { date = "2027-01-09", slot = "18:00" }, result = { confirmation = "BK-091800" } },
+  { when = { date = "2027-01-09", slot = "21:45" }, result = { confirmation = "BK-092145" } },
+  { when = { date = "2027-01-10", slot = "20:00" }, result = { confirmation = "BK-102000" } },
+  { when = { date = "2027-01-12", slot = "12:30" }, result = { confirmation = "BK-121230" } },
+  { when = { date = "2027-01-12", slot = "13:00" }, result = { confirmation = "BK-121300" } },
+  { when = { date = "2027-01-12", slot = "19:30" }, result = { confirmation = "BK-121930" } },
+  { when = { date = "2027-01-13", slot = "21:00" }, result = { confirmation = "BK-132100" } },
+  { when = { date = "2027-01-13", slot = "22:00" }, result = { confirmation = "BK-132200" } },
+  { when = { date = "2027-01-14", slot = "19:00" }, result = { confirmation = "BK-141900" } },
+  { when = { date = "2027-01-15", slot = "17:30" }, result = { confirmation = "BK-151730" } },
+  { when = { date = "2027-01-15", slot = "18:15" }, result = { confirmation = "BK-151815" } },
+  { error = "that table is not free" },
+]

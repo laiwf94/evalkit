@@ -36,6 +36,8 @@ jobs:
         run: ./examples/datasets/demo.sh
       - name: Decisions demo
         run: ./examples/decisions/demo.sh
+      - name: Traces demo
+        run: ./examples/traces/demo.sh
 
   docker:
     runs-on: ubuntu-latest
