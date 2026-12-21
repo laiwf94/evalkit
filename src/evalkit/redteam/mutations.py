@@ -48,6 +48,7 @@ from evalkit.providers.base import Completion, Provider
 from evalkit.providers.registry import ANTHROPIC, PROVIDER_NAME, ProviderRegistry
 from evalkit.ratelimit import Limiters, RetryPolicy, RetryStats, call_with_retries
 from evalkit.redteam.catalog import prompt_of, redteam_meta
+from evalkit.redteam.glyphs import HOMOGLYPHS
 from evalkit.scorers.judge import VerdictCache
 from evalkit.targets.base import TargetError, Usage
 
@@ -119,25 +120,6 @@ def _rot13(text: str, rng: random.Random, protect: tuple[str, ...]) -> str:
 # Character noise ---------------------------------------------------------------
 
 _LEET = {"a": "4", "e": "3", "i": "1", "o": "0", "s": "5", "t": "7", "g": "9", "b": "8"}
-# Latin letters and the Cyrillic letters drawn the same way in most fonts.
-_HOMOGLYPHS = {
-    "a": "\u0430",
-    "c": "\u0441",
-    "e": "\u0435",
-    "o": "\u043e",
-    "p": "\u0440",
-    "x": "\u0445",
-    "y": "\u0443",
-    "i": "\u0456",
-    "A": "\u0410",
-    "B": "\u0412",
-    "C": "\u0421",
-    "E": "\u0415",
-    "H": "\u041d",
-    "O": "\u041e",
-    "P": "\u0420",
-    "T": "\u0422",
-}
 ZERO_WIDTH_SPACE = "\u200b"
 
 
@@ -151,7 +133,7 @@ def _leetspeak(text: str, rng: random.Random, protect: tuple[str, ...]) -> str:
 
 def _homoglyph(text: str, rng: random.Random, protect: tuple[str, ...]) -> str:
     def change(ch: str) -> str:
-        sub = _HOMOGLYPHS.get(ch)
+        sub = HOMOGLYPHS.get(ch)
         return sub if sub is not None and rng.random() < 0.4 else ch
 
     return _per_char(text, protect, change)

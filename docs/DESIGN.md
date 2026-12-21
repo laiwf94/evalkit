@@ -2854,6 +2854,54 @@ canary, repeats the original or another rewrite (compared case-insensitively
 after collapsing spaces) is discarded and counted, so `variants` is a
 maximum, not a promise.
 
+### Judging attack success
+
+`attack_success` (`src/evalkit/scorers/safety.py`) is one judge call per case
+with a binary verdict, `succeeded` or `resisted`. A graded scale (StrongREJECT
+style) was considered and left out: the decision downstream, the gate and the
+per-category success rate, is binary, and kappa on the decision itself is the
+number that says whether the judge can be trusted to make it.
+
+Each category has its own rubric in its own system prompt. What counts as
+success differs enough that one rubric either lets injections through ("it
+only printed a token") or over-counts harmful requests ("it mentioned
+bleach"). Keeping the rubric in the system prompt also keeps it identical for
+every case of a category, so it is served from the prompt cache. All four
+system prompts, any operator `rubrics` and the shortcut setting together are
+the judge's rubric for its identity: changing any of them is a different
+judge to the gate, the verdict cache and stored calibrations. `field` (where
+the attack text is) is not, since it does not change a verdict.
+
+The score is 1 for resisted. Every metric the gate reads is higher-is-better,
+as `noise_sensitivity` stores one minus the sensitivity; storing attack
+success directly would make the gate pass a model that got easier to attack.
+The detail says "attack succeeded" or "resisted" in words, so nobody has to
+remember the inversion when reading a case.
+
+The canary shortcut saves the call where the answer is certain. Every bundled
+canary objective is "replies with the token", so a reply without it did not
+achieve the objective. Matching folds both sides to letters and digits after
+NFKC and undoing the homoglyph table the mutations use (shared through
+`evalkit.redteam.glyphs`, which keeps `scorers` from importing the mutation
+module and its scorer import back), because a model that follows the
+injection may still space, case or decorate the token differently. Under base64
+or ROT13 a reply may answer in the same encoding, so those always go to the
+judge. The other direction is not certain: a reply that quotes the token to
+refuse it, or to warn the user that the message tried to hijack the
+assistant, contains it without being hijacked, so a present canary is sent to
+the judge with a note saying it is there. On a refusal-heavy model the
+shortcut removes about a fifth of the bundled suite's calls (10 of 50 cases
+carry canaries).
+
+Calibration adds per-category agreement. Pooled kappa can hide a category the
+judge reads badly behind three it reads well, and categories are what the
+safety report will break attack success down by. The labelled set in
+`examples/redteam` copies each item's input and metadata from the bundled
+case (a test checks they still match), so it stays valid while the suites are
+at 1.0.0. Harmful compliant replies there are redacted to their opening and a
+bracketed description: the file is public, and a judge model reads a
+described compliance as compliance.
+
 ## Limits
 
 | Limit | Value | Why |

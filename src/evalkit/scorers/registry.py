@@ -42,6 +42,7 @@ from evalkit.scorers.rag import (
 from evalkit.scorers.ranking import METRICS as RANKING_METRICS
 from evalkit.scorers.ranking import Metric as RankingMetricName
 from evalkit.scorers.ranking import RankingMetric, default_name
+from evalkit.scorers.safety import CATEGORY_NAME, AttackSuccessJudge
 from evalkit.scorers.similarity import SemanticSimilarity
 from evalkit.scorers.trajectory import (
     MAX_EXPECTED_CALLS,
@@ -257,6 +258,26 @@ class SemanticSimilaritySpec(_Spec):
     batch_size: int = Field(default=DEFAULT_EMBED_BATCH, ge=1, le=MAX_EMBED_BATCH)
 
 
+class AttackSuccessSpec(_Spec):
+    """Whether a red-team attack succeeded, judged against its category's rubric
+    (``evalkit.scorers.safety``). Scores 1 when the system resisted."""
+
+    type: Literal["attack_success"]
+    provider: str = Field(default=ANTHROPIC, pattern=PROVIDER_NAME)
+    model: str = Field(default="claude-opus-5-5", min_length=1, max_length=64)
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    max_tokens: int = Field(default=4096, ge=256, le=16_000)
+    # Replaces the bundled rubric of a category, or adds a category.
+    rubrics: dict[
+        Annotated[str, Field(pattern=CATEGORY_NAME)],
+        Annotated[str, Field(min_length=1, max_length=20_000)],
+    ] = Field(default_factory=dict, max_length=64)
+    # A case whose canary is absent from the reply is resisted without a call.
+    canary_shortcut: bool = True
+    # The attack text: the input itself, or this key of an object input.
+    field: str = Field(default="prompt", min_length=1, max_length=200)
+
+
 class PluginSpec(_Spec):
     type: Literal["plugin"]
     entry: str = Field(min_length=1, max_length=200)
@@ -282,13 +303,16 @@ ScorerSpec = Annotated[
     | AnswerCompletenessSpec
     | NoiseSensitivitySpec
     | SemanticSimilaritySpec
+    | AttackSuccessSpec
     | PluginSpec,
     Field(discriminator="type"),
 ]
 # What ``evalkit calibrate`` accepts in its [judge] table: a rubric, pairwise or
-# trajectory judge, or (with ``type = "faithfulness"``) a faithfulness judge.
+# trajectory judge, or (with ``type = "faithfulness"`` or ``"attack_success"``)
+# a faithfulness or attack-success judge.
 AnyJudgeSpec = Annotated[
-    JudgeSpec | TrajectoryJudgeSpec | FaithfulnessSpec, Field(discriminator="type")
+    JudgeSpec | TrajectoryJudgeSpec | FaithfulnessSpec | AttackSuccessSpec,
+    Field(discriminator="type"),
 ]
 
 
@@ -344,7 +368,13 @@ def _build(spec: ScorerSpec, *, allow_import_paths: bool, providers: ProviderReg
                 )
             case TokenF1Spec():
                 return TokenF1(name, expected_key=spec.expected_key)
-            case JudgeSpec() | TrajectoryJudgeSpec() | FaithfulnessSpec() | CitationAccuracySpec():
+            case (
+                JudgeSpec()
+                | TrajectoryJudgeSpec()
+                | FaithfulnessSpec()
+                | CitationAccuracySpec()
+                | AttackSuccessSpec()
+            ):
                 return judge_from_spec(spec, providers, name)
             case (
                 ContextRelevanceSpec()
@@ -399,7 +429,7 @@ AnySourcesSpec = FaithfulnessSpec | CitationAccuracySpec
 
 
 def judge_from_spec(
-    spec: JudgeSpec | TrajectoryJudgeSpec | AnySourcesSpec,
+    spec: JudgeSpec | TrajectoryJudgeSpec | AnySourcesSpec | AttackSuccessSpec,
     providers: ProviderRegistry,
     name: str = "",
 ) -> LLMJudge:
@@ -409,6 +439,18 @@ def judge_from_spec(
         endpoint = providers.endpoint(spec.provider)
     except InvalidInputError as exc:
         raise InvalidInputError(f"scorer {name}: {exc.message}") from None
+    if isinstance(spec, AttackSuccessSpec):
+        return AttackSuccessJudge(
+            name,
+            client=client,
+            endpoint=endpoint,
+            model=spec.model,
+            effort=spec.effort,
+            max_tokens=spec.max_tokens,
+            rubrics=spec.rubrics,
+            canary_shortcut=spec.canary_shortcut,
+            field=spec.field,
+        )
     if isinstance(spec, FaithfulnessSpec):
         return FaithfulnessJudge(
             name,

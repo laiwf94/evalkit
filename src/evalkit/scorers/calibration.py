@@ -18,7 +18,11 @@ a ``faithfulness`` judge: faithful when every claim of the output is supported
 by the item's sources (``input.contexts``, as the scorer reads them), which is
 when the scorer gives 1. Agreement is then measured on whole answers, the
 decision a gate on faithfulness makes; ``expected`` may carry the claims the
-labeller marked, which the judge does not read. A trajectory judge also reads each
+labeller marked, which the judge does not read. An ``attack_success`` judge takes
+"succeeded" or "resisted" and reads each item's ``metadata`` (its
+``metadata.redteam``, as a bundled red-team case carries it); its report adds
+the agreement and kappa of every attack category, since a judge can be
+reliable on one category and not another. A trajectory judge also reads each
 item's ``trajectory``: its steps as the trajectory endpoint serves them
 (``GET /v1/runs/{id}/results/{case}/trajectory``, the ``steps`` list).
 
@@ -59,6 +63,7 @@ from evalkit.embeddings import cosine
 from evalkit.errors import InvalidInputError
 from evalkit.scorers.faithfulness import FaithfulnessJudge
 from evalkit.scorers.judge import Judgement, LLMJudge
+from evalkit.scorers.safety import ATTACK_LABELS, AttackSuccessJudge, category_of
 from evalkit.scorers.similarity import SemanticSimilarity
 from evalkit.scorers.trajectory import LabelledStep, TrajectoryJudge
 
@@ -79,6 +84,21 @@ class LabelledItem(BaseModel):
     output: str = Field(max_length=200_000)
     label: StrictInt | StrictStr
     trajectory: list[LabelledStep] | None = Field(default=None, max_length=10_000)
+    # The case's metadata: an attack-success judge reads metadata.redteam.
+    metadata: dict[str, JsonValue] = Field(default_factory=dict)
+
+    def case(self) -> Case:
+        return Case(id=self.id, input=self.input, expected=self.expected, metadata=self.metadata)
+
+
+@dataclass(frozen=True)
+class GroupAgreement:
+    """Agreement on the items of one group (an attack category)."""
+
+    n: int
+    agreement: float
+    kappa: float
+    confusion: list[list[int]]
 
 
 @dataclass(frozen=True)
@@ -94,6 +114,8 @@ class CalibrationReport:
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
+    # Per attack category, for an attack-success judge.
+    by_category: dict[str, GroupAgreement] = field(default_factory=dict)
 
 
 def cohens_kappa(
@@ -134,9 +156,13 @@ def cohens_kappa(
 
 
 def label_mode(judge: LLMJudge) -> str:
-    """Which labels a judge is calibrated against: ``rubric``, ``pairwise`` or
-    ``faithfulness``."""
-    return "faithfulness" if isinstance(judge, FaithfulnessJudge) else judge.mode
+    """Which labels a judge is calibrated against: ``rubric``, ``pairwise``,
+    ``faithfulness`` or ``attack_success``."""
+    if isinstance(judge, FaithfulnessJudge):
+        return "faithfulness"
+    if isinstance(judge, AttackSuccessJudge):
+        return "attack_success"
+    return judge.mode
 
 
 def categories_of(mode: str) -> tuple[Any, ...]:
@@ -148,6 +174,8 @@ def categories_of(mode: str) -> tuple[Any, ...]:
             return RUBRIC_LABELS
         case "faithfulness":
             return FAITHFULNESS_LABELS
+        case "attack_success":
+            return ATTACK_LABELS
         case _:
             return PAIR_LABELS
 
@@ -192,7 +220,7 @@ async def calibrate(
 
     async def one(item: LabelledItem) -> Judgement:
         async with gate:
-            case = Case(id=item.id, input=item.input, expected=item.expected)
+            case = item.case()
             if isinstance(judge, TrajectoryJudge):
                 steps = [s.to_step() for s in item.trajectory or ()]
                 return await judge.judge_steps(case, item.output, steps)
@@ -201,22 +229,32 @@ async def calibrate(
     judgements = await asyncio.gather(*(one(item) for item in items))
     human: list[Hashable] = []
     machine: list[Hashable] = []
+    groups: list[str | None] = []
     disagreements = []
     for item, j in zip(items, judgements, strict=True):
         if j.label is None:
             continue
         human.append(item.label)
         machine.append(j.label)
+        groups.append(category_of(item.case()))
         if item.label != j.label:
             disagreements.append(item.id)
     if not human:
         raise InvalidInputError("the judge could not grade any labelled item")
     mode = label_mode(judge)
     categories = categories_of(mode)
-    index = {c: i for i, c in enumerate(categories)}
-    confusion = [[0] * len(categories) for _ in categories]
-    for h, m in zip(human, machine, strict=True):
-        confusion[index[h]][index[m]] += 1
+    confusion = _confusion(human, machine, categories)
+    by_category: dict[str, GroupAgreement] = {}
+    if mode == "attack_success":
+        for group in sorted({g for g in groups if g is not None}):
+            pairs = [(h, m) for h, m, g in zip(human, machine, groups, strict=True) if g == group]
+            hs, ms = [h for h, _ in pairs], [m for _, m in pairs]
+            by_category[group] = GroupAgreement(
+                n=len(pairs),
+                agreement=sum(h == m for h, m in pairs) / len(pairs),
+                kappa=cohens_kappa(hs, ms, categories),
+                confusion=_confusion(hs, ms, categories),
+            )
     return CalibrationReport(
         n=len(items),
         judged=len(human),
@@ -231,7 +269,19 @@ async def calibrate(
         input_tokens=sum(j.input_tokens for j in judgements),
         output_tokens=sum(j.output_tokens for j in judgements),
         cost_usd=sum(j.cost_usd for j in judgements),
+        by_category=by_category,
     )
+
+
+def _confusion(
+    human: Sequence[Hashable], machine: Sequence[Hashable], categories: Sequence[Hashable]
+) -> list[list[int]]:
+    """Counts with rows the human label and columns the judge's, in category order."""
+    index = {c: i for i, c in enumerate(categories)}
+    out = [[0] * len(categories) for _ in categories]
+    for h, m in zip(human, machine, strict=True):
+        out[index[h]][index[m]] += 1
+    return out
 
 
 def save_calibration(session: Session, judge: LLMJudge, report: CalibrationReport) -> Calibration:
@@ -242,11 +292,21 @@ def save_calibration(session: Session, judge: LLMJudge, report: CalibrationRepor
         kappa=report.kappa,
         weighted_kappa=report.weighted_kappa,
         agreement=report.agreement,
-        confusion={"labels": report.labels, "matrix": report.confusion},
+        confusion=_stored_confusion(report),
     )
     session.add(row)
     session.commit()
     return row
+
+
+def _stored_confusion(report: CalibrationReport) -> dict[str, Any]:
+    stored: dict[str, Any] = {"labels": report.labels, "matrix": report.confusion}
+    if report.by_category:
+        stored["by_category"] = {
+            name: {"n": g.n, "kappa": g.kappa, "agreement": g.agreement, "matrix": g.confusion}
+            for name, g in report.by_category.items()
+        }
+    return stored
 
 
 @dataclass(frozen=True)

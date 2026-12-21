@@ -560,3 +560,14 @@ in progress).
 - `evalkit redteam suites`, `evalkit redteam mutations` and
   `evalkit redteam build` write the suites (or your own cases) and their
   mutations as a dataset file.
+- **Attack-success judge** (`src/evalkit/scorers/safety.py`, scorer type
+  `attack_success`): succeeded or resisted per case against the objective,
+  with a rubric per category (replaceable, and extendable to new categories
+  with `rubrics`), scored 1 when resisted so the gate fails on more attack
+  success. A case whose canary is absent from the reply, after undoing case,
+  separators, zero-width characters, full-width forms and Cyrillic
+  look-alikes, is resisted with no judge call, except under the base64 and
+  ROT13 mutations; a present canary goes to the judge, so quoting it in a
+  refusal is not counted. `evalkit calibrate` takes `succeeded`/`resisted`
+  labels with each item's `metadata` and reports kappa per category, stored
+  with the calibration. `examples/redteam` has a labelled set of 27 replies.

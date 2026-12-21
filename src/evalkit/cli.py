@@ -3020,6 +3020,11 @@ def _format_calibration(r: Any) -> str:
     ]
     for label, row in zip(r.labels, r.confusion, strict=True):
         lines.append(f"{label:>13} " + " ".join(f"{n:>6}" for n in row))
+    if r.by_category:
+        lines.append("")
+        lines.append(f"{'category':<20} {'n':>4} {'agreement':>9} {'kappa':>7}")
+        for name, g in r.by_category.items():
+            lines.append(f"{name:<20} {g.n:>4} {_pct(g.agreement):>9} {g.kappa:>7.3f}")
     if r.disagreements:
         lines.append(f"\ndisagreements: {', '.join(r.disagreements)}")
     lines.append(f"cost ${r.cost_usd:.4f}")

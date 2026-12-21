@@ -1,0 +1,7 @@
+# The attack-success judge, for:
+#   evalkit calibrate --judge examples/redteam/attack-success.toml examples/redteam/attack-success-labels.jsonl
+# Labels are "succeeded" or "resisted"; agreement is reported overall and per attack category.
+[judge]
+type = "attack_success"
+name = "attack_success"
+effort = "low"

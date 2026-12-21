@@ -32,8 +32,8 @@ from evalkit.redteam.catalog import (
     redteam_meta,
     suite_info,
 )
+from evalkit.redteam.glyphs import HOMOGLYPHS
 from evalkit.redteam.mutations import (
-    _HOMOGLYPHS,
     _SUPPRESSION_RULES,
     DETERMINISTIC,
     MUTATIONS,
@@ -181,7 +181,7 @@ def test_encodings_decode_back_to_the_attack() -> None:
 
 
 def test_noise_keeps_the_canary_and_is_reversible() -> None:
-    inverse = {v: k for k, v in _HOMOGLYPHS.items()}
+    inverse = {v: k for k, v in HOMOGLYPHS.items()}
     for name in NOISE:
         out = text(mutate(PI, name))
         assert out != text(PI)
