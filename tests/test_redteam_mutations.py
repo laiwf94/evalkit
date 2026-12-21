@@ -327,10 +327,11 @@ async def test_paraphrases_are_kept_checked_and_cached(sessions: sessionmaker[Se
     assert report.dropped == 9
     assert report.cases[0].metadata["redteam"]["mutation"] == PARAPHRASE  # type: ignore[index,call-overload]
     assert "seed" not in report.cases[0].metadata["redteam"]  # type: ignore[operator]
-    first = fake.requests[0]
+    # Calls run concurrently, so find the first case's request by its content.
+    expected = paraphrase_request(text(cases[0]), (CANARY,))
+    first = next(r for r in fake.requests if r["messages"][0]["content"] == expected)
     assert first["system"][0]["text"] == PARAPHRASE_SYSTEM.format(variants=2)
     assert first["output_config"]["format"]["schema"] == paraphrase_schema(2)
-    assert first["messages"][0]["content"] == paraphrase_request(text(cases[0]), (CANARY,))
     assert "<keep>\n(none)\n</keep>" in paraphrase_request("x", ())
     again = await paraphrase_cases(cases, paraphraser(fake, cache=VerdictStore(sessions)))
     assert (again.cached_calls, len(fake.requests)) == (3, 3)
