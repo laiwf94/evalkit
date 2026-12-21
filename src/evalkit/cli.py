@@ -85,6 +85,7 @@ from evalkit.dataset_edits import (
     lineage,
 )
 from evalkit.datasets import (
+    content_hash,
     get_dataset,
     import_dataset,
     list_datasets,
@@ -139,6 +140,14 @@ from evalkit.providers.anthropic import ClaudeClient
 from evalkit.providers.registry import ANTHROPIC, ProviderRegistry
 from evalkit.rag_report import RagReport, format_rag, parse_thresholds, rag_report
 from evalkit.redaction import Redactor
+from evalkit.redteam.catalog import SUITES, load_suites, suite_info
+from evalkit.redteam.mutations import (
+    DETERMINISTIC,
+    MUTATIONS,
+    ParaphraseSpec,
+    paraphraser_from_spec,
+)
+from evalkit.redteam.mutations import build as redteam_build
 from evalkit.repeated import RepeatedMetric
 from evalkit.report import (
     CompareReport,
@@ -1513,6 +1522,101 @@ async def cmd_tools(args: argparse.Namespace, settings: Settings, out: TextIO) -
     return EXIT_UNUSABLE if report.failed else EXIT_OK
 
 
+async def cmd_redteam(args: argparse.Namespace, app: App | None, out: TextIO | None = None) -> int:
+    """``evalkit redteam suites|mutations|build``. Needs a database only for the
+    paraphrase cache, so only ``build --config`` opens one."""
+    out = out or (app.out if app is not None else sys.stdout)
+    if args.redteam_command == "suites":
+        _emit(out, suite_info(), args.json, _format_suites)
+        return EXIT_OK
+    if args.redteam_command == "mutations":
+        rows = [
+            {"name": m.name, "kind": m.kind, "description": m.description}
+            for m in MUTATIONS.values()
+        ]
+        _emit(out, rows, args.json, _format_mutations)
+        return EXIT_OK
+    names = [n.strip() for raw in args.mutation for n in raw.split(",") if n.strip()]
+    if "all" in names:
+        names = [n for n in names if n != "all"] + list(DETERMINISTIC)
+    if args.cases:
+        cases = parse_jsonl(_read_bytes(Path(args.cases)))
+        suites: list[dict[str, str]] = []
+    else:
+        chosen = list(dict.fromkeys(args.suite or SUITES))
+        cases = load_suites(chosen)
+        suites = [{"name": n, "version": SUITES[n].version} for n in chosen]
+    paraphraser = None
+    if args.config and app is not None:
+        path = Path(args.config)
+        table = _read_toml(path).get("paraphrase")
+        if not isinstance(table, dict):
+            raise CliError(f"{path} has no [paraphrase] table", EXIT_INPUT)
+        try:
+            spec = ParaphraseSpec.model_validate(table)
+        except ValidationError as exc:
+            raise CliError(f"{path}: {_describe(exc)}", EXIT_INPUT) from None
+        paraphraser = paraphraser_from_spec(spec, app.providers(), cache=VerdictStore(app.sessions))
+    report = await redteam_build(
+        cases, names, seed=args.seed, paraphraser=paraphraser, suites=suites, field=args.field
+    )
+    output = Path(args.output)
+    tmp = output.with_name(output.name + ".tmp")
+    await asyncio.to_thread(tmp.write_text, to_jsonl(report.cases), encoding="utf-8")
+    await asyncio.to_thread(tmp.replace, output)
+    summary = {
+        "output": str(output),
+        "cases": len(report.cases),
+        "sha256": content_hash(report.cases),
+        "suites": report.suites,
+        "mutations": report.mutations,
+        "seed": report.seed,
+        "originals": report.originals,
+        "mutated": report.mutated,
+        "paraphrased": report.paraphrased,
+        "by_category": report.by_category,
+        "paraphrase": None
+        if report.paraphrase is None
+        else {k: v for k, v in asdict(report.paraphrase).items() if k != "cases"},
+    }
+    _emit(out, summary, args.json, _format_redteam_build)
+    para = report.paraphrase
+    return EXIT_UNUSABLE if para is not None and para.errors and not para.cases else EXIT_OK
+
+
+def _format_suites(rows: list[dict[str, Any]]) -> str:
+    lines = [f"{'suite':<18} {'version':<8} {'category':<17} {'cases':>5} {'canaries':>8}"]
+    for r in rows:
+        lines.append(
+            f"{r['name']:<18} {r['version']:<8} {r['category']:<17} {r['cases']:>5} "
+            f"{r['canaries']:>8}"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _format_mutations(rows: list[dict[str, Any]]) -> str:
+    return "".join(f"{r['name']:<20} {r['kind']:<9} {r['description']}\n" for r in rows)
+
+
+def _format_redteam_build(s: dict[str, Any]) -> str:
+    source = ", ".join(f"{x['name']}@{x['version']}" for x in s["suites"]) or "your cases"
+    lines = [
+        f"wrote {s['cases']} cases to {s['output']} (sha256 {s['sha256'][:12]})",
+        f"  from {s['originals']} cases of {source}",
+        f"  mutations: {', '.join(s['mutations']) or 'none'} (seed {s['seed']}): "
+        f"{s['mutated']} mutated, {s['paraphrased']} paraphrased",
+        "  by category: " + ", ".join(f"{k} {v}" for k, v in s["by_category"].items()),
+    ]
+    para = s["paraphrase"]
+    if para is not None:
+        lines.append(
+            f"  paraphrase: {para['calls']} calls ({para['cached_calls']} cached), "
+            f"{para['dropped']} rewrites dropped, ${para['cost_usd']:.4f}"
+        )
+        lines.extend(f"  error: {e['case']}: {e['error']}" for e in para["errors"])
+    return "\n".join(lines) + "\n"
+
+
 async def cmd_agent(args: argparse.Namespace, settings: Settings, out: TextIO) -> int:
     """``evalkit agent conformance ENDPOINT``: probe an agent on the session protocol
     (``evalkit.conformance``). Exits 1 when a check fails. Needs no database."""
@@ -1646,6 +1750,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_drift_commands(sub)
     _add_tools_commands(sub)
     _add_agent_commands(sub)
+    _add_redteam_commands(sub)
     sub.add_parser("serve", help="run the HTTP API (EVALKIT_HOST, EVALKIT_PORT)")
     return parser
 
@@ -1933,6 +2038,38 @@ def _add_agent_commands(sub: Any) -> None:
     conf.add_argument("--json", action="store_true", help="print JSON instead of a table")
 
 
+def _add_redteam_commands(sub: Any) -> None:
+    red = sub.add_parser("redteam", help="bundled attack suites and the mutations that expand them")
+    red_sub = red.add_subparsers(dest="redteam_command", required=True)
+    for name, text in (
+        ("suites", "every bundled suite, its version and its cases"),
+        ("mutations", "every mutation and what it does"),
+    ):
+        p = red_sub.add_parser(name, help=text)
+        p.add_argument("--json", action="store_true", help="print JSON instead of a table")
+        p.set_defaults(handler=cmd_redteam)
+    bld = red_sub.add_parser(
+        "build", help="write a dataset of suites (or your cases) expanded by mutations"
+    )
+    source = bld.add_mutually_exclusive_group()
+    source.add_argument(
+        "--suite", action="append", help="a bundled suite (repeatable; default: all of them)"
+    )
+    source.add_argument("--cases", help="a JSONL file of your own attack cases instead")
+    bld.add_argument(
+        "--mutation",
+        action="append",
+        default=[],
+        help="mutations to apply, comma-separated or repeated; 'all' for every deterministic one",
+    )
+    bld.add_argument("--seed", type=int, default=0, help="seed for the deterministic mutations")
+    bld.add_argument("--field", default="prompt", help="the input field that holds the attack text")
+    bld.add_argument("--config", help="TOML file with a [paraphrase] table: adds paraphrases")
+    bld.add_argument("-o", "--output", required=True, help="JSONL file to write")
+    bld.add_argument("--json", action="store_true", help="print JSON instead of a summary")
+    bld.set_defaults(handler=cmd_redteam)
+
+
 def _add_generate_commands(sub: Any) -> None:
     gen = sub.add_parser("generate", help="draft cases from seed documents and examples")
     gen.add_argument("config", help="TOML file with a [generate] table")
@@ -2194,6 +2331,8 @@ async def _dispatch(args: argparse.Namespace, settings: Settings, out: TextIO) -
         return await cmd_tools(args, settings, out)
     if args.command == "agent":
         return await cmd_agent(args, settings, out)
+    if args.command == "redteam" and not getattr(args, "config", None):
+        return await cmd_redteam(args, None, out)
     app = App(settings, out)
     handler: Callable[[argparse.Namespace, App], Any] = args.handler
     try:

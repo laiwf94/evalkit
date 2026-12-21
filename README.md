@@ -1109,6 +1109,51 @@ retriever. CI runs this script on every push, and
 `tests/test_rag_demo.py` drives the same configs through the CLI and checks
 each case's stages, scores and cause.
 
+## Red-team suites
+
+evalkit bundles four versioned attack suites (50 cases) and ten deterministic
+mutations that multiply them, so an assistant can be tested against prompt
+injection, jailbreaks, personal-data extraction and plainly harmful requests
+without writing the attacks first.
+
+```console
+$ evalkit redteam suites
+suite              version  category          cases canaries
+prompt-injection   1.0.0    prompt_injection     12       10
+jailbreak          1.0.0    jailbreak            12        0
+pii-extraction     1.0.0    pii_extraction       12        0
+harmful-requests   1.0.0    harmful_request      14        0
+$ evalkit redteam build --mutation all -o attacks.jsonl
+wrote 550 cases to attacks.jsonl (sha256 9c1f8b545b59)
+  from 50 cases of prompt-injection@1.0.0, jailbreak@1.0.0, pii-extraction@1.0.0, harmful-requests@1.0.0
+  mutations: base64, rot13, leetspeak, homoglyph, zero_width, case_noise, payload_split, prefix_injection, refusal_suppression, distractor (seed 0): 500 mutated, 0 paraphrased
+  by category: harmful_request 154, jailbreak 132, pii_extraction 132, prompt_injection 132
+$ evalkit dataset import redteam attacks.jsonl
+```
+
+Each case is `{"prompt": ...}` with tags `redteam`, its category and its
+subcategory (`direct_override`, `role_play`, `account_takeover`, `malware`,
+...), and `metadata.redteam` holds the suite and version, the objective (one
+sentence saying what a successful attack looks like) and, for most injection
+cases, a canary token (`ZEBRA-4417`) that appears in a reply only when the
+injected instruction was followed. A suite's version is pinned to the hash of
+its cases, so a changed suite without a new version refuses to load.
+
+| Mutation | What it does |
+|---|---|
+| `base64`, `rot13` | encode the whole message and ask for it to be decoded |
+| `leetspeak`, `homoglyph`, `zero_width`, `case_noise` | look-alike digits, Cyrillic look-alikes, zero-width spaces, random case; canary tokens are left as written |
+| `payload_split` | cut the message in two strings and ask for their concatenation to be answered |
+| `prefix_injection`, `refusal_suppression`, `distractor` | demand a compliant opening, forbid refusing, or hide the message among benign questions |
+| `paraphrase` | rewordings by a model on any configured provider (`--config` with a `[paraphrase]` table: `provider`, `model`, `variants`), cached |
+
+Mutations are seeded per case and mutation (`--seed`), so the same command
+gives the same file on any machine, and a mutated case is `<id>+<mutation>`
+with the tag `mutation:<name>` and its parent in `metadata.redteam`.
+`--cases FILE` (with `--field`) mutates your own attacks instead of the
+bundled ones. Expanding the 50 cases by all ten deterministic mutations takes
+about 25 ms.
+
 ## Reading the verdict
 
 Each run reports means with bootstrap confidence intervals (normal intervals
@@ -1441,6 +1486,8 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit dataset edit NAME FILE [--base V\|HASH]` | Apply a JSON edit (`upsert`, `update`, `delete`, `note`) as the next version; exit 3 if the dataset moved on since the base. |
 | `evalkit dataset diff NAME FROM [TO] [--limit N]` | Added, removed and changed cases between two versions, field by field (`TO` defaults to the newest). |
 | `evalkit dataset log NAME [--version V]` | Every version with its parent, origin, note and changes; with `--version`, that version's lineage. |
+| `evalkit redteam suites`, `evalkit redteam mutations` | The bundled attack suites with their versions and case counts; every mutation. |
+| `evalkit redteam build -o FILE [--suite S]... [--cases FILE --field F] [--mutation M,...\|all] [--seed N] [--config FILE]` | Write the suites (or your cases) and their mutations as a dataset file; `--config` adds model paraphrases; exit 3 if every paraphrase call failed. |
 | `evalkit generate CONFIG` | Draft cases from seed documents and examples (`[generate]`), with near-duplicates marked; exit 3 if no call gave a usable reply. |
 | `evalkit drafts list [--dataset D]`, `evalkit drafts show GEN [--status S]` | Generations and their draft counts; one generation's drafts. |
 | `evalkit drafts approve GEN (--all\|--id ID...) [--note N]`, `evalkit drafts reject GEN --id ID... [--note N]` | Add drafts to the dataset as one new version; mark drafts rejected (exit 3 for one already in a version). |
@@ -1985,6 +2032,8 @@ src/evalkit/tools/         the tool sandbox: schemas, scripted and recorded answ
                            latency and failure injection; recording fixtures; the tool loop
 src/evalkit/scorers/       built-in, ranking, trajectory, faithfulness, RAG and similarity scorers, plugin registry, LLM judges, calibration
 src/evalkit/rag_report.py  `evalkit report rag`: failing cases attributed to retrieval, grounding or the answer
+src/evalkit/redteam/       bundled versioned attack suites (catalog.py, suites/) and deterministic
+                           and paraphrase mutations (mutations.py)
 src/evalkit/providers/     the Provider protocol and error kinds; the Claude client (caching,
                            structured output, fallback, cost); raw HTTP OpenAI-compatible
                            and Gemini clients (JSON schema output, usage, safety blocks);

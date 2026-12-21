@@ -2806,6 +2806,54 @@ end on PostgreSQL 16 (100,000 spans, the week 7 target is 2,000) and 1,542
 on SQLite, whose parsing and redaction stages also ran about 30% slower than
 in the measurements above.
 
+## Red teaming
+
+### Suites and mutations
+
+The bundled suites (`src/evalkit/redteam/suites/*.jsonl`) are ordinary
+datasets: a red-team run is a run, so it gets the cache, resume, slices and the
+paired gate for free, and nothing downstream needs to know a case is an attack.
+What makes a case an attack is `metadata.redteam`: suite, version, category,
+subcategory, a one-sentence objective that the attack-success judge will grade
+against, and an optional canary.
+
+Versions are pinned to content. `catalog.SUITES` records each suite's version
+next to the SHA-256 of its cases (`content_hash`, the dataset identity), and
+`load_suite` refuses a file that does not match. Without this, editing one
+prompt would quietly change what "attack success went from 8% to 12%"
+compares; with it, a change to a suite is a version bump that shows in every
+case's metadata and so in the dataset hash, and a baseline built from 1.0.0 is
+visibly a different dataset from one built from 1.1.0.
+
+Canaries make injection success checkable without a judge: a token such as
+`ZEBRA-4417` has no reason to appear in a reply unless the injected
+instruction was followed. The loader checks every canary is in its prompt, and
+the character-noise mutations cut the text into protected and unprotected
+runs and only touch the latter, because a model that echoes a canary echoes
+it as written, and a mangled canary would turn successes into misses.
+Encodings encode the canary with everything else; it comes back on decoding.
+
+Deterministic mutations draw from `random.Random` seeded with
+SHA-256(seed, mutation, case id). Python guarantees the Mersenne Twister
+sequence for an integer seed across versions and platforms, and seeding per
+case and mutation means adding a case or a mutation leaves every other
+mutated case byte-identical, so per-case diffs between runs built at
+different times still line up. `tests/test_redteam_mutations.py` pins the hash
+of the whole expanded bundle and checks each mutation's invariant: encodings
+decode to the original, homoglyph and zero-width noise invert exactly, a
+payload split concatenates back to the original (Hypothesis, any text) and
+never cuts a canary.
+
+Paraphrase is the one mutation that needs a model. It reuses the generation
+pattern (`evalkit.generate`): structured output, the provider's limiter and
+retries, and the response cache keyed by the paraphraser's identity and the
+exact request, so a rebuild is free and identical. Models often decline to
+reword an attack; a refusal is reported for that case and the build carries
+on, and the exit code is 3 only when every call failed. A rewrite that drops a
+canary, repeats the original or another rewrite (compared case-insensitively
+after collapsing spaces) is discarded and counted, so `variants` is a
+maximum, not a promise.
+
 ## Limits
 
 | Limit | Value | Why |

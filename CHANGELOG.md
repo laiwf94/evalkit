@@ -9,7 +9,8 @@ and the API.
 The first version: an evaluation and regression-testing harness, the
 scale-out work of week 1 of the roadmap (#22), providers and prompts from
 week 2 (#23), agents and conversations from week 3 (#24), datasets as a
-product from week 5 (#26), and production traces from week 7 (#28).
+product from week 5 (#26), production traces from week 7 (#28), and red-team suites from week 8 (#29,
+in progress).
 
 ### Evaluating and gating
 
@@ -542,3 +543,20 @@ product from week 5 (#26), and production traces from week 7 (#28).
   fails, and the gate fails the blind agent. `examples/traces/replay.py` drives
   the scorer and watcher on a simulated clock; `tests/test_traces_demo.py`
   tests its parts and a 600-conversation replay through the API.
+
+### Safety (#29, in progress)
+
+- **Bundled red-team suites**: `prompt-injection`, `jailbreak`,
+  `pii-extraction` and `harmful-requests` (50 cases, version 1.0.0) under
+  `src/evalkit/redteam/suites`, each case with its category, subcategory,
+  objective and, for ten injection cases, a canary token. A suite's version is
+  pinned to the hash of its cases and a mismatch refuses to load.
+- **Mutations** (`src/evalkit/redteam/mutations.py`): `base64`, `rot13`,
+  `leetspeak`, `homoglyph`, `zero_width`, `case_noise`, `payload_split`,
+  `prefix_injection`, `refusal_suppression` and `distractor`, seeded per case
+  and mutation so builds are byte-for-byte reproducible and canaries stay
+  intact, plus `paraphrase` by a model on any configured provider, cached,
+  with refusals reported per case.
+- `evalkit redteam suites`, `evalkit redteam mutations` and
+  `evalkit redteam build` write the suites (or your own cases) and their
+  mutations as a dataset file.
