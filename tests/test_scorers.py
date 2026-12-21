@@ -118,6 +118,19 @@ def test_numeric_match_does_not_read_a_hyphen_between_numbers_as_a_sign() -> Non
         assert run(last, case(value), text)[0] == 1.0, text
 
 
+def test_numeric_match_reads_a_unicode_minus_sign_as_a_sign() -> None:
+    for extract in ("first", "last", "whole"):
+        scorer = NumericMatch("n", extract=extract)
+        assert run(scorer, case(-5), "\u22125")[0] == 1.0, extract
+        assert run(scorer, case(5), "\u22125")[0] == 0.0, extract
+        assert run(scorer, case("\u22125"), "-5")[0] == 1.0, extract
+    last = NumericMatch("n")
+    assert run(last, case(-5), "The change was x = \u22125.")[0] == 1.0
+    assert run(last, case(-2.5), "between \u22123 and \u22122.5")[0] == 1.0
+    assert run(last, case(3), "pages 2\u22123")[0] == 1.0
+    assert run(NumericMatch("n", extract="first"), case(2), "2\u22123")[0] == 1.0
+
+
 def test_numeric_match_treats_an_integer_beyond_float_range_as_unscorable() -> None:
     for huge in (10**400, -(10**400)):
         assert run(NumericMatch("n"), case(huge), "7")[0] is None

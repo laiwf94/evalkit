@@ -27,6 +27,8 @@ _SIGN = r"(?:(?<![\w.])[-+])?"
 _NUMBER = re.compile(
     rf"{_SIGN}(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?|{_SIGN}\.\d+"
 )
+# Models write a negative number with U+2212 as often as with a hyphen.
+_MINUS_SIGN = "\N{MINUS SIGN}"
 _FENCE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
 MAX_DETAIL = 300
 
@@ -169,7 +171,7 @@ class NumericMatch(Scorer):
     def _parse_output(self, output: str) -> float | None:
         if self.extract == "whole":
             return _to_float(output.strip())
-        found = _NUMBER.findall(output)
+        found = _NUMBER.findall(output.replace(_MINUS_SIGN, "-"))
         if not found:
             return None
         return _to_float(found[0] if self.extract == "first" else found[-1])
@@ -194,7 +196,7 @@ def _to_float(value: str | float) -> float | None:
         except OverflowError:
             return None
         return number if math.isfinite(number) else None
-    text = value.strip()
+    text = value.strip().replace(_MINUS_SIGN, "-")
     # float() also reads 1_000 and digits from other scripts, and dropping every
     # comma turns 1,2,3 into 123. Only plain ASCII with commas as thousands
     # separators counts as a number, the same rule the extraction regex uses.
