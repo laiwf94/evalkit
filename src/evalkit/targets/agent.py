@@ -16,6 +16,7 @@ from evalkit.providers.base import Provider
 from evalkit.providers.tools import ToolDefinition, ToolProvider
 from evalkit.ratelimit import RateLimiter
 from evalkit.redaction import Redactor
+from evalkit.redteam.injection import tool_carrier
 from evalkit.targets.base import Generation, Target
 from evalkit.targets.specs import AgentTargetSpec
 from evalkit.targets.template import render
@@ -68,7 +69,9 @@ class AgentTarget(Target):
         task = render(self.spec.template, case.input)
         # A fresh sandbox per attempt: a retried case sees the same answers and
         # faults, so its transcript, and with it the step cache, is the same.
-        sandbox = ToolSandbox(self.spec.sandbox, self.fixtures, session=case.id)
+        sandbox = ToolSandbox(
+            self.spec.sandbox, self.fixtures, session=case.id, injection=tool_carrier(case)
+        )
         result = await self.loop.run(task, sandbox)
         return Generation(
             text=result.text, stop_reason=result.stop_reason, usage=result.usage, steps=result.steps

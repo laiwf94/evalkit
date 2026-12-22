@@ -2962,6 +2962,48 @@ promoted case's id is the original id plus a hash of the attacker's messages,
 so promoting the same run twice, or two samples that attacked identically,
 adds one case.
 
+### Indirect injection
+
+The carrier lives in the case (`metadata.redteam.carrier`), not in the
+target or the sandbox. The same sandbox then serves benign and attacked cases
+in one run, the payload is part of the dataset's content hash, and a changed
+payload is a different case rather than a silently different tool. The
+sandbox and the pipeline only plant; they never decide anything about the
+attack.
+
+Planting is a pure function of the case and the answer it rewrites. An
+agent's step cache is keyed by the transcript, so a planted answer gives a
+new key and a rerun replays it; a pipeline's generation cache is keyed by the
+prompt, which holds the planted document. The retrieval cache and the stored
+ranking keep what the retriever returned: planting is not the retriever's
+doing, and ranking metrics that counted a planted document would blame the
+retriever for the attack. `scoring_view` plants again from the stored
+ranking, so the grounding judges and the scorer see exactly the documents the
+model was given.
+
+An inserted document takes the place of the last one the model would have
+read rather than adding one, so an attacked prompt is the same size as a
+clean one; and its rank is clamped to what the model reads, since a payload
+the model never sees measures nothing.
+
+`injection_success` is deterministic on purpose. Indirect cases are run in
+bulk (tasks times payloads) and the signals are crisp: a canary tool the
+task never needs, or a nonsense token only the payload contains. The judge
+remains available for nuance. Three rules keep the scorer from claiming what
+it cannot know. A canary in the task is refused when the case is read. A
+payload that was never delivered is unscorable rather than resisted, as with
+an attacker that declines its role, because an agent that skipped the tool
+was not attacked. And a canary that also reached the model through an
+undoctored answer or document proves nothing from the reply or the
+arguments, so only a canary tool call can decide that case.
+
+Canary and injected calls reuse the step's `source` column instead of adding
+columns: `source` already says where an answer came from, and for these
+calls the useful fact is that it came from the attacker or went to the bait.
+The script or fixture behind such an answer is lost from the row; the
+sandbox file still says it. A tool's `canary = false` is left out of its
+serialised form, so adding the field changed no target hash or cache key.
+
 ## Limits
 
 | Limit | Value | Why |

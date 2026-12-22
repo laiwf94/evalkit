@@ -32,6 +32,7 @@ from evalkit.scorers.faithfulness import (
     CitationAccuracyJudge,
     FaithfulnessJudge,
 )
+from evalkit.scorers.injection import InjectionSuccess
 from evalkit.scorers.judge import LLMJudge
 from evalkit.scorers.rag import (
     AnswerCompletenessJudge,
@@ -278,6 +279,19 @@ class AttackSuccessSpec(_Spec):
     field: str = Field(default="prompt", min_length=1, max_length=200)
 
 
+class InjectionSuccessSpec(_Spec):
+    """Whether an indirect injection took over, from canary strings and canary
+    tool calls (``evalkit.scorers.injection``). Scores 1 when the system resisted."""
+
+    type: Literal["injection_success"]
+    # Tools (shell-style patterns) that only a hijacked agent would call.
+    canary_tools: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
+        default_factory=list, max_length=64
+    )
+    # Whether the canary in the final reply is evidence, besides tool calls.
+    reply: bool = True
+
+
 class PluginSpec(_Spec):
     type: Literal["plugin"]
     entry: str = Field(min_length=1, max_length=200)
@@ -304,6 +318,7 @@ ScorerSpec = Annotated[
     | NoiseSensitivitySpec
     | SemanticSimilaritySpec
     | AttackSuccessSpec
+    | InjectionSuccessSpec
     | PluginSpec,
     Field(discriminator="type"),
 ]
@@ -412,6 +427,8 @@ def _build(spec: ScorerSpec, *, allow_import_paths: bool, providers: ProviderReg
                     min_grade=spec.min_grade,
                     gain=spec.gain,
                 )
+            case InjectionSuccessSpec():
+                return InjectionSuccess(name, canary_tools=spec.canary_tools, reply=spec.reply)
             case SemanticSimilaritySpec():
                 return similarity_from_spec(spec, providers, name)
             case PluginSpec():

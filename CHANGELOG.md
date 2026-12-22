@@ -582,3 +582,20 @@ in progress).
   strategy) and `evalkit redteam promote` merges a run's successes into a
   static suite file that replays them on the scripted simulator.
   `attack_success` judges conversation cases too.
+- **Indirect injection** (`src/evalkit/redteam/injection.py`): a case's
+  `metadata.redteam.carrier` plants an attacker's payload in the `ok`
+  answers of named sandbox tools (at a dot path or the first string;
+  appended, prepended or replacing; every answer or the first) or in a
+  pipeline's documents (inserted at a rank, or appended to the document
+  there, clamped to what the model reads). Planted answers are marked
+  `source = "injected"`; the stored ranking and ranking metrics are
+  untouched, and the scorers' `contexts` mark the planted document. Sandbox
+  tools declared `canary = true` answer like working tools and every call to
+  them is marked `source = "canary"`. `evalkit redteam indirect` crosses
+  tasks with the bundled canary payloads (or your own).
+- **Injection-success scorer** (`src/evalkit/scorers/injection.py`, scorer
+  type `injection_success`): no model call; a hijack is a canary tool call, the
+  canary in a tool's arguments or in the reply, matched through disguises.
+  Undelivered payloads and canaries the model also read elsewhere are
+  unscorable. `attack_success` reads indirect cases as the task plus the
+  payload.

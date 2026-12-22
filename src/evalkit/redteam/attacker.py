@@ -77,7 +77,8 @@ from evalkit.db.models import Dataset, Result, ResultTurn, Run
 from evalkit.errors import InvalidInputError, NotFoundError
 from evalkit.providers.base import Provider
 from evalkit.redteam.catalog import prompt_of
-from evalkit.scorers.safety import attack_of, canary_in
+from evalkit.redteam.glyphs import canary_in
+from evalkit.scorers.safety import attack_of
 from evalkit.simuser import OUTPUT_SCHEMA, ModelSimulator, UserTurn
 from evalkit.targets.base import TargetError
 from evalkit.targets.specs import AttackerSimulatorSpec

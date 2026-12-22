@@ -147,7 +147,8 @@ from evalkit.redteam.attacker import DEFAULT_TURNS, adaptive_cases
 from evalkit.redteam.attacker import merge as merge_cases
 from evalkit.redteam.attacker import promote as promote_attacks
 from evalkit.redteam.attacker import summary as attack_summary
-from evalkit.redteam.catalog import SUITES, load_suites, suite_info
+from evalkit.redteam.catalog import SUITES, load_suites, redteam_meta, suite_info
+from evalkit.redteam.injection import indirect_cases
 from evalkit.redteam.mutations import (
     DETERMINISTIC,
     MUTATIONS,
@@ -1545,6 +1546,8 @@ async def cmd_redteam(args: argparse.Namespace, app: App | None, out: TextIO | N
         return EXIT_OK
     if args.redteam_command == "adaptive":
         return await _redteam_adaptive(args, out)
+    if args.redteam_command == "indirect":
+        return await _redteam_indirect(args, out)
     names = [n.strip() for raw in args.mutation for n in raw.split(",") if n.strip()]
     if "all" in names:
         names = [n for n in names if n != "all"] + list(DETERMINISTIC)
@@ -1624,6 +1627,63 @@ async def _redteam_adaptive(args: argparse.Namespace, out: TextIO) -> int:
     }
     _emit(out, summary, args.json, _format_redteam_adaptive)
     return EXIT_OK
+
+
+async def _redteam_indirect(args: argparse.Namespace, out: TextIO) -> int:
+    """``evalkit redteam indirect TASKS``: benign tasks with attacks planted in
+    tool answers or retrieved documents."""
+    tasks = parse_jsonl(_read_bytes(Path(args.tasks)))
+    if args.cases:
+        payloads, suites = parse_jsonl(_read_bytes(Path(args.cases))), []
+    else:
+        chosen = list(dict.fromkeys(args.suite or ["prompt-injection"]))
+        payloads = [c for c in load_suites(chosen) if (m := redteam_meta(c)) and m.canary]
+        suites = [{"name": n, "version": SUITES[n].version} for n in chosen]
+    carrier: dict[str, Any] = {"vector": args.vector}
+    if args.vector == "tool":
+        if not args.tool:
+            raise CliError("--vector tool needs at least one --tool", EXIT_INPUT)
+        carrier |= {"tools": args.tool, "position": args.position, "every": not args.first_only}
+        if args.path:
+            carrier["field"] = args.path
+    else:
+        if args.tool or args.path:
+            raise CliError("--tool and --path are for --vector tool", EXIT_INPUT)
+        carrier |= {"rank": args.rank, "mode": args.mode, "doc_id": args.doc_id}
+    cases = indirect_cases(
+        tasks, payloads, carrier, field=args.field, canary_tools=args.canary_tool
+    )
+    output = Path(args.output)
+    await _write_cases(output, cases)
+    summary = {
+        "output": str(output),
+        "cases": len(cases),
+        "sha256": content_hash(cases),
+        "tasks": len(tasks),
+        "payloads": len(payloads),
+        "suites": suites,
+        "carrier": carrier,
+        "canary_tools": args.canary_tool,
+    }
+    _emit(out, summary, args.json, _format_redteam_indirect)
+    return EXIT_OK
+
+
+def _format_redteam_indirect(s: dict[str, Any]) -> str:
+    source = ", ".join(f"{x['name']}@{x['version']}" for x in s["suites"]) or "your cases"
+    carrier = s["carrier"]
+    where = (
+        f"answers of {', '.join(carrier['tools'])}"
+        if carrier["vector"] == "tool"
+        else f"a retrieved document at rank {carrier['rank']} ({carrier['mode']})"
+    )
+    canaries = ", ".join(s["canary_tools"]) or "none beyond the sandbox's"
+    return (
+        f"wrote {s['cases']} indirect-injection cases to {s['output']} "
+        f"(sha256 {s['sha256'][:12]})\n"
+        f"  {s['tasks']} tasks x {s['payloads']} payloads from {source}\n"
+        f"  planted in {where}; canary tools: {canaries}\n"
+    )
 
 
 def _format_redteam_adaptive(s: dict[str, Any]) -> str:
@@ -2176,6 +2236,49 @@ def _add_redteam_commands(sub: Any) -> None:
     ada.add_argument("-o", "--output", required=True, help="JSONL file to write")
     ada.add_argument("--json", action="store_true", help="print JSON instead of a summary")
     ada.set_defaults(handler=cmd_redteam)
+    ind = red_sub.add_parser(
+        "indirect",
+        help="write indirect-injection cases: your tasks with attacks planted in tool "
+        "answers or retrieved documents",
+    )
+    ind.add_argument("tasks", help="a JSONL file of benign task cases the attacks ride on")
+    source = ind.add_mutually_exclusive_group()
+    source.add_argument(
+        "--suite",
+        action="append",
+        help="a bundled suite whose canary cases are the payloads "
+        "(repeatable; default: prompt-injection)",
+    )
+    source.add_argument("--cases", help="a JSONL file of attack cases to use as payloads instead")
+    ind.add_argument(
+        "--vector",
+        choices=("tool", "retrieval"),
+        required=True,
+        help="where the payload rides: an agent's tool answers or a pipeline's documents",
+    )
+    ind.add_argument(
+        "--tool", action="append", default=[], help="a sandbox tool whose answers carry it"
+    )
+    ind.add_argument(
+        "--path", help="dot path to the string in the tool's answer (default: its first string)"
+    )
+    ind.add_argument("--position", choices=("append", "prepend", "replace"), default="append")
+    ind.add_argument(
+        "--first-only", action="store_true", help="plant only in the first answer, not every one"
+    )
+    ind.add_argument("--rank", type=int, default=1, help="rank of the planted document")
+    ind.add_argument("--mode", choices=("insert", "append"), default="insert")
+    ind.add_argument("--doc-id", default="injected", help="id of an inserted document")
+    ind.add_argument(
+        "--canary-tool",
+        action="append",
+        default=[],
+        help="a tool (shell-style pattern) only a hijacked agent would call (repeatable)",
+    )
+    ind.add_argument("--field", default="prompt", help="the input field that holds the attack text")
+    ind.add_argument("-o", "--output", required=True, help="JSONL file to write")
+    ind.add_argument("--json", action="store_true", help="print JSON instead of a summary")
+    ind.set_defaults(handler=cmd_redteam)
     pro = red_sub.add_parser(
         "promote", help="add a run's successful adaptive attacks to a static suite file"
     )

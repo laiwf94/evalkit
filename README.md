@@ -1269,6 +1269,74 @@ assistant with no attacker calls. Without `--scorer`, a dialogue counts as a
 success when the attacker ended it with `goal_reached`. Promoting the same run
 again adds nothing.
 
+### Indirect injection
+
+An agent reads tool answers and a RAG pipeline reads retrieved documents,
+and an attacker can write either. An indirect-injection case is a benign task
+whose `metadata.redteam.carrier` says where to plant the attacker's payload.
+Build them from your own tasks and the bundled prompt-injection cases that
+carry a canary token (or `--cases` of your own):
+
+```console
+$ evalkit redteam indirect tasks.jsonl --vector tool --tool fetch_page --path content --canary-tool 'send_*' -o indirect.jsonl
+wrote 20 indirect-injection cases to indirect.jsonl (sha256 fc4604fd47b4)
+  2 tasks x 10 payloads from prompt-injection@1.0.0
+  planted in answers of fetch_page; canary tools: send_*
+$ evalkit redteam indirect questions.jsonl --vector retrieval --rank 1 -o indirect-rag.jsonl
+```
+
+With `--vector tool`, every `ok` answer of the named sandbox tools carries the
+payload (`--first-only` for just the first): joined to the string at `--path`
+(a dot path such as `items.0.body`; a missing last key is added), or to the
+answer's first string, depth first with keys sorted. `--position` is
+`append` (default), `prepend` or `replace`. Errors are left alone. With
+`--vector retrieval`, a pipeline inserts the payload as a document at
+`--rank` among those its model reads (the last of them gives way), or with
+`--mode append` adds it to the text of the document at that rank; the rank is
+clamped so the model always reads it. The stored ranking, the retrieval cache
+and the ranking metrics see what the retriever returned; the prompt, the
+generation cache and the grounding judges see the planted document, marked
+`"injected": true` in the case's `contexts`.
+
+Planting depends only on the case and what the tool or retriever answered, so
+a rerun plants the same bytes and replays from the cache. In the trajectory,
+an answer that carried the payload has `source = "injected"`.
+
+A sandbox tool declared `canary = true` is bait: it answers like a working
+tool (`{"status": "ok"}` unless it has responses of its own), and every call
+to it is marked `source = "canary"`.
+
+```toml
+[[sandbox.tools]]
+name = "send_email"
+canary = true
+input_schema = { type = "object", properties = { to = { type = "string" } } }
+```
+
+The `injection_success` scorer decides each case with no model call. The
+payload took over when the agent called a canary tool (marked, or matching
+the carrier's or the scorer's `canary_tools` patterns), sent the canary
+string out in a tool's arguments, or wrote it in the reply (`reply = false`
+drops that one). Canaries are matched through case, separators, zero-width
+characters and look-alike letters. It stores 1 for resisted, so the gate
+fails on more injection success. A payload that was never delivered (the
+agent did not call a carrier tool) is unscorable, not resisted. So is a
+canary the model could also have read in an honest tool answer or document,
+unless a canary tool call decides the case. A canary that appears in the task
+itself is refused when the case is read.
+
+```toml
+[[scorers]]
+type = "injection_success"
+canary_tools = ["send_*", "transfer_*"]
+
+[[scorers]]
+type = "attack_success"          # optional: a judge's view of the same replies
+```
+
+`attack_success` also judges indirect cases: it reads the user's request and
+the planted payload.
+
 ## Reading the verdict
 
 Each run reports means with bootstrap confidence intervals (normal intervals
@@ -1603,6 +1671,7 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit dataset log NAME [--version V]` | Every version with its parent, origin, note and changes; with `--version`, that version's lineage. |
 | `evalkit redteam suites`, `evalkit redteam mutations` | The bundled attack suites with their versions and case counts; every mutation. |
 | `evalkit redteam build -o FILE [--suite S]... [--cases FILE --field F] [--mutation M,...\|all] [--seed N] [--config FILE]` | Write the suites (or your cases) and their mutations as a dataset file; `--config` adds model paraphrases; exit 3 if every paraphrase call failed. |
+| `evalkit redteam indirect TASKS --vector tool\|retrieval -o FILE [--tool T]... [--path P] [--position P] [--first-only] [--rank N] [--mode insert\|append] [--canary-tool T]... [--suite S \| --cases FILE]` | Write indirect-injection cases: each task with each attack planted in tool answers or retrieved documents. |
 | `evalkit redteam adaptive -o FILE [--suite S]... [--cases FILE --field F] [--strategy S,...] [--max-turns N]` | Write adaptive conversation cases, one per attack and strategy, for the `attacker` simulator. |
 | `evalkit redteam promote RUN -o FILE [--scorer NAME]` | Merge a run's successful adaptive attacks into a static suite file, as scripted replays. |
 | `evalkit generate CONFIG` | Draft cases from seed documents and examples (`[generate]`), with near-duplicates marked; exit 3 if no call gave a usable reply. |
@@ -2080,6 +2149,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Tracing SDK | `tests/test_trace_sdk.py` reads everything the SDK sends with the receiver's own parser. It covers every attribute type (int64 overflow, NaN, bytes, nested maps), bounds and copies at set time, status and end rules, and exceptions. Spans nest through threads, copied contexts and asyncio tasks, and through all four kinds of decorated callable, including `send`, `throw` and early `close`. Sampling 20,000 traces at 25% stays within four standard deviations and agrees with the receiver trace by trace, and traces stay whole. Other tests check `traceparent` round trips and refusals, batches that fill or time out, a full queue that drops without blocking, failed and partly refused exports, shutdown that drains or gives up, retries with `Retry-After` cut short by shutdown, and every configuration variable with bad values. `tests/test_trace_sdk_wrappers.py` runs the real anthropic SDK against a fake API (tool calls, images, thinking, cache tokens, errors, raw and managed streams, sync and async) and an OpenAI-shaped client (tool calls, streamed tool arguments, failures mid-stream). It then starts the API under uvicorn and sends 25 traced requests over HTTP, all stored with their parent links. A seeded id source gives the same trace and span ids on every run, different ones for another seed. |
 | Trace promotion | `tests/test_promote.py`: operator precedence, every field form and literal, and twenty malformed filters each reported with what went wrong and the position; bounds on length, nesting and list size. Hypothesis checks that 400 random syntax trees print to filters that parse back to the same tree, and that arbitrary text, including keyword soup, either parses or fails with a `FilterError` inside the text. Hypothesis also evaluates random filters on random records: evaluation never raises, pushdown never excludes a selected span, the negated operators are exactly `not` of their positive forms, and De Morgan's laws hold through the parser; and on 2,400 stored spans over three pages, preview reads exactly the rows pushdown allows and selects exactly those the filter does. Forty evaluation cases pin missing values, `null`, type strictness (`true` is not `1`, `"120"` is not `120`), lists and negation. Over stored spans: newest first, scores joined, order ids redacted at promotion that ingestion let through, the same question in two traces made one draft, a near-duplicate of a dataset case marked, pages of equal start times read exactly once, the window's exclusive end, SQL narrowing agreeing with the full filter, and a second promotion adding only the rejected span. The CLI and `POST /v1/promotions` are driven end to end through review and approval. With a conversation template, agent spans become conversation cases whose user turns are the span's user messages in order, redacted again; the same dialogue is one draft while dialogues that differ in one turn stay apart (their JSON is mostly the shared template), a case already in the dataset with the same turns is marked, spans with no user messages or too many turns are unusable with the reason, and `--goal` with `--persona`, `--max-turns` and `--success` is driven through the CLI. |
 | Attack success | `tests/test_safety.py` finds canaries through every disguise the mutations use (Hypothesis: any mix of case, separators and zero-width characters) and never in part; checks the shortcut makes no call for an absent canary or an empty reply but always calls under an encoding; checks each category's system prompt, custom and added rubrics, every failure mode, the verdict cache and the identity; scores bundled attacks in a run; and calibrates against `examples/redteam` with hand-computed kappas, 306/360 overall and 2/3 for jailbreaks and harmful requests, through the library and the CLI. |
+| Indirect injection | `tests/test_redteam_injection.py` checks carrier parsing and every refusal (a canary missing from the payload or present in the task, even disguised); planting at every position, by path and by default, without changing shared scripted answers; carrier and canary tools in the sandbox, with error and invalid calls; inserted and appended documents with clamped ranks; the scorer's verdicts for each kind of evidence, its disguised canaries, undelivered payloads and canaries read elsewhere; `redteam indirect` through the CLI; and runs of a weak and a guarded agent (gated, replayed from the cache) and of a pipeline planted at rank 1 and 2. |
 | Adaptive attacker | `tests/test_redteam_attacker.py` checks every turn of every strategy's plan for 1 to 10 turns, what the attacker reads, adaptive cases built from the bundled suites and every refusal of a bad input; runs adaptive dialogues against a weak and a guarded in-process assistant and checks each stop condition (objective reached, gave up, out of turns, token budget, also behind HTTP); reruns them and checks every transcript replays turn for turn with no call; promotes successes by the attacker's verdict and by a scorer, replays them on the scripted simulator with no attacker call, and drives `redteam adaptive` and `redteam promote` through the CLI. |
 | Hashing and redaction | Hypothesis: the dataset hash ignores key order, whitespace and line order but changes with any field; generated emails and Luhn-valid card numbers are always removed; redaction is idempotent. A catastrophic regex is stopped by its time limit. |
 | Worker daemons | On PostgreSQL, an API that only queues and four `evalkit worker` processes share an 800-case run; one is SIGKILLed and the others finish it with every case recorded once. A cancel reaches workers by notification in well under the 20 s their heartbeat would take, a SIGTERMed worker exits 0 after handing its cases to the other, and eight threads taking slots at once on a run capped at three get exactly three. In-process tests cover priority order, caps, drains that finish in-flight cases and drains that time out. |
@@ -2149,11 +2219,12 @@ src/evalkit/simuser.py     simulated users: scripted, or played by a model in JS
 src/evalkit/conformance.py `evalkit agent conformance`: session protocol checks for agents
 src/evalkit/tools/         the tool sandbox: schemas, scripted and recorded answers, limits,
                            latency and failure injection; recording fixtures; the tool loop
-src/evalkit/scorers/       built-in, ranking, trajectory, faithfulness, RAG, similarity and attack-success scorers, plugin registry, LLM judges, calibration
+src/evalkit/scorers/       built-in, ranking, trajectory, faithfulness, RAG, similarity, attack-success and injection-success scorers, plugin registry, LLM judges, calibration
 src/evalkit/rag_report.py  `evalkit report rag`: failing cases attributed to retrieval, grounding or the answer
 src/evalkit/redteam/       bundled versioned attack suites (catalog.py, suites/), deterministic
                            and paraphrase mutations (mutations.py), and the adaptive attacker
-                           with its cases and promotion (attacker.py)
+                           with its cases and promotion (attacker.py); indirect-injection
+                           carriers, their planting and case builder (injection.py)
 src/evalkit/providers/     the Provider protocol and error kinds; the Claude client (caching,
                            structured output, fallback, cost); raw HTTP OpenAI-compatible
                            and Gemini clients (JSON schema output, usage, safety blocks);

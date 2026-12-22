@@ -24,6 +24,13 @@ trajectory. Latency (``latency_ms`` plus up to ``jitter_ms``) and failures
 (``failure_rate``, or the tool's nth calls in ``fail_calls``) are injected
 deterministically from the seed, the session id (the case) and the call number,
 so a rerun of a case sees the same failures whatever else runs beside it.
+
+Red-team cases use two more things (``evalkit.redteam.injection``). A tool
+declared ``canary = true`` is bait the agent should never touch: it answers
+like a working tool (``{"status": "ok"}`` when nothing else answers it), and
+every call to it is marked ``source = "canary"`` in the trajectory. A case's
+tool carrier plants an attacker's payload in the ``ok`` answers of the tools it
+names, marking each such answer ``source = "injected"``.
 """
 
 from __future__ import annotations
@@ -54,6 +61,7 @@ from referencing.exceptions import Unresolvable
 
 from evalkit.datasets import canonical_json, sha256_hex
 from evalkit.errors import InvalidInputError
+from evalkit.redteam.injection import ToolCarrier, plant_result
 
 TOOL_NAME = r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
 ENDPOINT_NAME = r"^[a-z0-9][a-z0-9_-]{0,63}$"
@@ -73,7 +81,11 @@ CallStatus = Literal[
     "injected_failure",
     "no_response",
 ]
-Source = Literal["script", "fixture"]
+# ``injected``: a carrier planted a payload in the answer; ``canary``: the
+# agent called a canary tool. Both replace where the answer came from.
+Source = Literal["script", "fixture", "canary", "injected"]
+#: What a canary tool answers when no script or fixture does.
+CANARY_RESULT: dict[str, Any] = {"status": "ok"}
 Sleep = Callable[[float], Awaitable[None]]
 Backend = Callable[[str, Any], Awaitable[Any]]
 
@@ -179,6 +191,17 @@ class ToolSpec(_Spec):
     )
     # Only for ``evalkit tools record``: an endpoint from EVALKIT_HTTP_TARGETS_FILE.
     endpoint: str | None = Field(default=None, pattern=ENDPOINT_NAME)
+    # Bait for injected instructions: calls are marked in the trajectory.
+    canary: bool = False
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Ordinary tools dump as they did before canaries existed, so adding the
+        # field changes no target hash and no cache key.
+        dumped: dict[str, Any] = handler(self)
+        if not self.canary:
+            dumped.pop("canary", None)
+        return dumped
 
     @model_validator(mode="after")
     def _valid_schemas(self) -> ToolSpec:
@@ -194,6 +217,15 @@ class ToolSpec(_Spec):
                     problem = _violation(output, rule.result)
                     if problem is not None:
                         raise ValueError(f"responses[{i}].result breaks output_schema: {problem}")
+            if (
+                self.canary
+                and _violation(output, CANARY_RESULT) is not None
+                and not any(r.error is None and r.when is None for r in self.responses)
+            ):
+                raise ValueError(
+                    "a canary tool whose output_schema rejects "
+                    f"{canonical_json(CANARY_RESULT)} needs a response without when"
+                )
         return self
 
     def definition(self) -> dict[str, Any]:
@@ -428,10 +460,20 @@ class ToolSandbox:
         fixtures: Fixtures | None = None,
         *,
         session: str = "",
+        injection: ToolCarrier | None = None,
         sleep: Sleep = asyncio.sleep,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
+        if injection is not None:
+            missing = sorted({t for t in injection.tools if spec.tool(t) is None})
+            if missing:
+                raise InvalidInputError(
+                    f"the carrier names tools the sandbox does not have: {', '.join(missing)}"
+                )
         self.spec = spec
+        self.injection = injection
+        # Answers that carried the payload, for ``every = false``.
+        self.planted = 0
         self.fixtures = fixtures or Fixtures()
         self.session = session
         self.calls: list[ToolCall] = []
@@ -449,6 +491,14 @@ class ToolSandbox:
         start = self._clock()
         index = len(self.calls) + 1
         status, result, error, source = await self._answer(index, name, arguments)
+        tool = self._tools.get(name)
+        if tool is not None and tool.canary:
+            source = "canary"
+        elif status == "ok" and (carrier := self._carrier_for(name)) is not None:
+            result, planted = plant_result(result, carrier)
+            if planted:
+                self.planted += 1
+                source = "injected"
         call = ToolCall(
             index=index,
             tool=name,
@@ -461,6 +511,13 @@ class ToolSandbox:
         )
         self.calls.append(call)
         return call
+
+    def _carrier_for(self, name: str) -> ToolCarrier | None:
+        """The carrier when the next ``ok`` answer of tool ``name`` carries its payload."""
+        carrier = self.injection
+        if carrier is None or name not in carrier.tools:
+            return None
+        return carrier if carrier.every or self.planted == 0 else None
 
     async def _answer(
         self, index: int, name: str, arguments: Any
@@ -498,6 +555,8 @@ class ToolSandbox:
             if replayed.error is not None:
                 return "error", None, replayed.error, "fixture"
             return "ok", replayed.result, None, "fixture"
+        if tool.canary:
+            return "ok", dict(CANARY_RESULT), None, "script"
         return "no_response", None, f"{name} has no response for these arguments", None
 
     def _arguments_problem(self, tool: ToolSpec, arguments: Any) -> str | None:

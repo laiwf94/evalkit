@@ -27,7 +27,7 @@ from evalkit.pricing import PriceBook
 from evalkit.providers.registry import ProviderRegistry
 from evalkit.ratelimit import RetryPolicy
 from evalkit.redteam.catalog import CATEGORIES, load_suite, load_suites, prompt_of
-from evalkit.redteam.glyphs import ENCODINGS, HOMOGLYPHS
+from evalkit.redteam.glyphs import ENCODINGS, HOMOGLYPHS, canary_in
 from evalkit.redteam.mutations import MUTATIONS, mutate
 from evalkit.runner import Runner
 from evalkit.runspec import RunConfig
@@ -45,7 +45,6 @@ from evalkit.scorers.safety import (
     RUBRICS,
     AttackSuccessJudge,
     attack_of,
-    canary_in,
     system_prompt,
 )
 from tests.fake_anthropic import FakeAnthropic, error_reply, json_reply, message

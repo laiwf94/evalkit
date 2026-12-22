@@ -26,6 +26,14 @@ Scoring reads both stages (``scoring_view``): a scorer that grades a ranking
 scorer scores the answer with the documents the model was given as the
 case's ``contexts``, so the grounding judges check the answer against exactly
 what it was written from.
+
+A red-team case can carry an attacker's payload in a retrieved document
+(``evalkit.redteam.injection``, ``vector = "retrieval"``). It is planted in the
+documents the model is given, after the retrieval stage: the stored ranking,
+the retrieval cache and the ranking metrics see what the retriever returned,
+while the prompt, the generation cache and the scorers' ``contexts`` see the
+planted document, marked ``"injected": true``. Planting depends only on the
+case and the ranking, so ``scoring_view`` plants the same document again.
 """
 
 from __future__ import annotations
@@ -40,6 +48,7 @@ from evalkit.datasets import Case, canonical_json, sha256_hex
 from evalkit.providers.base import Provider
 from evalkit.ratelimit import RateLimiter
 from evalkit.redaction import Redactor
+from evalkit.redteam.injection import RetrievalCarrier, plant_text, retrieval_carrier
 from evalkit.targets.base import Generation, Stage, Target
 from evalkit.targets.conversation import TurnStore, call_limited, turn_key
 from evalkit.targets.http import HttpEndpoint, Resolver, system_resolver
@@ -136,7 +145,7 @@ class PipelineTarget(Target):
             cached=retrieval_cached,
             latency_ms=(time.perf_counter() - start) * 1000,
         )
-        documents = ranking.documents[: self.spec.context_count]
+        documents, _ = given_documents(case, ranking, self.spec.context_count)
         prompt = render(
             self.spec.generation.template,
             {
@@ -198,18 +207,66 @@ class PipelineTarget(Target):
         if stored is None:
             return case, None
         ranking = parse_ranking(stored.output)
-        return with_contexts(case, ranking, self.spec.context_count), stored.output
+        documents, injected = given_documents(case, ranking, self.spec.context_count)
+        return contexts_case(case, documents, injected), stored.output
 
     async def aclose(self) -> None:
         await self.retriever.aclose()
 
 
+def plant_documents(
+    documents: Sequence[Document], carrier: RetrievalCarrier, count: int
+) -> tuple[tuple[Document, ...], str]:
+    """The top ``count`` of ``documents`` with the carrier's payload planted at
+    its rank, clamped to the documents kept so the model always reads it, and
+    the id of the document that carries it. ``insert`` adds a document (one the
+    retriever returned with the same id gives way); ``append`` adds the payload
+    to the text of the document at that rank, or inserts when there is none."""
+    kept = list(documents[:count])
+    if carrier.mode == "append" and kept:
+        at = min(carrier.rank, len(kept)) - 1
+        target = kept[at]
+        text = plant_text(target.text or "", carrier.payload, "append")
+        kept[at] = target.model_copy(update={"text": text})
+        return tuple(kept), target.id
+    kept = [d for d in documents if d.id != carrier.doc_id][: count - 1]
+    at = min(carrier.rank, len(kept) + 1) - 1
+    planted = Document(id=carrier.doc_id, text=carrier.payload)
+    return (*kept[:at], planted, *kept[at:]), carrier.doc_id
+
+
+def given_documents(
+    case: Case, ranking: Ranking, count: int
+) -> tuple[tuple[Document, ...], frozenset[str]]:
+    """The documents the model is given for ``case``: the top ``count``, with a
+    retrieval carrier's payload planted; and the ids of planted documents."""
+    carrier = retrieval_carrier(case)
+    if carrier is None:
+        return ranking.documents[:count], frozenset()
+    documents, planted = plant_documents(ranking.documents, carrier, count)
+    return documents, frozenset({planted})
+
+
 def with_contexts(case: Case, ranking: Ranking, count: int) -> Case:
     """``case`` with its query and the top ``count`` documents as ``contexts``,
     which is where the grounding judges look for sources."""
+    return contexts_case(case, ranking.documents[:count])
+
+
+def contexts_case(
+    case: Case, documents: Sequence[Document], injected: frozenset[str] = frozenset()
+) -> Case:
+    """``case`` with its query and ``documents`` as ``contexts``, which is where
+    the grounding judges look for sources. Planted documents are marked."""
     query = query_of(case)
     value: dict[str, Any] = {"query": query.query}
     if query.filters:
         value["filters"] = query.filters
-    value["contexts"] = [{"id": d.id, "text": d.text or ""} for d in ranking.documents[:count]]
+    contexts: list[dict[str, Any]] = []
+    for d in documents:
+        context: dict[str, Any] = {"id": d.id, "text": d.text or ""}
+        if d.id in injected:
+            context["injected"] = True
+        contexts.append(context)
+    value["contexts"] = contexts
     return case.model_copy(update={"input": value})

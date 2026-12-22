@@ -56,6 +56,7 @@ from evalkit.providers.tools import (
 )
 from evalkit.ratelimit import RateLimiter
 from evalkit.redaction import Redactor
+from evalkit.redteam.injection import tool_carrier
 from evalkit.simuser import Simulator
 from evalkit.targets.base import (
     Generation,
@@ -352,7 +353,9 @@ class HttpAgentTarget(Target):
     async def generate(self, case: Case) -> Generation:
         # A fresh sandbox per attempt: a retried case sees the same answers and
         # faults, so its requests, and with them the step cache, are the same.
-        sandbox = ToolSandbox(self.spec.sandbox, self.fixtures, session=case.id)
+        sandbox = ToolSandbox(
+            self.spec.sandbox, self.fixtures, session=case.id, injection=tool_carrier(case)
+        )
         if self.simulator is None:
             task = render(self.spec.template, case.input)
             session = _Session(self.session_id(case), [AgentMessage("user", task)], sandbox)
