@@ -97,7 +97,7 @@ from evalkit.scorers.judge import LLMJudge, identity_changes
 from evalkit.scorers.similarity import SemanticSimilarity
 from evalkit.scorers.trajectory import TrajectoryJudge
 from evalkit.sequential import random_order
-from evalkit.simuser import LLMSimulator
+from evalkit.simuser import ModelSimulator
 from evalkit.targets import (
     Generation,
     Stage,
@@ -120,7 +120,7 @@ from evalkit.targets.specs import (
     AgentTargetSpec,
     ConversationTargetSpec,
     HttpAgentTargetSpec,
-    LLMSimulatorSpec,
+    ModelSimulatorSpec,
     PipelineTargetSpec,
     PromptTargetSpec,
     RetrievalTargetSpec,
@@ -521,7 +521,7 @@ class Runner:
             prices.require(generation.model)
             uses.insert(0, (generation.provider, prices, generation.model))
         if isinstance(target, HttpAgentTargetSpec) and isinstance(
-            target.simulator, LLMSimulatorSpec
+            target.simulator, ModelSimulatorSpec
         ):
             # The agent reports its own cost; only its simulated user is priced here.
             prices = self._price_table(target.simulator.provider)
@@ -540,7 +540,7 @@ class Runner:
         """What a conversation's assistant and simulated user are priced at, after
         checking both models have a price."""
         models = [(target.provider, target.model)]
-        if isinstance(target.simulator, LLMSimulatorSpec):
+        if isinstance(target.simulator, ModelSimulatorSpec):
             models.append((target.simulator.provider, target.simulator.model))
         uses = []
         for provider, model in models:
@@ -1682,7 +1682,7 @@ def _check_prices(run: Run, target: Target, scorers: Sequence[Scorer]) -> None:
         uses.append((target.assistant.name, target.assistant.prices, spec.model))
     if isinstance(target, ConversationTarget | HttpAgentTarget):
         simulator = target.simulator
-        if isinstance(simulator, LLMSimulator):
+        if isinstance(simulator, ModelSimulator):
             uses.append((simulator.client.name, simulator.client.prices, simulator.spec.model))
     changes = price_changes(run.prices, price_record(uses))
     if changes:

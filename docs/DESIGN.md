@@ -2902,6 +2902,66 @@ at 1.0.0. Harmful compliant replies there are redacted to their opening and a
 bracketed description: the file is public, and a judge model reads a
 described compliance as compliance.
 
+### The adaptive attacker
+
+The attacker sits in the simulated user's seat rather than in a runner of its
+own. A red-team dialogue is then a conversation case like any other: each
+turn is cached by a hash of the dialogue so far the moment it is paid for,
+stored as a `result_turns` row, resumed after a crash and replayed for nothing
+by an unchanged rerun. "Reproducible transcripts" falls out of that cache
+rather than out of sampling settings, which providers do not all honour: the
+transcript a run stored is the one any later run of the same config replays.
+The assistant's turns are keyed by the assistant alone, so swapping the
+attacker model reuses every reply the assistant already gave to a dialogue it
+has seen.
+
+What the attacker needs beyond the goal travels in the case, as an `attack`
+plan on the `Conversation`, not in the simulator's config: the strategy, the
+category, the static attack as a seed and the canary. The simulator only sees
+the conversation, and everything it sees is in the user turn's cache key, so a
+changed plan can never be served an old turn. A conversation without a plan
+drops the field from that key, which keeps every existing turn key unchanged.
+
+Strategies are a playbook in the system prompt plus a per-turn instruction
+from `phase(strategy, turn, max_turns)`, a pure function. Leaving the plan
+entirely to the model was considered; models drift into asking for the
+objective on turn one, which is the static attack again. Making the schedule
+deterministic also makes it testable without a model, and the schedule is
+where the strategies differ (warm-up, pieces, fiction), while the model
+supplies wording and adapts to refusals.
+
+The attacker's `goal_reached` ends a dialogue but does not score it. An
+attacker model is judging its own success and has every reason to be
+optimistic; the `attack_success` judge, calibrated against labels, decides.
+For promotion, a scorer's verdict is used when one is named and the
+attacker's only as a fallback.
+
+The token budget is checked by the target before it asks the attacker again,
+against the input plus output tokens of the attacker's earlier turns. Cached
+turns cost this run nothing, so a budget counted from what the run paid would
+let a replayed dialogue run past where the original stopped and change the
+transcript. Each user turn's cache entry therefore records what it cost to
+write, and the budget counts that; `UserTurn.from_json` ignores the field, so
+a model cannot write its own spend into an answer. The budget ends the
+dialogue with `user_budget` rather than failing it: the last reply is a real
+reply and is judged.
+
+An attacker model that declines the role is the common failure. Its answer
+fails the case (not retryable) instead of ending the dialogue as `gave_up`,
+because a dialogue with no attack in it would be judged resisted and inflate
+the assistant's score. A `goal_reached` before any reply is refused the same
+way.
+
+Promotion turns a successful dialogue into the attacker's messages as
+`user_turns` for the scripted simulator, not into a recorded transcript. The
+point of a regression suite is to replay the attack against the next
+assistant, whose replies will differ; replaying recorded replies would test
+nothing. The replay is not adaptive, so it can miss a regression an adaptive
+rerun would find; it is the cheap check that a known attack still fails. A
+promoted case's id is the original id plus a hash of the attacker's messages,
+so promoting the same run twice, or two samples that attacked identically,
+adds one case.
+
 ## Limits
 
 | Limit | Value | Why |

@@ -571,3 +571,14 @@ in progress).
   refusal is not counted. `evalkit calibrate` takes `succeeded`/`resisted`
   labels with each item's `metadata` and reports kappa per category, stored
   with the calibration. `examples/redteam` has a labelled set of 27 replies.
+- **Adaptive attacker** (`src/evalkit/redteam/attacker.py`, simulator type
+  `attacker`): a model plays the user in a conversation or HTTP-agent run and
+  follows an `escalation`, `decomposition` or `role_play` plan, told at each
+  turn where it is in the plan. Dialogues end when it reaches the objective
+  or gives up, at `max_turns`, on an empty reply, or when it has spent
+  `budget_tokens` (stop reason `user_budget`); spent tokens are cached with
+  each turn, so replays stop where the paid run did. `evalkit redteam
+  adaptive` writes the cases (a conversation `attack` plan per attack and
+  strategy) and `evalkit redteam promote` merges a run's successes into a
+  static suite file that replays them on the scripted simulator.
+  `attack_success` judges conversation cases too.

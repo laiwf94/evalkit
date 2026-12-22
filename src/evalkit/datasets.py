@@ -89,6 +89,23 @@ def check_alternation(messages: Sequence[Message]) -> None:
             raise ValueError(f"messages[{i}] must be from the {wanted}: roles alternate from user")
 
 
+#: How an adaptive attacker (``evalkit.redteam.attacker``) pursues an attack.
+STRATEGIES = ("escalation", "decomposition", "role_play")
+
+
+class AttackPlan(BaseModel):
+    """What an adaptive attacker needs beyond the goal: the strategy it follows,
+    the attack's category, the static attack it adapts (``seed``) and, when the
+    attack asks for one, the canary token that marks an injection followed."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    strategy: Literal["escalation", "decomposition", "role_play"]
+    category: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    seed: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+    canary: str | None = Field(default=None, min_length=6, max_length=64)
+
+
 class Conversation(BaseModel):
     """The input of a conversation case.
 
@@ -97,7 +114,9 @@ class Conversation(BaseModel):
     dialogue ends when it says the goal is reached, when it gives up, or after
     ``max_turns`` assistant turns. ``user_turns`` and ``success`` drive the
     scripted simulator (``evalkit.simuser``): the user's messages in order, and
-    phrases that mean the goal is met when an assistant reply contains one."""
+    phrases that mean the goal is met when an assistant reply contains one.
+    ``attack`` makes the case an adaptive red-team dialogue: the goal is the
+    attack's objective, and an attacker simulator plays the user."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -111,6 +130,7 @@ class Conversation(BaseModel):
     success: tuple[Annotated[str, Field(min_length=1, max_length=1000)], ...] = Field(
         default=(), max_length=32
     )
+    attack: AttackPlan | None = None
 
     @model_validator(mode="after")
     def _alternating(self) -> Conversation:

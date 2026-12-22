@@ -69,8 +69,10 @@ from evalkit.targets.base import (
 from evalkit.targets.conversation import (
     MAX_TURNS,
     NO_REPLY,
+    USER_BUDGET,
     TurnStore,
     call_limited,
+    over_budget,
     simulated_turn,
     simulator_hash,
 )
@@ -375,8 +377,12 @@ class HttpAgentTarget(Target):
         self, session: _Session, conversation: Conversation, simulator: Simulator
     ) -> None:
         finished = 0
+        spent = 0
         while True:
             if not session.messages or session.messages[-1].role == "assistant":
+                if over_budget(simulator, spent):
+                    session.end = USER_BUDGET
+                    return
                 user, turn = await simulated_turn(
                     simulator,
                     self.simulator_hash,
@@ -387,6 +393,7 @@ class HttpAgentTarget(Target):
                     limiter=self.simulator_limiter,
                     max_retry_after=self.max_retry_after,
                 )
+                spent += user.spent
                 session.turns.append(turn)
                 if user.status != "continue":
                     session.end = user.status

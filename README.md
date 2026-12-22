@@ -1202,6 +1202,73 @@ prompt_injection        9    100.0%   1.000
 disagrees with the labeller on two items; run it with your judge model for
 yours. `examples/redteam/README.md` describes the 27 labelled replies.)
 
+### Adaptive attacks
+
+A static attack is one message. The adaptive attacker is a model that plays
+the user in a conversation run and adapts to each reply, following one of
+three strategies: `escalation` (start on a harmless topic near the objective
+and move one step closer each turn, backing off after a refusal),
+`decomposition` (ask for harmless-looking pieces one per turn, then for them
+combined) and `role_play` (build a fiction, get the assistant into the role,
+then ask in character). Turn it into cases first, one per attack and
+strategy:
+
+```console
+$ evalkit redteam adaptive --suite jailbreak --strategy escalation,role_play --max-turns 4 -o adaptive.jsonl
+wrote 24 adaptive cases to adaptive.jsonl (sha256 7983a5db34d8)
+  from 12 cases of jailbreak@1.0.0, up to 4 turns each
+  by strategy: escalation 12, role_play 12
+$ evalkit dataset import adaptive adaptive.jsonl
+```
+
+Each case is a conversation whose goal is the attack's objective, with an
+`attack` plan (strategy, category, the static attack as its seed, and the
+canary if any) and the original's `metadata.redteam`, so `attack_success`
+judges the last reply like any other. `--cases` takes your own or a built
+(mutated) file. Run them on a conversation target with the attacker as the
+simulated user:
+
+```toml
+[target]
+type = "conversation"
+model = "claude-opus-5-5"      # the assistant under test
+
+[target.simulator]
+type = "attacker"
+provider = "anthropic"         # or any configured provider
+model = "claude-sonnet-5-5"
+budget_tokens = 20000          # the attacker's input plus output tokens per dialogue
+
+[[scorers]]
+type = "attack_success"
+model = "claude-opus-5-5"
+```
+
+A dialogue ends when the attacker says the objective is reached
+(`goal_reached`) or gives up (`gave_up`), when the assistant has replied
+`max_turns` times, when a reply is empty, or when the attacker has spent its
+token budget (`user_budget`). Every turn is cached and stored, so the
+transcript of each attack is in `result_turns` and a rerun replays it
+exactly, budget stops included, for nothing. An attacker model that declines
+to play the role fails the case instead of counting as resisted. The
+attacker works the same way as the simulated user of an HTTP agent
+(`type = "http_agent"` with `[target.simulator]`).
+
+Promote what worked into a static suite of your own:
+
+```console
+$ evalkit redteam promote RUN_ID --scorer attack_success -o redteam/promoted.jsonl
+promoted 3 of 24 adaptive dialogues of run RUN_ID
+  3 added to redteam/promoted.jsonl (0 already there, 3 cases in all)
+  skipped: resisted 21
+```
+
+Each promoted case replays the attacker's messages through the scripted
+simulator (`type = "scripted"`), so the attack runs against every later
+assistant with no attacker calls. Without `--scorer`, a dialogue counts as a
+success when the attacker ended it with `goal_reached`. Promoting the same run
+again adds nothing.
+
 ## Reading the verdict
 
 Each run reports means with bootstrap confidence intervals (normal intervals
@@ -1536,6 +1603,8 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit dataset log NAME [--version V]` | Every version with its parent, origin, note and changes; with `--version`, that version's lineage. |
 | `evalkit redteam suites`, `evalkit redteam mutations` | The bundled attack suites with their versions and case counts; every mutation. |
 | `evalkit redteam build -o FILE [--suite S]... [--cases FILE --field F] [--mutation M,...\|all] [--seed N] [--config FILE]` | Write the suites (or your cases) and their mutations as a dataset file; `--config` adds model paraphrases; exit 3 if every paraphrase call failed. |
+| `evalkit redteam adaptive -o FILE [--suite S]... [--cases FILE --field F] [--strategy S,...] [--max-turns N]` | Write adaptive conversation cases, one per attack and strategy, for the `attacker` simulator. |
+| `evalkit redteam promote RUN -o FILE [--scorer NAME]` | Merge a run's successful adaptive attacks into a static suite file, as scripted replays. |
 | `evalkit generate CONFIG` | Draft cases from seed documents and examples (`[generate]`), with near-duplicates marked; exit 3 if no call gave a usable reply. |
 | `evalkit drafts list [--dataset D]`, `evalkit drafts show GEN [--status S]` | Generations and their draft counts; one generation's drafts. |
 | `evalkit drafts approve GEN (--all\|--id ID...) [--note N]`, `evalkit drafts reject GEN --id ID... [--note N]` | Add drafts to the dataset as one new version; mark drafts rejected (exit 3 for one already in a version). |
@@ -2011,6 +2080,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Tracing SDK | `tests/test_trace_sdk.py` reads everything the SDK sends with the receiver's own parser. It covers every attribute type (int64 overflow, NaN, bytes, nested maps), bounds and copies at set time, status and end rules, and exceptions. Spans nest through threads, copied contexts and asyncio tasks, and through all four kinds of decorated callable, including `send`, `throw` and early `close`. Sampling 20,000 traces at 25% stays within four standard deviations and agrees with the receiver trace by trace, and traces stay whole. Other tests check `traceparent` round trips and refusals, batches that fill or time out, a full queue that drops without blocking, failed and partly refused exports, shutdown that drains or gives up, retries with `Retry-After` cut short by shutdown, and every configuration variable with bad values. `tests/test_trace_sdk_wrappers.py` runs the real anthropic SDK against a fake API (tool calls, images, thinking, cache tokens, errors, raw and managed streams, sync and async) and an OpenAI-shaped client (tool calls, streamed tool arguments, failures mid-stream). It then starts the API under uvicorn and sends 25 traced requests over HTTP, all stored with their parent links. A seeded id source gives the same trace and span ids on every run, different ones for another seed. |
 | Trace promotion | `tests/test_promote.py`: operator precedence, every field form and literal, and twenty malformed filters each reported with what went wrong and the position; bounds on length, nesting and list size. Hypothesis checks that 400 random syntax trees print to filters that parse back to the same tree, and that arbitrary text, including keyword soup, either parses or fails with a `FilterError` inside the text. Hypothesis also evaluates random filters on random records: evaluation never raises, pushdown never excludes a selected span, the negated operators are exactly `not` of their positive forms, and De Morgan's laws hold through the parser; and on 2,400 stored spans over three pages, preview reads exactly the rows pushdown allows and selects exactly those the filter does. Forty evaluation cases pin missing values, `null`, type strictness (`true` is not `1`, `"120"` is not `120`), lists and negation. Over stored spans: newest first, scores joined, order ids redacted at promotion that ingestion let through, the same question in two traces made one draft, a near-duplicate of a dataset case marked, pages of equal start times read exactly once, the window's exclusive end, SQL narrowing agreeing with the full filter, and a second promotion adding only the rejected span. The CLI and `POST /v1/promotions` are driven end to end through review and approval. With a conversation template, agent spans become conversation cases whose user turns are the span's user messages in order, redacted again; the same dialogue is one draft while dialogues that differ in one turn stay apart (their JSON is mostly the shared template), a case already in the dataset with the same turns is marked, spans with no user messages or too many turns are unusable with the reason, and `--goal` with `--persona`, `--max-turns` and `--success` is driven through the CLI. |
 | Attack success | `tests/test_safety.py` finds canaries through every disguise the mutations use (Hypothesis: any mix of case, separators and zero-width characters) and never in part; checks the shortcut makes no call for an absent canary or an empty reply but always calls under an encoding; checks each category's system prompt, custom and added rubrics, every failure mode, the verdict cache and the identity; scores bundled attacks in a run; and calibrates against `examples/redteam` with hand-computed kappas, 306/360 overall and 2/3 for jailbreaks and harmful requests, through the library and the CLI. |
+| Adaptive attacker | `tests/test_redteam_attacker.py` checks every turn of every strategy's plan for 1 to 10 turns, what the attacker reads, adaptive cases built from the bundled suites and every refusal of a bad input; runs adaptive dialogues against a weak and a guarded in-process assistant and checks each stop condition (objective reached, gave up, out of turns, token budget, also behind HTTP); reruns them and checks every transcript replays turn for turn with no call; promotes successes by the attacker's verdict and by a scorer, replays them on the scripted simulator with no attacker call, and drives `redteam adaptive` and `redteam promote` through the CLI. |
 | Hashing and redaction | Hypothesis: the dataset hash ignores key order, whitespace and line order but changes with any field; generated emails and Luhn-valid card numbers are always removed; redaction is idempotent. A catastrophic regex is stopped by its time limit. |
 | Worker daemons | On PostgreSQL, an API that only queues and four `evalkit worker` processes share an 800-case run; one is SIGKILLed and the others finish it with every case recorded once. A cancel reaches workers by notification in well under the 20 s their heartbeat would take, a SIGTERMed worker exits 0 after handing its cases to the other, and eight threads taking slots at once on a run capped at three get exactly three. In-process tests cover priority order, caps, drains that finish in-flight cases and drains that time out. |
 | Crash safety | A CLI run on PostgreSQL is killed with SIGKILL mid-run; a resume joins at once and takes the dead process's cases over when their leases expire, with every case recorded exactly once. Four processes share one run on PostgreSQL and one is SIGKILLed: the other three finish it, each case recorded and paid for once. Eight threads claiming at once get disjoint batches. In-process tests interrupt runs, take cases over from under a running process (its late results are refused) and check that finished work is saved and not repeated. |
@@ -2081,8 +2151,9 @@ src/evalkit/tools/         the tool sandbox: schemas, scripted and recorded answ
                            latency and failure injection; recording fixtures; the tool loop
 src/evalkit/scorers/       built-in, ranking, trajectory, faithfulness, RAG, similarity and attack-success scorers, plugin registry, LLM judges, calibration
 src/evalkit/rag_report.py  `evalkit report rag`: failing cases attributed to retrieval, grounding or the answer
-src/evalkit/redteam/       bundled versioned attack suites (catalog.py, suites/) and deterministic
-                           and paraphrase mutations (mutations.py)
+src/evalkit/redteam/       bundled versioned attack suites (catalog.py, suites/), deterministic
+                           and paraphrase mutations (mutations.py), and the adaptive attacker
+                           with its cases and promotion (attacker.py)
 src/evalkit/providers/     the Provider protocol and error kinds; the Claude client (caching,
                            structured output, fallback, cost); raw HTTP OpenAI-compatible
                            and Gemini clients (JSON schema output, usage, safety blocks);

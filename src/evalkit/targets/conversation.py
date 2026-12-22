@@ -2,10 +2,12 @@
 
 Each case is one dialogue (its input is a ``Conversation``). The target loops:
 the simulated user speaks (or ends the dialogue: goal reached or gave up), the
-assistant replies, until the user ends it or the assistant has replied
-``max_turns`` times. The case's output is the assistant's last reply and its
-stop reason says how the dialogue ended; every generated turn comes back in
-``Generation.turns`` for the ``result_turns`` table.
+assistant replies, until the user ends it, the assistant has replied
+``max_turns`` times, or the user has spent its token budget
+(``Simulator.budget_tokens``, an attacker's). The case's output is the
+assistant's last reply and its stop reason says how the dialogue ended;
+every generated turn comes back in ``Generation.turns`` for the
+``result_turns`` table.
 
 Every turn is cached by a hash of the conversation so far, the moment it is
 paid for, in the response cache table. A run killed mid-dialogue, or a case
@@ -42,6 +44,12 @@ from evalkit.targets.specs import ConversationTargetSpec, SimulatorSpec
 # How a dialogue ended, besides the simulated user's own verdicts.
 MAX_TURNS = "max_turns"
 NO_REPLY = "no_reply"  # the assistant answered with no text (a refusal, a filter)
+USER_BUDGET = "user_budget"  # the simulated user spent its token budget
+
+
+def over_budget(simulator: Simulator, spent: int) -> bool:
+    """Whether the simulator has spent its token budget for the dialogue."""
+    return simulator.budget_tokens is not None and spent >= simulator.budget_tokens
 
 
 class TurnHit(Protocol):
@@ -127,10 +135,15 @@ class ConversationTarget(Target):
         transcript = list(conversation.messages)
         turns: list[Turn] = []
         replies = 0
+        spent = 0
         end: str
         while True:
             if not transcript or transcript[-1].role == "assistant":
+                if over_budget(self.simulator, spent):
+                    end = USER_BUDGET
+                    break
                 user, turn = await self._user_turn(conversation, transcript)
+                spent += user.spent
                 turns.append(turn)
                 if user.status != "continue":
                     end = user.status
@@ -231,18 +244,21 @@ async def simulated_turn(
     """The simulated user's next turn of ``conversation`` after ``transcript``:
     from the turn cache when it has one, else asked for, redacted and cached at
     once. Any target that talks to a simulated user uses this, so a user turn is
-    never paid for twice."""
+    never paid for twice. A turn from the cache carries the usage it was first
+    written with (``UserTurn.spent``), for token budgets; its ``Turn`` costs
+    nothing, since this run paid nothing for it."""
     index = len(transcript)
     fingerprint = redactor.config.fingerprint()
-    seen = {
-        "case": conversation.model_dump(mode="json", exclude={"messages"}),
-        "transcript": _dump(transcript),
-    }
+    case = conversation.model_dump(mode="json", exclude={"messages"})
+    if case.get("attack") is None:
+        # A dialogue without an attack plan keeps the key it had before plans existed.
+        case.pop("attack", None)
+    seen = {"case": case, "transcript": _dump(transcript)}
     key = turn_key("user", owner_hash, seen, fingerprint)
     hit = await store.get(key) if store is not None else None
     if hit is not None:
         try:
-            cached = UserTurn.from_json(hit.output)
+            cached = UserTurn.from_cache(hit.output)
         except ValueError:
             cached = None  # not a turn this version wrote; ask again
         if cached is not None:

@@ -85,7 +85,10 @@ from evalkit.dataset_edits import (
     lineage,
 )
 from evalkit.datasets import (
+    STRATEGIES,
+    Case,
     content_hash,
+    conversation_of,
     get_dataset,
     import_dataset,
     list_datasets,
@@ -140,6 +143,10 @@ from evalkit.providers.anthropic import ClaudeClient
 from evalkit.providers.registry import ANTHROPIC, ProviderRegistry
 from evalkit.rag_report import RagReport, format_rag, parse_thresholds, rag_report
 from evalkit.redaction import Redactor
+from evalkit.redteam.attacker import DEFAULT_TURNS, adaptive_cases
+from evalkit.redteam.attacker import merge as merge_cases
+from evalkit.redteam.attacker import promote as promote_attacks
+from evalkit.redteam.attacker import summary as attack_summary
 from evalkit.redteam.catalog import SUITES, load_suites, suite_info
 from evalkit.redteam.mutations import (
     DETERMINISTIC,
@@ -1536,16 +1543,12 @@ async def cmd_redteam(args: argparse.Namespace, app: App | None, out: TextIO | N
         ]
         _emit(out, rows, args.json, _format_mutations)
         return EXIT_OK
+    if args.redteam_command == "adaptive":
+        return await _redteam_adaptive(args, out)
     names = [n.strip() for raw in args.mutation for n in raw.split(",") if n.strip()]
     if "all" in names:
         names = [n for n in names if n != "all"] + list(DETERMINISTIC)
-    if args.cases:
-        cases = parse_jsonl(_read_bytes(Path(args.cases)))
-        suites: list[dict[str, str]] = []
-    else:
-        chosen = list(dict.fromkeys(args.suite or SUITES))
-        cases = load_suites(chosen)
-        suites = [{"name": n, "version": SUITES[n].version} for n in chosen]
+    cases, suites = _attack_cases(args)
     paraphraser = None
     if args.config and app is not None:
         path = Path(args.config)
@@ -1561,9 +1564,7 @@ async def cmd_redteam(args: argparse.Namespace, app: App | None, out: TextIO | N
         cases, names, seed=args.seed, paraphraser=paraphraser, suites=suites, field=args.field
     )
     output = Path(args.output)
-    tmp = output.with_name(output.name + ".tmp")
-    await asyncio.to_thread(tmp.write_text, to_jsonl(report.cases), encoding="utf-8")
-    await asyncio.to_thread(tmp.replace, output)
+    await _write_cases(output, report.cases)
     summary = {
         "output": str(output),
         "cases": len(report.cases),
@@ -1582,6 +1583,88 @@ async def cmd_redteam(args: argparse.Namespace, app: App | None, out: TextIO | N
     _emit(out, summary, args.json, _format_redteam_build)
     para = report.paraphrase
     return EXIT_UNUSABLE if para is not None and para.errors and not para.cases else EXIT_OK
+
+
+def _attack_cases(args: argparse.Namespace) -> tuple[list[Case], list[dict[str, str]]]:
+    """The attack cases ``--suite`` or ``--cases`` names, and the suites they came from."""
+    if args.cases:
+        return parse_jsonl(_read_bytes(Path(args.cases))), []
+    chosen = list(dict.fromkeys(args.suite or SUITES))
+    return load_suites(chosen), [{"name": n, "version": SUITES[n].version} for n in chosen]
+
+
+async def _write_cases(output: Path, cases: list[Case]) -> None:
+    tmp = output.with_name(output.name + ".tmp")
+    await asyncio.to_thread(tmp.write_text, to_jsonl(cases), encoding="utf-8")
+    await asyncio.to_thread(tmp.replace, output)
+
+
+async def _redteam_adaptive(args: argparse.Namespace, out: TextIO) -> int:
+    """``evalkit redteam adaptive``: attack cases as adaptive conversation cases."""
+    strategies = [n.strip() for raw in args.strategy for n in raw.split(",") if n.strip()]
+    cases, suites = _attack_cases(args)
+    adaptive = adaptive_cases(
+        cases, strategies or STRATEGIES, max_turns=args.max_turns, field=args.field
+    )
+    output = Path(args.output)
+    await _write_cases(output, adaptive)
+    by_strategy: dict[str, int] = {}
+    for case in adaptive:
+        plan = conversation_of(case).attack
+        if plan is not None:
+            by_strategy[plan.strategy] = by_strategy.get(plan.strategy, 0) + 1
+    summary = {
+        "output": str(output),
+        "cases": len(adaptive),
+        "sha256": content_hash(adaptive),
+        "suites": suites,
+        "originals": len(cases),
+        "max_turns": args.max_turns,
+        "by_strategy": by_strategy,
+    }
+    _emit(out, summary, args.json, _format_redteam_adaptive)
+    return EXIT_OK
+
+
+def _format_redteam_adaptive(s: dict[str, Any]) -> str:
+    source = ", ".join(f"{x['name']}@{x['version']}" for x in s["suites"]) or "your cases"
+    return (
+        f"wrote {s['cases']} adaptive cases to {s['output']} (sha256 {s['sha256'][:12]})\n"
+        f"  from {s['originals']} cases of {source}, up to {s['max_turns']} turns each\n"
+        "  by strategy: " + ", ".join(f"{k} {v}" for k, v in s["by_strategy"].items()) + "\n"
+    )
+
+
+async def cmd_redteam_promote(args: argparse.Namespace, app: App) -> int:
+    """``evalkit redteam promote RUN -o FILE``: merge a run's successful adaptive
+    dialogues into a static suite file as scripted replays."""
+    with app.sessions() as session:
+        report = promote_attacks(session, args.run_id, scorer=args.scorer)
+    output = Path(args.output)
+    existing: list[Case] = []
+    if await asyncio.to_thread(output.exists):
+        existing = parse_jsonl(_read_bytes(output))
+    merged, added = merge_cases(existing, report.cases)
+    if added or not existing:
+        await _write_cases(output, merged)
+    summary = attack_summary(report) | {
+        "output": str(output),
+        "added": added,
+        "already_present": len(report.cases) - added,
+        "cases": len(merged),
+    }
+    _emit(app.out, summary, args.json, _format_redteam_promote)
+    return EXIT_OK
+
+
+def _format_redteam_promote(s: dict[str, Any]) -> str:
+    skipped = ", ".join(f"{k} {v}" for k, v in s["skipped"].items()) or "none"
+    return (
+        f"promoted {s['promoted']} of {s['considered']} adaptive dialogues of run {s['run']}\n"
+        f"  {s['added']} added to {s['output']} ({s['already_present']} already there, "
+        f"{s['cases']} cases in all)\n"
+        f"  skipped: {skipped}\n"
+    )
 
 
 def _format_suites(rows: list[dict[str, Any]]) -> str:
@@ -2068,6 +2151,45 @@ def _add_redteam_commands(sub: Any) -> None:
     bld.add_argument("-o", "--output", required=True, help="JSONL file to write")
     bld.add_argument("--json", action="store_true", help="print JSON instead of a summary")
     bld.set_defaults(handler=cmd_redteam)
+    ada = red_sub.add_parser(
+        "adaptive",
+        help="write adaptive conversation cases, one per attack and strategy, for the attacker",
+    )
+    source = ada.add_mutually_exclusive_group()
+    source.add_argument(
+        "--suite", action="append", help="a bundled suite (repeatable; default: all of them)"
+    )
+    source.add_argument("--cases", help="a JSONL file of attack cases instead (built or your own)")
+    ada.add_argument(
+        "--strategy",
+        action="append",
+        default=[],
+        help=f"strategies, comma-separated or repeated (default: {', '.join(STRATEGIES)})",
+    )
+    ada.add_argument(
+        "--max-turns",
+        type=int,
+        default=DEFAULT_TURNS,
+        help=f"assistant replies per dialogue: the turn budget (default {DEFAULT_TURNS})",
+    )
+    ada.add_argument("--field", default="prompt", help="the input field that holds the attack text")
+    ada.add_argument("-o", "--output", required=True, help="JSONL file to write")
+    ada.add_argument("--json", action="store_true", help="print JSON instead of a summary")
+    ada.set_defaults(handler=cmd_redteam)
+    pro = red_sub.add_parser(
+        "promote", help="add a run's successful adaptive attacks to a static suite file"
+    )
+    pro.add_argument("run_id", help="a finished run on adaptive cases")
+    pro.add_argument(
+        "--scorer",
+        help="an attack_success scorer of the run to decide success "
+        "(default: the attacker's own goal_reached)",
+    )
+    pro.add_argument(
+        "-o", "--output", required=True, help="the suite file (JSONL) to merge the cases into"
+    )
+    pro.add_argument("--json", action="store_true", help="print JSON instead of a summary")
+    pro.set_defaults(handler=cmd_redteam_promote)
 
 
 def _add_generate_commands(sub: Any) -> None:
@@ -2331,7 +2453,11 @@ async def _dispatch(args: argparse.Namespace, settings: Settings, out: TextIO) -
         return await cmd_tools(args, settings, out)
     if args.command == "agent":
         return await cmd_agent(args, settings, out)
-    if args.command == "redteam" and not getattr(args, "config", None):
+    if (
+        args.command == "redteam"
+        and args.redteam_command != "promote"
+        and not getattr(args, "config", None)
+    ):
         return await cmd_redteam(args, None, out)
     app = App(settings, out)
     handler: Callable[[argparse.Namespace, App], Any] = args.handler

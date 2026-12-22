@@ -12,6 +12,8 @@ and caches what it says like any other paid turn.
   are deterministic, so they are what tests and demos use.
 * ``LLMSimulator`` role-plays the persona on any provider and answers in JSON
   under an output schema.
+* ``evalkit.redteam.attacker.AttackerSimulator`` plays an adaptive red-team
+  attacker in the same seat, under a token budget (``budget_tokens``).
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from evalkit.datasets import Conversation, Message
 from evalkit.providers.base import Provider
 from evalkit.targets.base import TargetError, Usage
-from evalkit.targets.specs import LLMSimulatorSpec, ScriptedSimulatorSpec
+from evalkit.targets.specs import LLMSimulatorSpec, ModelSimulatorSpec, ScriptedSimulatorSpec
 
 Status = Literal["continue", "goal_reached", "gave_up"]
 STATUSES: tuple[Status, ...] = ("continue", "goal_reached", "gave_up")
@@ -43,8 +45,19 @@ class UserTurn:
         if self.status == "continue" and not self.message.strip():
             raise ValueError("a user turn that continues the conversation needs a message")
 
+    @property
+    def spent(self) -> int:
+        """The tokens this turn cost to write: input plus output."""
+        return self.usage.input_tokens + self.usage.output_tokens
+
     def to_json(self) -> str:
-        return json.dumps({"status": self.status, "message": self.message}, sort_keys=True)
+        """The turn as the turn cache keeps it. What it cost to write goes with
+        it, so a replayed dialogue counts a token budget exactly as the paid one
+        did."""
+        record: dict[str, Any] = {"status": self.status, "message": self.message}
+        if self.spent:
+            record["spent"] = [self.usage.input_tokens, self.usage.output_tokens]
+        return json.dumps(record, sort_keys=True)
 
     @classmethod
     def from_json(cls, text: str, usage: Usage | None = None) -> UserTurn:
@@ -57,6 +70,20 @@ class UserTurn:
             raise ValueError(f"{where}: {first['msg']}") from None
         return cls(answer.status, answer.message, usage or Usage())
 
+    @classmethod
+    def from_cache(cls, text: str) -> UserTurn:
+        """A turn the turn cache kept (``to_json``), with the usage it was written
+        with. Raises ValueError when it is not one."""
+        turn = cls.from_json(text)
+        spent = json.loads(text).get("spent")
+        if (
+            isinstance(spent, list)
+            and len(spent) == 2
+            and all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in spent)
+        ):
+            return cls(turn.status, turn.message, Usage(spent[0], spent[1]))
+        return turn
+
 
 class _Answer(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -68,6 +95,9 @@ class _Answer(BaseModel):
 class Simulator(ABC):
     #: The provider the simulator calls, or None when it makes no calls.
     provider: str | None = None
+    #: Tokens the simulator may spend on one dialogue (None: no limit). The
+    #: target ends a dialogue whose simulator has spent it before asking again.
+    budget_tokens: int | None = None
 
     @abstractmethod
     async def next_turn(
@@ -149,12 +179,19 @@ def render_prompt(conversation: Conversation, transcript: Sequence[Message]) -> 
     return "\n\n".join(parts)
 
 
-class LLMSimulator(Simulator):
-    def __init__(self, spec: LLMSimulatorSpec, client: Provider) -> None:
+class ModelSimulator(Simulator):
+    """A simulator played by a model on a provider, priced like any other call."""
+
+    def __init__(self, spec: ModelSimulatorSpec, client: Provider) -> None:
         client.prices.require(spec.model)
         self.spec = spec
         self.client = client
         self.provider = client.name
+
+
+class LLMSimulator(ModelSimulator):
+    def __init__(self, spec: LLMSimulatorSpec, client: Provider) -> None:
+        super().__init__(spec, client)
 
     @property
     def system(self) -> str:

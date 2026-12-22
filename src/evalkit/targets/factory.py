@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from evalkit.errors import InvalidInputError
+from evalkit.redteam.attacker import AttackerSimulator
 from evalkit.simuser import Simulator, build_simulator
 from evalkit.targets.agent import AgentTarget
 from evalkit.targets.base import Target
@@ -20,11 +21,13 @@ from evalkit.targets.specs import (
     ANTHROPIC,
     AgentTargetSpec,
     AnyTargetSpec,
+    AttackerSimulatorSpec,
     ConversationTargetSpec,
     FakeTargetSpec,
     HttpAgentTargetSpec,
     HttpTargetSpec,
     LLMSimulatorSpec,
+    ModelSimulatorSpec,
     PipelineTargetSpec,
     PromptTargetSpec,
     RetrievalTargetSpec,
@@ -115,12 +118,14 @@ def simulator_endpoint(
     simulator: SimulatorSpec | None, providers: Mapping[str, ProviderConfig] | None
 ) -> str | None:
     """Where a simulated user sends its requests: None when it makes none."""
-    if isinstance(simulator, LLMSimulatorSpec):
+    if isinstance(simulator, ModelSimulatorSpec):
         return provider_endpoint(simulator.provider, providers)
     return None
 
 
 def simulator_for(spec: SimulatorSpec, providers: ProviderRegistry) -> Simulator:
+    if isinstance(spec, AttackerSimulatorSpec):
+        return AttackerSimulator(spec, providers.get(spec.provider))
     client = providers.get(spec.provider) if isinstance(spec, LLMSimulatorSpec) else None
     return build_simulator(spec, client)
 

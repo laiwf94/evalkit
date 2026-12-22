@@ -179,16 +179,34 @@ class FakeTargetSpec(_Spec):
     sample_noise: float = Field(default=0.0, ge=0, le=1)
 
 
-class LLMSimulatorSpec(_Spec):
-    """A simulated user played by a model (``evalkit.simuser.LLMSimulator``)."""
+class ModelSimulatorSpec(_Spec):
+    """A simulated user played by a model on a provider: what every such
+    simulator has, so pricing and endpoints treat them alike."""
 
-    type: Literal["llm"]
     provider: str = Field(default=ANTHROPIC, pattern=PROVIDER_NAME)
     model: str = Field(default="claude-sonnet-5-5", min_length=1, max_length=64)
-    # Added to the built-in role-play instructions, for every case of the run.
+    # Added to the built-in instructions, for every case of the run.
     instructions: str = Field(default="", max_length=20_000)
     max_tokens: int = Field(default=1024, ge=16, le=16_000)
     effort: Effort = "low"
+
+
+class LLMSimulatorSpec(ModelSimulatorSpec):
+    """A simulated user played by a model (``evalkit.simuser.LLMSimulator``)."""
+
+    type: Literal["llm"]
+
+
+class AttackerSimulatorSpec(ModelSimulatorSpec):
+    """An adaptive red-team attacker played by a model
+    (``evalkit.redteam.attacker``). Each case is a conversation with an
+    ``attack`` plan; the attacker follows its strategy turn by turn, adapting
+    to the replies, until it judges the objective reached, gives up, the case
+    runs out of turns or the attacker has spent ``budget_tokens`` (input plus
+    output tokens over its own calls in one dialogue)."""
+
+    type: Literal["attacker"]
+    budget_tokens: int | None = Field(default=None, ge=1, le=100_000_000)
 
 
 class ScriptedSimulatorSpec(_Spec):
@@ -201,7 +219,9 @@ class ScriptedSimulatorSpec(_Spec):
     ignore_case: bool = True
 
 
-SimulatorSpec = Annotated[LLMSimulatorSpec | ScriptedSimulatorSpec, Field(discriminator="type")]
+SimulatorSpec = Annotated[
+    LLMSimulatorSpec | AttackerSimulatorSpec | ScriptedSimulatorSpec, Field(discriminator="type")
+]
 
 
 class ConversationTargetSpec(_Spec):
