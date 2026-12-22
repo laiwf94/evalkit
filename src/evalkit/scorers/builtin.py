@@ -8,11 +8,13 @@ import re
 import string
 import unicodedata
 from collections import Counter
+from collections.abc import Iterator
+from functools import lru_cache
 from typing import Any
 
 import regex
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
+from jsonschema import Draft202012Validator, validators
+from jsonschema.exceptions import SchemaError, ValidationError
 from referencing.exceptions import Unresolvable
 
 from evalkit.datasets import Case
@@ -31,6 +33,8 @@ _NUMBER = re.compile(
 _MINUS_SIGN = "\N{MINUS SIGN}"
 _FENCE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
 MAX_DETAIL = 300
+# Longest one regular expression in a schema may search one string.
+SCHEMA_PATTERN_TIMEOUT = 0.25
 
 
 def _reject_constant(token: str) -> Any:
@@ -39,6 +43,38 @@ def _reject_constant(token: str) -> Any:
 
 def _short(text: str) -> str:
     return text if len(text) <= MAX_DETAIL else text[: MAX_DETAIL - 3] + "..."
+
+
+@lru_cache(maxsize=256)
+def _schema_regex(pattern: str) -> Any:
+    return regex.compile(pattern)
+
+
+def _pattern(validator: Any, pattern: str, instance: Any, schema: Any) -> Iterator[ValidationError]:
+    if validator.is_type(instance, "string") and not _schema_regex(pattern).search(
+        instance, timeout=SCHEMA_PATTERN_TIMEOUT
+    ):
+        yield ValidationError(f"{instance!r} does not match {pattern!r}")
+
+
+def _pattern_properties(
+    validator: Any, patterns: dict[str, Any], instance: Any, schema: Any
+) -> Iterator[ValidationError]:
+    if not validator.is_type(instance, "object"):
+        return
+    for pattern, subschema in patterns.items():
+        compiled = _schema_regex(pattern)
+        for key, value in instance.items():
+            if compiled.search(key, timeout=SCHEMA_PATTERN_TIMEOUT):
+                yield from validator.descend(value, subschema, path=key, schema_path=pattern)
+
+
+# jsonschema searches patterns with the backtracking re module, where a pattern such
+# as (a+)+$ takes exponential time on a near match and stalls the worker. These two
+# keywords use the regex module with a time limit instead, as RegexMatch does.
+_SchemaValidator = validators.extend(  # type: ignore[no-untyped-call]
+    Draft202012Validator, {"pattern": _pattern, "patternProperties": _pattern_properties}
+)
 
 
 class ExactMatch(Scorer):
@@ -120,7 +156,7 @@ class JsonSchemaMatch(Scorer):
         self.validator: Draft202012Validator | None = None
         if schema is not None:
             Draft202012Validator.check_schema(schema)
-            self.validator = Draft202012Validator(schema)
+            self.validator = _SchemaValidator(schema)
 
     async def score(self, case: Case, output: str) -> ScoreResult:
         validator = self.validator
@@ -131,7 +167,7 @@ class JsonSchemaMatch(Scorer):
                 Draft202012Validator.check_schema(case.expected)
             except SchemaError as exc:
                 return ScoreResult.unscorable(_short(f"expected schema is invalid: {exc.message}"))
-            validator = Draft202012Validator(case.expected)
+            validator = _SchemaValidator(case.expected)
         fenced = _FENCE.match(output)
         text = fenced.group(1) if fenced else output
         try:
@@ -142,6 +178,8 @@ class JsonSchemaMatch(Scorer):
             error = next(iter(validator.iter_errors(document)), None)
         except Unresolvable as exc:
             return ScoreResult.unscorable(_short(f"schema reference cannot be resolved: {exc}"))
+        except TimeoutError:
+            return ScoreResult.unscorable("schema pattern took longer than the time limit")
         if error is None:
             return ScoreResult.passed(ok=True)
         where = "/".join(str(p) for p in error.absolute_path) or "(root)"

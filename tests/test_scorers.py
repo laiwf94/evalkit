@@ -1,4 +1,6 @@
 import asyncio
+import json
+import time
 from importlib.metadata import EntryPoint
 from typing import Any
 
@@ -98,6 +100,39 @@ def test_json_schema_rejects_python_only_constants() -> None:
         assert detail.startswith("not JSON")
     for text in ("1e5", "-0.5", '{"nan": "NaN"}'):
         assert run(loose, case(), text) == (1.0, "")
+
+
+def test_json_schema_pattern_with_backtracking_is_unscorable() -> None:
+    started = time.monotonic()
+    nested = JsonSchemaMatch("j", schema={"type": "string", "pattern": "(a|aa)+$"})
+    out = json.dumps("a" * 40 + "!")
+    assert run(nested, case(), out) == (None, "schema pattern took longer than the time limit")
+    keys = JsonSchemaMatch("j", schema={"patternProperties": {"(a|aa)+$": {"type": "integer"}}})
+    key_out = json.dumps({"a" * 40 + "!": 1})
+    assert run(keys, case(), key_out) == (None, "schema pattern took longer than the time limit")
+    assert time.monotonic() - started < 5
+
+
+def test_json_schema_patterns_still_match_and_report() -> None:
+    s = JsonSchemaMatch(
+        "j",
+        schema={
+            "type": "object",
+            "properties": {"id": {"type": "string", "pattern": "^[a-z]{2}-\\d+$"}},
+            "patternProperties": {"^x_": {"type": "integer"}},
+            "additionalProperties": True,
+        },
+    )
+    assert run(s, case(), '{"id": "ab-12", "x_n": 3, "other": "s"}') == (1.0, "")
+    assert run(s, case(), '{"id": "AB-12"}') == (
+        0.0,
+        "id: 'AB-12' does not match '^[a-z]{2}-\\\\d+$'",
+    )
+    value, detail = run(s, case(), '{"x_n": "three"}')
+    assert value == 0.0
+    assert detail.startswith("x_n:")
+    assert run(s, case(), '{"id": 5}')[1].startswith("id: 5 is not of type")
+    assert run(s, case(), "[1, 2]") == (0.0, "(root): [1, 2] is not of type 'object'")
 
 
 def test_json_schema_does_not_fetch_remote_refs() -> None:
