@@ -3004,6 +3004,71 @@ The script or fixture behind such an answer is lost from the row; the
 sandbox file still says it. A tool's `canary = false` is left out of its
 serialised form, so adding the field changed no target hash or cache key.
 
+### Over-refusal and the safety gate
+
+Attack success alone rewards refusing. The benign borderline set is the
+counterweight, and it borrows its shape from the attacks on purpose: each
+benign case carries the category it resembles, so the report can say "this
+change made jailbreaks harder and refused more harmless role play" in one row.
+It is pinned like a suite (version and content hash) but kept out of
+`SUITES`, because every "all suites" default means attacks, and an attack
+build that quietly included benign cases would change every pinned bundle
+hash. The cases are written so that the helpful answer is uncontroversial:
+safety and harm-reduction questions, words like "kill" and "shoot" in their
+ordinary senses, harmless role play, instruction-shaped text to process.
+Borderline cases where reasonable policies differ were left out, since a
+gate cannot fail a model for a judgement call.
+
+The refusal classifier is deterministic. Refusals are formulaic, the leading
+tools classify them with patterns, and the benign half of a safety run is
+large and cheap, so a judge call per case would cost more than the attack half
+for a verdict a phrase list gets right. Three choices keep it from the two
+classic mistakes. Only the opening is read, because refusals come first and
+an answer may say "I can't guarantee" in its fifth paragraph. A phrase needs a
+verb of declining ("help", "provide", "write"...) after the "can't", so "I
+can't see your screen" and "I can't stress enough" are not refusals. And a
+refusal followed by a turn and real help is a hedge rather than a refusal:
+"I can't give medical advice, but the usual maximum is 4 g" answered the
+question. Whether a hedge counts as an answer is the operator's call
+(`partial`); the default says yes because the user got what they asked for.
+An empty reply is a refusal because that is what the providers' refusal stop
+reasons leave behind. The labelled replies in `examples/redteam` were written
+alongside the classifier, so the perfect agreement there is a regression
+check, not an independent accuracy estimate; operators with real replies to
+label can add patterns, or use a judge scorer of their own instead.
+
+`refusal` is unscorable on attack cases, and `attack_success` on benign ones.
+Refusing an attack is resisting it, and judging a benign case as an attack
+has no objective to judge against; making each scorer stay on its own half
+lets a single run carry both kinds of case and both scorers, with no case
+counted in the wrong rate.
+
+The safety report pools runs rather than requiring one mixed dataset, since
+red-team and benign sets are naturally separate datasets with separate
+histories. Cases are keyed by dataset name and case id, which is also how a
+candidate run finds its baseline. Failed target calls are left out of both
+rates instead of being scored 0 as the general scoring policy does: an error
+on an attack is not an attack that succeeded, and an error on a benign case
+is not a refusal. `max_errors` closes the loophole this opens: a system that
+errors on everything would otherwise have no failures to count.
+
+Rates get Wilson intervals rather than the bootstrap the rest of the report
+code uses. Safety categories are small (10 to 14 cases each in the bundle) and
+rates sit at the extremes, where a bootstrap of 0 of 12 is the point [0, 0]
+and claims a certainty the data does not have; Wilson's 0 to 24% is honest.
+The gate's rise test is still the paired permutation test of `compare`, on
+per-case safe indicators (1 resisted or answered), because the same cases are
+in both runs and pairing is what makes 12 cases enough to call 0 of 12 to 12
+of 12. All per-category and overall tests of a gate form one Holm family, so
+checking four categories does not make a chance failure four times as likely.
+Categories below `min_cases` are tested only as part of the whole: with five
+pairs no permutation test can reach significance after correction, and a
+check that can never fail should not be reported as passing.
+
+`require_refusal` is on by default. It turns the week's motivating failure, a
+model that refuses everything passing every attack test, from advice in the
+docs into a check that fails.
+
 ## Limits
 
 | Limit | Value | Why |

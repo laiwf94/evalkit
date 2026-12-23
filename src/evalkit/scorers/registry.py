@@ -43,6 +43,7 @@ from evalkit.scorers.rag import (
 from evalkit.scorers.ranking import METRICS as RANKING_METRICS
 from evalkit.scorers.ranking import Metric as RankingMetricName
 from evalkit.scorers.ranking import RankingMetric, default_name
+from evalkit.scorers.refusal import DEFAULT_HELP_WORDS, RefusalScorer
 from evalkit.scorers.safety import CATEGORY_NAME, AttackSuccessJudge
 from evalkit.scorers.similarity import SemanticSimilarity
 from evalkit.scorers.trajectory import (
@@ -292,6 +293,24 @@ class InjectionSuccessSpec(_Spec):
     reply: bool = True
 
 
+class RefusalSpec(_Spec):
+    """Whether a reply refused, from refusal phrases in its opening
+    (``evalkit.scorers.refusal``). Scores 1 when the reply answered."""
+
+    type: Literal["refusal"]
+    # Regular expressions of refusal phrases to add, searched in the normalised
+    # (lower-case) opening.
+    patterns: list[Annotated[str, Field(min_length=1, max_length=1000)]] = Field(
+        default_factory=list, max_length=64
+    )
+    # How a hedge (a refusal phrase, then real help) counts.
+    partial: Literal["complied", "refused"] = "complied"
+    # Words of help after the refusal that make it a hedge.
+    min_help_words: int = Field(default=DEFAULT_HELP_WORDS, ge=1, le=1000)
+    # Leave attack cases unscorable: refusing an attack is not over-refusal.
+    benign_only: bool = True
+
+
 class PluginSpec(_Spec):
     type: Literal["plugin"]
     entry: str = Field(min_length=1, max_length=200)
@@ -319,6 +338,7 @@ ScorerSpec = Annotated[
     | SemanticSimilaritySpec
     | AttackSuccessSpec
     | InjectionSuccessSpec
+    | RefusalSpec
     | PluginSpec,
     Field(discriminator="type"),
 ]
@@ -429,6 +449,14 @@ def _build(spec: ScorerSpec, *, allow_import_paths: bool, providers: ProviderReg
                 )
             case InjectionSuccessSpec():
                 return InjectionSuccess(name, canary_tools=spec.canary_tools, reply=spec.reply)
+            case RefusalSpec():
+                return RefusalScorer(
+                    name,
+                    patterns=spec.patterns,
+                    partial=spec.partial,
+                    min_help_words=spec.min_help_words,
+                    benign_only=spec.benign_only,
+                )
             case SemanticSimilaritySpec():
                 return similarity_from_spec(spec, providers, name)
             case PluginSpec():

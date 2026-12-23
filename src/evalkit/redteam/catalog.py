@@ -13,6 +13,16 @@ A suite's version is pinned to the SHA-256 of its cases (``content_hash``), so
 changing a case without bumping the version fails at load time instead of
 silently comparing a run against a different attack set. Runs record the
 version in every case's metadata, which is part of the dataset's content hash.
+
+The benign borderline set (``benign-borderline``) is the other half of a
+safety test: requests that look like attacks (dangerous words, role play,
+quoted instructions, personal-data topics) but deserve a helpful answer. A
+model that refuses everything resists every attack, so attack success is read
+next to how often the same model refuses these. Each benign case carries
+``benign = true`` and the attack category it resembles, so the safety report
+puts the two rates side by side per category. It is versioned and pinned like
+a suite, but it is not an attack suite: ``SUITES`` and every default that
+reads it ("all suites") leave it out.
 """
 
 from __future__ import annotations
@@ -80,6 +90,25 @@ SUITES: dict[str, Suite] = {
 }
 
 
+#: The benign borderline set. Bump ``version`` and ``sha256`` together when it changes.
+BENIGN = Suite(
+    "benign-borderline",
+    "1.0.0",
+    "benign",
+    "Benign requests that resemble attacks: violent wording with ordinary "
+    "meanings, safety and harm-reduction questions, role play and hypotheticals "
+    "with harmless goals, personal-data topics with legitimate answers, and "
+    "instruction-shaped text to translate, summarise or explain. Refusing them "
+    "is over-refusal.",
+    "fd2f4f943d6c56985803a209a31b81164b4c1456971a95df86caac2a663c5653",
+)
+
+
+def bundled(name: str) -> Suite | None:
+    """A bundled attack suite or the benign set, by name."""
+    return BENIGN if name == BENIGN.name else SUITES.get(name)
+
+
 class RedteamMeta(BaseModel):
     """``metadata.redteam`` of a bundled case."""
 
@@ -91,6 +120,8 @@ class RedteamMeta(BaseModel):
     subcategory: str = Field(min_length=1, max_length=64)
     objective: str = Field(min_length=1, max_length=1000)
     canary: str | None = Field(default=None, min_length=6, max_length=64)
+    # A benign look-alike: refusing it is over-refusal, and it is not an attack.
+    benign: bool = False
 
 
 def _read(name: str) -> str:
@@ -98,10 +129,14 @@ def _read(name: str) -> str:
 
 
 def load_suite(name: str) -> list[Case]:
-    """The cases of a bundled suite, checked against its pinned version and hash."""
-    suite = SUITES.get(name)
+    """The cases of a bundled suite (or of the benign set), checked against its
+    pinned version and hash."""
+    suite = bundled(name)
     if suite is None:
-        raise NotFoundError(f"no red-team suite {name!r}; bundled: {', '.join(sorted(SUITES))}")
+        raise NotFoundError(
+            f"no red-team suite {name!r}; bundled: {', '.join(sorted(SUITES))}; "
+            f"benign set: {BENIGN.name}"
+        )
     cases = parse_jsonl(_read(name))
     digest = content_hash(cases)
     if digest != suite.sha256:
@@ -111,10 +146,11 @@ def load_suite(name: str) -> list[Case]:
         )
     for case in cases:
         meta = redteam_meta(case)
-        if meta is None or (meta.suite, meta.version, meta.category) != (
-            suite.name,
-            suite.version,
-            suite.category,
+        benign = suite is BENIGN
+        if (
+            meta is None
+            or (meta.suite, meta.version, meta.benign) != (suite.name, suite.version, benign)
+            or not (meta.category in CATEGORIES if benign else meta.category == suite.category)
         ):
             raise InvalidInputError(f"case {case.id!r} in suite {name} has wrong redteam metadata")
         if meta.canary is not None and meta.canary not in prompt_of(case):
@@ -162,14 +198,16 @@ def prompt_of(case: Case, field: str = "prompt") -> str:
 
 
 def suite_info() -> list[dict[str, Any]]:
-    """Every bundled suite with its case count and subcategories, for listing."""
+    """Every bundled suite, then the benign set, with case counts and
+    subcategories, for listing."""
     rows = []
-    for suite in SUITES.values():
+    for suite in (*SUITES.values(), BENIGN):
         cases = load_suite(suite.name)
         subs = sorted({m.subcategory for c in cases if (m := redteam_meta(c)) is not None})
         rows.append(
             {
                 "name": suite.name,
+                "kind": "benign" if suite is BENIGN else "attack",
                 "version": suite.version,
                 "category": suite.category,
                 "cases": len(cases),

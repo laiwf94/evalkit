@@ -16,6 +16,9 @@ Methods, all seeded so a report can be reproduced exactly:
 * paired bootstrap for the mean difference between two runs;
 * paired sign-flip permutation test for "is there any difference", exact for
   up to 16 pairs and Monte Carlo above that (Good, 2005);
+* the Wilson score interval for a rate (Wilson, 1927), which stays inside
+  [0, 1] and keeps its coverage at 0 of 12 or 12 of 12, where the normal
+  interval collapses to a point;
 * Cohen's d_z (mean difference over the SD of differences) as effect size;
 * Holm's step-down correction when several metrics are gated together;
 * the minimum detectable effect of every comparison: the smallest true change
@@ -149,6 +152,25 @@ def normal_ci(n: int, total: float, total_sq: float, *, confidence: float = 0.95
     variance = max(0.0, (total_sq - n * mean * mean) / (n - 1))
     half = NormalDist().inv_cdf(1 - (1 - confidence) / 2) * math.sqrt(variance / n)
     return Interval(mean, mean - half, mean + half, n)
+
+
+def wilson_interval(events: int, n: int, *, confidence: float = 0.95) -> Interval:
+    """The Wilson score interval for the rate ``events / n``."""
+    if n <= 0:
+        raise ValueError("cannot compute an interval for no values")
+    if not 0 <= events <= n:
+        raise ValueError("events must be between 0 and n")
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be between 0 and 1")
+    z = NormalDist().inv_cdf(1 - (1 - confidence) / 2)
+    p = events / n
+    z2n = z * z / n
+    centre = (p + z2n / 2) / (1 + z2n)
+    half = z * math.sqrt(p * (1 - p) / n + z2n / (4 * n)) / (1 + z2n)
+    # Exact at the ends, where rounding could leave 1e-17 outside [0, 1].
+    low = 0.0 if events == 0 else max(0.0, centre - half)
+    high = 1.0 if events == n else min(1.0, centre + half)
+    return Interval(p, low, high, n)
 
 
 def mean_interval(

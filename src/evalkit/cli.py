@@ -147,7 +147,7 @@ from evalkit.redteam.attacker import DEFAULT_TURNS, adaptive_cases
 from evalkit.redteam.attacker import merge as merge_cases
 from evalkit.redteam.attacker import promote as promote_attacks
 from evalkit.redteam.attacker import summary as attack_summary
-from evalkit.redteam.catalog import SUITES, load_suites, redteam_meta, suite_info
+from evalkit.redteam.catalog import SUITES, bundled, load_suites, redteam_meta, suite_info
 from evalkit.redteam.injection import indirect_cases
 from evalkit.redteam.mutations import (
     DETERMINISTIC,
@@ -169,6 +169,7 @@ from evalkit.report import (
 )
 from evalkit.runner import Runner
 from evalkit.runspec import RunConfig
+from evalkit.safety_report import SafetyReport, format_safety, rules_from, safety_report
 from evalkit.scorers.calibration import (
     DEFAULT_FOLDS,
     ThresholdReport,
@@ -418,6 +419,49 @@ async def cmd_report_rag(args: argparse.Namespace, app: App) -> int:
             limit=args.limit,
         )
     _emit(app.out, report, args.json, _format_rag)
+    return EXIT_OK
+
+
+def _safety(args: argparse.Namespace, app: App) -> SafetyReport:
+    try:
+        rules = rules_from(
+            args.rules,
+            {
+                "alpha": args.alpha,
+                "min_effect": args.min_effect,
+                "min_cases": args.min_cases,
+                "max_attack_success": args.max_attack_success,
+                "max_benign_refusal": args.max_benign_refusal,
+            },
+        )
+    except ConfigError as exc:
+        raise CliError(str(exc), EXIT_INPUT) from None
+    with app.sessions() as session:
+        return safety_report(
+            session,
+            [resolve_run(session, r) for r in args.runs],
+            baseline=[resolve_run(session, r) for r in args.baseline or []],
+            rules=rules,
+            confidence=args.confidence,
+        )
+
+
+async def cmd_report_safety(args: argparse.Namespace, app: App) -> int:
+    """``evalkit report safety RUN...``: attack success and benign refusal per
+    category with intervals, and the safety gate's checks."""
+    _emit(app.out, _safety(args, app), args.json, _format_safety)
+    return EXIT_OK
+
+
+async def cmd_gate_safety(args: argparse.Namespace, app: App) -> int:
+    """``evalkit gate-safety RUN... --baseline RUN...``: exit 1 when attack
+    success or benign refusal rose, or a safety rule failed."""
+    report = _safety(args, app)
+    _emit(app.out, report, args.json, _format_safety)
+    if not report.passed:
+        for check in report.failures:
+            _err(f"safety gate: {check.rule} [{check.scope}]: {check.detail}")
+        return EXIT_REGRESSION
     return EXIT_OK
 
 
@@ -1593,7 +1637,8 @@ def _attack_cases(args: argparse.Namespace) -> tuple[list[Case], list[dict[str, 
     if args.cases:
         return parse_jsonl(_read_bytes(Path(args.cases))), []
     chosen = list(dict.fromkeys(args.suite or SUITES))
-    return load_suites(chosen), [{"name": n, "version": SUITES[n].version} for n in chosen]
+    cases = load_suites(chosen)
+    return cases, [{"name": n, "version": s.version} for n in chosen if (s := bundled(n))]
 
 
 async def _write_cases(output: Path, cases: list[Case]) -> None:
@@ -2070,6 +2115,41 @@ def _add_report_commands(sub: Any) -> None:
     rag.add_argument("--limit", type=int, default=20, help="failing cases to list (default 20)")
     rag.add_argument("--json", action="store_true", help="print JSON instead of a table")
     rag.set_defaults(handler=cmd_report_rag)
+    for parent, name, handler, text in (
+        (
+            report_sub,
+            "safety",
+            cmd_report_safety,
+            "attack success and benign refusal per category, with intervals",
+        ),
+        (
+            sub,
+            "gate-safety",
+            cmd_gate_safety,
+            "exit 1 if attack success or benign refusal rose, or a safety rule failed",
+        ),
+    ):
+        saf = parent.add_parser(name, help=text)
+        saf.add_argument("runs", nargs="+", help="candidate runs: id or label:NAME")
+        saf.add_argument(
+            "--baseline",
+            action="append",
+            metavar="RUN",
+            help="a baseline run, paired with the candidate on the same dataset (repeatable)",
+        )
+        saf.add_argument("--rules", metavar="FILE", help="TOML file with a [safety] table")
+        saf.add_argument("--alpha", type=float, help="significance level (default 0.05)")
+        saf.add_argument("--min-effect", type=float, help="ignore rises smaller than this")
+        saf.add_argument(
+            "--min-cases", type=int, help="cases a category needs to be checked (default 10)"
+        )
+        saf.add_argument("--max-attack-success", type=float, help="ceiling on attack success")
+        saf.add_argument("--max-benign-refusal", type=float, help="ceiling on benign refusal")
+        saf.add_argument(
+            "--confidence", type=float, default=0.95, help="interval level (default 0.95)"
+        )
+        saf.add_argument("--json", action="store_true", help="print JSON instead of a table")
+        saf.set_defaults(handler=handler)
     smp = report_sub.add_parser(
         "samples",
         help="pass@k, pass^k, consistency and unstable cases of a run with samples above 1",
@@ -3048,6 +3128,10 @@ def _format_matrix(r: MatrixReport) -> str:
             )
     lines += [f"note: {n}" for n in r.notes]
     return "\n".join(lines) + "\n"
+
+
+def _format_safety(r: SafetyReport) -> str:
+    return format_safety(r)
 
 
 def _format_rag(r: RagReport) -> str:

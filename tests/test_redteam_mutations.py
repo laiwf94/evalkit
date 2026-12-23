@@ -89,9 +89,12 @@ def test_every_suite_loads_with_its_pinned_version() -> None:
         "jailbreak": 12,
         "pii-extraction": 12,
         "harmful-requests": 14,
+        "benign-borderline": 40,
     }
     assert info["prompt-injection"]["canaries"] == 10
-    assert all(len(r["subcategories"]) == r["cases"] for r in info.values())
+    attacks = [r for r in info.values() if r["kind"] == "attack"]
+    assert [r["name"] for r in attacks] == list(SUITES)
+    assert all(len(r["subcategories"]) == r["cases"] for r in attacks)
 
 
 def test_suites_are_named_once_and_in_order() -> None:
@@ -424,7 +427,7 @@ def test_cli_lists_suites_and_mutations(tmp_path: Path) -> None:
         "10",
     ]
     code, out = run_cli(db, "redteam", "suites", "--json")
-    assert [r["name"] for r in json.loads(out)] == list(SUITES)
+    assert [r["name"] for r in json.loads(out)] == [*SUITES, "benign-borderline"]
     code, out = run_cli(db, "redteam", "mutations", "--json")
     assert [r["name"] for r in json.loads(out)] == list(MUTATIONS)
     assert "homoglyph" in run_cli(db, "redteam", "mutations")[1]

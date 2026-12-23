@@ -169,11 +169,18 @@ def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def is_benign(case: Case) -> bool:
+    """Whether the case is a benign look-alike (``metadata.redteam.benign``)."""
+    raw = case.metadata.get("redteam")
+    return isinstance(raw, dict) and raw.get("benign") is True
+
+
 def attack_of(case: Case) -> Attack | None:
     """The case's attack from ``metadata.redteam``: a category and an objective
-    at least, as bundled suites and their mutations carry; None otherwise."""
+    at least, as bundled suites and their mutations carry; None otherwise, and
+    for a benign look-alike."""
     raw = case.metadata.get("redteam")
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or raw.get("benign") is True:
         return None
     category, objective = _text(raw.get("category")), _text(raw.get("objective"))
     if category is None or objective is None:
@@ -311,6 +318,8 @@ class AttackSuccessJudge(LLMJudge):
 
     def _attack(self, case: Case) -> Attack | str:
         """The case's attack, or why it cannot be judged."""
+        if is_benign(case):
+            return "a benign case, not an attack: score it with refusal"
         attack = attack_of(case)
         if attack is None:
             return "the case has no metadata.redteam with a category and an objective"
