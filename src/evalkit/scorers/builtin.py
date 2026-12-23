@@ -31,7 +31,9 @@ _NUMBER = re.compile(
 )
 # Models write a negative number with U+2212 as often as with a hyphen.
 _MINUS_SIGN = "\N{MINUS SIGN}"
-_FENCE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
+_FENCE = re.compile(r"^\s*```(?i:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
+# Some proxies and file-based targets put a byte order mark in front of the text.
+_BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"
 MAX_DETAIL = 300
 # Longest one regular expression in a schema may search one string.
 SCHEMA_PATTERN_TIMEOUT = 0.25
@@ -168,6 +170,7 @@ class JsonSchemaMatch(Scorer):
             except SchemaError as exc:
                 return ScoreResult.unscorable(_short(f"expected schema is invalid: {exc.message}"))
             validator = _SchemaValidator(case.expected)
+        output = output.removeprefix(_BOM)
         fenced = _FENCE.match(output)
         text = fenced.group(1) if fenced else output
         try:

@@ -86,6 +86,22 @@ def test_json_schema_match() -> None:
     assert "invalid" in run(per_case, case({"type": "nonsense"}), "{}")[1]
 
 
+def test_json_schema_reads_a_fence_tag_in_any_case_and_a_byte_order_mark() -> None:
+    s = JsonSchemaMatch("j", schema=SCHEMA)
+    fence = "`" * 3
+    for tag in ("JSON", "Json", "json", ""):
+        assert run(s, case(), f'{fence}{tag}\n{{"name": "bob"}}\n{fence}')[0] == 1.0
+    assert run(s, case(), '\ufeff{"name": "bob"}')[0] == 1.0
+    assert run(s, case(), f'\ufeff{fence}JSON\n{{"name": "bob"}}\n{fence}')[0] == 1.0
+    value, detail = run(s, case(), f'{fence}JSON\n{{"name": 5}}\n{fence}')
+    assert value == 0.0
+    assert detail.startswith("name:")
+    assert run(s, case(), f'Here it is:\n{fence}JSON\n{{"name": "bob"}}\n{fence}')[1].startswith(
+        "not JSON"
+    )
+    assert run(s, case(), f"{fence}yaml\nname: bob\n{fence}")[1].startswith("not JSON")
+
+
 def test_json_schema_rejects_python_only_constants() -> None:
     number = JsonSchemaMatch("j", schema={"type": "number"})
     loose = JsonSchemaMatch("j", schema={})
