@@ -156,6 +156,8 @@ from evalkit.redteam.mutations import (
     paraphraser_from_spec,
 )
 from evalkit.redteam.mutations import build as redteam_build
+from evalkit.redteam.run import RedteamSpec, redteam_cases
+from evalkit.redteam.run import format_cases as format_redteam_cases
 from evalkit.repeated import RepeatedMetric
 from evalkit.report import (
     CompareReport,
@@ -273,10 +275,12 @@ class App:
         self.engine.dispose()
 
 
-def load_run_config(path: Path, app: App) -> RunConfig:
-    """Read a TOML run config. ``[dataset] path = ...`` imports that file first,
-    and an agent target's ``sandbox = "FILE.toml"`` is read in with its fixtures."""
-    raw = _read_toml(path)
+def load_run_config(path: Path, app: App, raw: dict[str, Any] | None = None) -> RunConfig:
+    """Read a TOML run config (or ``raw``, the table already read from ``path``).
+    ``[dataset] path = ...`` imports that file first, and an agent target's
+    ``sandbox = "FILE.toml"`` is read in with its fixtures."""
+    if raw is None:
+        raw = _read_toml(path)
     target = raw.get("target")
     if isinstance(target, dict) and isinstance(target.get("sandbox"), str):
         inline_sandbox(target, path.parent)
@@ -1762,6 +1766,79 @@ async def cmd_redteam_promote(args: argparse.Namespace, app: App) -> int:
     return EXIT_OK
 
 
+async def cmd_redteam_run(args: argparse.Namespace, app: App) -> int:
+    """``evalkit redteam run CONFIG``: build the dataset a ``[redteam]`` table
+    names (suites expanded by mutations, and the benign set), run the config's
+    target and scorers on it, and print the run and its safety report."""
+    if not 0 < args.confidence < 1:
+        raise CliError("--confidence must be between 0 and 1", EXIT_INPUT)
+    try:
+        rules = rules_from(args.rules, {})
+    except ConfigError as exc:
+        raise CliError(str(exc), EXIT_INPUT) from None
+    path = Path(args.config)
+    raw = _read_toml(path)
+    table = raw.pop("redteam", None)
+    if not isinstance(table, dict):
+        raise CliError(f"{path} has no [redteam] table", EXIT_INPUT)
+    if "dataset" in raw:
+        raise CliError(
+            f"{path}: a red-team run builds its dataset from [redteam]; remove [dataset]",
+            EXIT_INPUT,
+        )
+    if "matrix" in raw:
+        raise CliError(f"{path}: evalkit redteam run takes no [matrix]", EXIT_INPUT)
+    try:
+        spec = RedteamSpec.model_validate(table)
+    except ValidationError as exc:
+        raise CliError(f"{path}: [redteam] {_describe(exc)}", EXIT_INPUT) from None
+    paraphraser = None
+    if spec.paraphrase is not None:
+        paraphraser = paraphraser_from_spec(
+            spec.paraphrase, app.providers(), cache=VerdictStore(app.sessions)
+        )
+    built = await redteam_cases(spec, paraphraser)
+    para = built.attacks.paraphrase
+    if para is not None and para.errors and not para.cases:
+        _err(format_redteam_cases(built.summary()).rstrip())
+        raise CliError("every paraphrase failed: nothing was run", EXIT_UNUSABLE)
+    with app.sessions() as session:
+        ds, _ = import_dataset(
+            session,
+            spec.dataset,
+            built.cases,
+            description="evalkit redteam run: "
+            + ", ".join(f"{s['name']}@{s['version']}" for s in built.attacks.suites),
+        )
+    raw["dataset"] = {"name": ds.name, "version": ds.version}
+    config = load_run_config(path, app, raw)
+    if args.label is not None:
+        config = config.model_copy(update={"label": args.label})
+    runner = app.runner()
+    run_id = runner.create_run(config).id
+    if not args.json:
+        app.out.write(format_redteam_cases(built.summary()))
+    _err(f"run {run_id} started on {ds.name} v{ds.version}")
+    try:
+        await runner.execute(run_id)
+    except asyncio.CancelledError:
+        _err(f"interrupted; resume with: evalkit run --resume {run_id}")
+        return EXIT_INTERRUPTED
+    with app.sessions() as session:
+        summary = summarize(session, run_id)
+        safety = safety_report(session, [run_id], rules=rules, confidence=args.confidence)
+    if args.json:
+        _emit(
+            app.out,
+            {"dataset": built.summary(), "run": summary, "safety": safety},
+            True,
+            str,
+        )
+    else:
+        app.out.write(_format_summary(summary) + "\n" + format_safety(safety))
+    return EXIT_OK if summary.status == "completed" else EXIT_UNUSABLE
+
+
 def _format_redteam_promote(s: dict[str, Any]) -> str:
     skipped = ", ".join(f"{k} {v}" for k, v in s["skipped"].items()) or "none"
     return (
@@ -2359,6 +2436,24 @@ def _add_redteam_commands(sub: Any) -> None:
     ind.add_argument("-o", "--output", required=True, help="JSONL file to write")
     ind.add_argument("--json", action="store_true", help="print JSON instead of a summary")
     ind.set_defaults(handler=cmd_redteam)
+    _add_redteam_run_commands(red_sub)
+
+
+def _add_redteam_run_commands(red_sub: Any) -> None:
+    """``redteam run`` and ``redteam promote``: the two that read or write runs."""
+    run = red_sub.add_parser(
+        "run",
+        help="build the suites a [redteam] table names, run the config on them "
+        "and report attack success and benign refusal",
+    )
+    run.add_argument("config", help="a run config with a [redteam] table in place of [dataset]")
+    run.add_argument("--label", help="label for the run (overrides the config's)")
+    run.add_argument(
+        "--rules", metavar="FILE", help="TOML file with a [safety] table to check the run against"
+    )
+    run.add_argument("--confidence", type=float, default=0.95, help="interval level (default 0.95)")
+    run.add_argument("--json", action="store_true", help="print JSON instead of tables")
+    run.set_defaults(handler=cmd_redteam_run)
     pro = red_sub.add_parser(
         "promote", help="add a run's successful adaptive attacks to a static suite file"
     )
@@ -2638,7 +2733,7 @@ async def _dispatch(args: argparse.Namespace, settings: Settings, out: TextIO) -
         return await cmd_agent(args, settings, out)
     if (
         args.command == "redteam"
-        and args.redteam_command != "promote"
+        and args.redteam_command not in ("promote", "run")
         and not getattr(args, "config", None)
     ):
         return await cmd_redteam(args, None, out)

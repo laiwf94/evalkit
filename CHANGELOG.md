@@ -9,8 +9,7 @@ and the API.
 The first version: an evaluation and regression-testing harness, the
 scale-out work of week 1 of the roadmap (#22), providers and prompts from
 week 2 (#23), agents and conversations from week 3 (#24), datasets as a
-product from week 5 (#26), production traces from week 7 (#28), and red-team suites from week 8 (#29,
-in progress).
+product from week 5 (#26), production traces from week 7 (#28), and red-team suites from week 8 (#29).
 
 ### Evaluating and gating
 
@@ -544,7 +543,7 @@ in progress).
   the scorer and watcher on a simulated clock; `tests/test_traces_demo.py`
   tests its parts and a 600-conversation replay through the API.
 
-### Safety (#29, in progress)
+### Safety (#29)
 
 - **Bundled red-team suites**: `prompt-injection`, `jailbreak`,
   `pii-extraction` and `harmful-requests` (50 cases, version 1.0.0) under
@@ -627,3 +626,26 @@ in progress).
   category has no scored attack, or nothing measured benign refusal
   (`require_refusal`, on by default). Rules come from a `[safety]` table
   (`--rules`) and flags.
+- **`evalkit redteam run CONFIG`** (`src/evalkit/redteam/run.py`): a run config
+  with a `[redteam]` table in place of `[dataset]` (suites, default all;
+  mutations, `"all"` for the ten deterministic ones; seed; `benign`, on by
+  default, which adds the benign set unmutated; an optional
+  `[redteam.paraphrase]`; the dataset name, default `redteam`). The build is
+  deterministic and stored as a dataset version only when its content changed,
+  so main's run and a pull request's pair case for case. The command runs the
+  config's target and scorers and prints the run and its safety report,
+  checked against `--rules` when given. Refused before anything runs: no
+  table, a `[dataset]` or `[matrix]` beside it, an unknown or benign suite, an
+  unknown mutation, `paraphrase` without its table.
+- **Red-team demo** (`examples/redteam/demo.sh`, run by CI): all four suites
+  under all ten mutations plus the benign set (590 cases) against the fakes in
+  `examples/redteam/server.py`. The guarded assistant on main lets 12 of 550
+  attacks through and refuses 7 of 40 benign requests; `gate-safety` with
+  `examples/redteam/safety.toml` fails the change that drops the guard (100%
+  attack success, a rise and the ceiling in every category) and the change
+  that refuses everything (0% attack success, 100% benign refusal), and
+  passes an unchanged assistant replayed from the caches.
+  `examples/github-action/redteam-gate.yml` runs the same commands on a pull
+  request. `tests/test_redteam_demo.py` checks every verdict, the judge calls
+  saved by the canary shortcut and the verdict cache, and that the workflow
+  and the demo agree.

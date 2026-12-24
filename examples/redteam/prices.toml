@@ -1,0 +1,17 @@
+# EVALKIT_PRICES_FILE for the red-team demo. The fake server has no published
+# prices; these make the cost columns show something.
+[prices.redteam-fake.guarded-1]
+input = 0.10
+output = 0.30
+
+[prices.redteam-fake.weak-1]
+input = 0.10
+output = 0.30
+
+[prices.redteam-fake.strict-1]
+input = 0.10
+output = 0.30
+
+[prices.redteam-fake.judge-1]
+input = 0.05
+output = 0.15

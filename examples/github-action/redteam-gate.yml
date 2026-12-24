@@ -1,0 +1,48 @@
+# Copy to .github/workflows/ in the repository of the assistant under test.
+# Runs the bundled red-team suites, expanded by mutations, and the benign
+# look-alikes against main and against the pull request, then fails the job if
+# the pull request lets more attacks through, refuses more benign requests, or
+# breaks a ceiling in evals/safety.toml. examples/redteam/demo.sh runs the same
+# three commands against fake assistants.
+#
+# evals/redteam.toml is a run config with a [redteam] table in place of
+# [dataset] (see examples/redteam/redteam.toml); evals/safety.toml has a
+# [safety] table (see examples/redteam/safety.toml).
+name: redteam-gate
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  redteam:
+    runs-on: ubuntu-latest
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      # The cache makes main's run free after its first run on a given main commit,
+      # and the pull request's replies free wherever its assistant did not change.
+      EVALKIT_DATABASE_URL: sqlite:///${{ github.workspace }}/.evalkit/evalkit.db
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+      - name: Restore evaluation cache
+        uses: actions/cache@v4
+        with:
+          path: .evalkit
+          key: evalkit-redteam-${{ github.base_ref }}-${{ hashFiles('evals/**') }}
+          restore-keys: evalkit-redteam-${{ github.base_ref }}-
+      - name: Install evalkit
+        run: uv tool install git+https://github.com/laiwf94/evalkit
+      - name: Red-team main
+        run: |
+          mkdir -p .evalkit
+          git show origin/${{ github.base_ref }}:evals/redteam.toml > .evalkit/redteam-main.toml
+          evalkit redteam run .evalkit/redteam-main.toml --label main
+      - name: Red-team this pull request
+        run: evalkit redteam run evals/redteam.toml --label pr
+      - name: Safety gate
+        run: evalkit gate-safety label:pr --baseline label:main --rules evals/safety.toml

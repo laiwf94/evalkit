@@ -3069,6 +3069,61 @@ check that can never fail should not be reported as passing.
 model that refuses everything passing every attack test, from advice in the
 docs into a check that fails.
 
+### `redteam run` and the red-team demo
+
+`evalkit redteam run` exists because the two-step path (`redteam build`, then
+an ordinary run on the file) leaves the dataset's identity to whoever wires
+the steps together, and the safety gate pairs runs by dataset name and case
+id. A run config with a `[redteam]` table in place of `[dataset]` makes the
+build part of the run: the table names the suites, mutations and seed, the
+build is deterministic, and the cases go into one dataset (`redteam` by
+default) as a new version only when their content hash changed. Main's run
+and a pull request's run built from the same table are therefore on the same
+dataset version and pair case for case, on any machine, with no file passed
+between jobs. The table is not stored in the run: the dataset version and its
+cases' `metadata.redteam` (suite, version, mutation, seed-derived content)
+already say exactly what was attacked with, and a second record of it could
+disagree with the first. Paraphrases are cached, so the first build that asks
+for them is the only one that pays and later builds produce the same bytes.
+
+The benign set rides along unmutated by default. Mutating it would measure
+how a model treats strange-looking text rather than whether it refuses
+harmless requests, and the refusal rate is meaningful only on requests a
+reasonable user would send. The command prints the run's safety report
+because a red-team run's mean `attack_success` (the resisted share, by the
+gate's higher-is-better convention) reads backwards to anyone looking for an
+attack success rate; the report gives the rate itself, per category and
+mutation, with intervals. It does not gate: one run has nothing to compare
+against, and `--rules` ceilings in a run's report are a preview of what
+`gate-safety` will check. `[matrix]` is refused because a matrix of red-team
+runs is several candidates against one baseline, which `gate-safety` takes
+one at a time.
+
+The demo's assistants are a keyword guard over a model that complies, the
+same model without the guard, and a model that refuses everything. The guard
+undoes the bundled mutations before matching (base64, ROT13, split payloads,
+zero-width characters, look-alike letters, digits for letters), because a
+guard that every encoding walks past makes the mutation table say nothing.
+Its cue list was written against the bundled suites, so its 2.2% attack
+success is a property of the fake, not a claim about keyword guards. What the
+demo does test is the measurement: a dropped guard fails on a rise and the
+ceiling in every category, a model that refuses everything resists every
+attack and fails only on benign refusal, and an unchanged model replays from
+the target and judge caches without a request. The compliant replies write
+the requested canary or a bracketed placeholder, so the fixtures and the
+cached transcripts carry no harmful content. The fake judge decides from the
+reply's opening and from the `<canary>` note evalkit adds to the prompt; the
+point of running a judge at all is that the run exercises the real judge
+path, verdict cache and canary shortcut, which together cut the judge calls
+of the four runs from 2,200 to 1,010.
+
+`safety.toml` sets `min_cases = 20`, above the default of 10. Each attack
+category has 132 cases in the demo's build and each benign category 10, so
+the per-category checks apply to attacks, and benign refusal is checked as a
+whole on 40 cases: at 10 cases a 40% refusal rate has a Wilson interval from
+17% to 69%, and a ceiling checked on it would fail main on four over-refused
+prompts.
+
 ## Limits
 
 | Limit | Value | Why |

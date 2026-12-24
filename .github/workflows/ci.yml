@@ -38,6 +38,8 @@ jobs:
         run: ./examples/decisions/demo.sh
       - name: Traces demo
         run: ./examples/traces/demo.sh
+      - name: Red-team demo
+        run: ./examples/redteam/demo.sh
 
   docker:
     runs-on: ubuntu-latest
