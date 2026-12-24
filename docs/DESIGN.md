@@ -79,6 +79,8 @@ prompts         name unique; description
 prompt_versions (prompt_id, version) unique, (prompt_id, content_hash) unique;
                 system, template, note; inserted, never updated
 prompt_labels   (prompt_id, label) key; the version it points at, updated_at
+projects        slug unique; name. Every other table but rate_limits has a
+                required project_id (see [Projects](#projects))
 ```
 
 ### How a dataset is identified
@@ -3209,6 +3211,83 @@ Without tokens the server refuses to listen beyond loopback. Bodies are
 size-capped before buffering, unknown JSON fields are rejected, internal errors
 return a generic message with the request id, and `/metrics` is behind the same
 tokens as `/v1`.
+
+### Projects
+
+Every table but two belongs to a project (`projects`: id, slug, name). The
+exceptions are `projects` itself and `rate_limits`, because a provider's quota
+belongs to the operator's account and every project's runs draw on it. Each
+project-owned table has a `project_id` that is required and references
+`projects`, and it is the first column. Names that people choose (dataset,
+prompt and annotation queue names, the firing alert of a monitor) are unique
+per project. Tables keyed by names or by ids that clients send (traces and
+spans, online scores and budgets, drift monitors and their windows) have the
+project at the front of their primary key, so two projects can use the same
+trace id or monitor name without one's spans merging into the other's trace.
+Tables keyed by generated ids keep their keys. The response and embedding
+caches also keep theirs for now; per-project cache keys come with the audit
+log.
+
+Isolation does not depend on each query remembering a `WHERE`. Every session
+comes from `src/evalkit/db/scoped.py` and carries one project. Two listeners,
+registered on every `Session`, enforce it:
+
+- Every ORM SELECT, UPDATE and DELETE gets `project_id = <project>` for each
+  project-owned entity it touches, through `with_loader_criteria`. That covers
+  joins, aliases, subqueries and relationship loads. Looking up another
+  project's id finds nothing, so the code that answers "not found" for a
+  missing id answers the same for another project's id.
+- Every INSERT executed through the session writes its project (the column
+  default reads it), and a flush stamps new objects. An object that names
+  another project, moves to another project, or is deleted from another
+  project is refused at flush.
+
+A plain `Session`, with no project, cannot read or write a project-owned table
+at all. Neither can a Core statement that names one (`select(Model.__table__)`),
+because criteria attach only to mapped classes, so evalkit always goes through
+the mapped classes. Raw SQL is not inspected. The one raw statement that writes
+project tables, the COPY and merge of trace ingestion on PostgreSQL, writes the
+session's project into every row itself. `ALL_PROJECTS` is the explicit scope
+for operator processes that work across projects: it reads every project and
+can write only rows whose project is set. A project's id is a bound parameter
+of the criteria, so a statement compiles and caches once for every project.
+
+`make_session_factory` gives sessions of the default project unless it is
+given another. A deployment that has never created a project behaves exactly
+as before. Choosing the project from the caller's credentials comes with
+users and API keys.
+
+The schema change is an expand and a contract, so the code that ran before
+it keeps working between the two steps:
+
+- **Revision 0026 (expand)** creates `projects` with the `default` project and
+  adds `project_id` to every owned table. The column is nullable, with a
+  database default of `default`. A column added with a constant default costs
+  no table rewrite: PostgreSQL 11 and later keep the value in the catalogue,
+  and SQLite reads it from the schema. So existing rows are backfilled in
+  place, and rows written by code that does not know about projects land in
+  the default project.
+- **Revision 0027 (contract)** backfills any NULL written in between, makes
+  the column required, drops its default (a write that forgets its project now
+  fails instead of landing in `default`), adds the foreign keys, widens the
+  keys, and adds `(project_id, created_at)` indexes for listing a project's
+  runs, matrices, tournaments, generations and calibrations. PostgreSQL alters
+  the tables in place, and the partitioned `traces` and `spans` keep `day` in
+  their new keys, as a partitioned table's must. SQLite cannot add a foreign
+  key or a primary key, so each table is rebuilt from its reflected
+  definition.
+
+A rebuild drops the old table, and with foreign keys enforced, dropping a
+table that other rows reference deletes or blocks on those rows. So on SQLite,
+`env.py` follows SQLite's own procedure for schema changes. It turns
+enforcement off outside the migration transaction, runs the migrations, runs
+`PRAGMA foreign_key_check` before committing, and turns enforcement back on.
+A migration that leaves a broken reference fails. Downgrading below 0027 is
+refused while any project other than `default` exists, because their rows
+would collide in the narrower keys. Both steps, the backfill of rows from
+before projects and of NULLs written in between, and the way back down are
+tested on SQLite (`tests/test_projects.py`) and on PostgreSQL 16 with
+partitioned trace tables (`tests/e2e/test_projects_postgres.py`).
 
 ## Third-party packages
 

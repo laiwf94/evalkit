@@ -37,13 +37,14 @@ from dataclasses import dataclass, field, fields
 from typing import Any
 
 import numpy as np
-from sqlalchemy import Table, delete, func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from evalkit.datasets import load_cases
 from evalkit.db.models import (
+    Base,
     Dataset,
     DatasetCase,
     Result,
@@ -184,7 +185,7 @@ def add(session: Session, run_id: str, shard: str, totals: Totals) -> None:
     counters = totals.counters()
     _upsert(
         session,
-        RunAggregate.__table__,  # type: ignore[arg-type]
+        RunAggregate,
         ("run_id", "shard"),
         [{"run_id": run_id, "shard": shard, **counters}],
         list(counters),
@@ -192,7 +193,7 @@ def add(session: Session, run_id: str, shard: str, totals: Totals) -> None:
     if totals.metrics:
         _upsert(
             session,
-            RunMetricAggregate.__table__,  # type: ignore[arg-type]
+            RunMetricAggregate,
             ("run_id", "shard", "metric"),
             [
                 {
@@ -212,7 +213,7 @@ def add(session: Session, run_id: str, shard: str, totals: Totals) -> None:
         # In bucket order, so two writers to one shard always lock rows in one order.
         _upsert(
             session,
-            RunLatencyBucket.__table__,  # type: ignore[arg-type]
+            RunLatencyBucket,
             ("run_id", "shard", "bucket"),
             [
                 {"run_id": run_id, "shard": shard, "bucket": bucket, "count": count}
@@ -224,17 +225,18 @@ def add(session: Session, run_id: str, shard: str, totals: Totals) -> None:
 
 def _upsert(
     session: Session,
-    table: Table,
+    model: type[Base],
     keys: tuple[str, ...],
     rows: list[dict[str, Any]],
     increments: list[str],
 ) -> None:
     dialect = session.get_bind().dialect.name
     insert = postgresql.insert if dialect == "postgresql" else sqlite.insert
-    stmt = insert(table).values(rows)
+    # The mapped class, not its table, so the scoped session writes the project.
+    stmt = insert(model).values(rows)
     stmt = stmt.on_conflict_do_update(
         index_elements=list(keys),
-        set_={name: table.c[name] + stmt.excluded[name] for name in increments},
+        set_={name: getattr(model, name) + stmt.excluded[name] for name in increments},
     )
     session.execute(stmt)
 
@@ -243,7 +245,7 @@ def read(session: Session, run: Run) -> Totals:
     """The run's totals: its shard rows summed. A few rows per shard (a few hundred
     for the latency histogram), whatever the run's size."""
     sums = session.execute(
-        select(*(func.coalesce(func.sum(RunAggregate.__table__.c[n]), 0) for n in COUNTERS)).where(
+        select(*(func.coalesce(func.sum(getattr(RunAggregate, n)), 0) for n in COUNTERS)).where(
             RunAggregate.run_id == run.id
         )
     ).one()
@@ -288,7 +290,7 @@ def _result_rows(session: Session, run_id: str, *columns: Any) -> Iterable[Any]:
 def recompute(session: Session, run: Run) -> Totals:
     """The run's totals computed from its results, in one streaming pass."""
     columns: list[Any] = [Result.status, Result.cached, Result.latency_ms, Result.scores]
-    columns += [Result.__table__.c[name] for name in SUMMED]
+    columns += [getattr(Result, name) for name in SUMMED]
     return fold(_result_rows(session, run.id, *columns), metric_names(run))
 
 

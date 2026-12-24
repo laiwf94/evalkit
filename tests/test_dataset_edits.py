@@ -653,7 +653,7 @@ def test_cli_edit(cli_db: str, tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert cli(cli_db, "dataset", "edit", "pairs", str(change), "--base", "1")[0] == 3
     assert "is at version 2" in capsys.readouterr().err
     engine = make_engine(cli_db)
-    with Session(engine) as s:
+    with make_session_factory(engine)() as s:
         v2 = get_dataset(s, "pairs").content_hash
     engine.dispose()
     change.write_text(json.dumps({"base": v2, "update": [{"id": "k004", "expected": "a4"}]}))

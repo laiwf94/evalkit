@@ -649,3 +649,28 @@ product from week 5 (#26), production traces from week 7 (#28), and red-team sui
   request. `tests/test_redteam_demo.py` checks every verdict, the judge calls
   saved by the canary shortcut and the verdict cache, and that the workflow
   and the demo agree.
+
+### Teams (#30, in progress)
+
+- **Projects** (migrations 0026 and 0027): a `projects` table with a `default`
+  project, and a required `project_id` that references it on every table but
+  `rate_limits`. Dataset, prompt and annotation queue names and a monitor's
+  firing alert are unique per project. Traces, spans, online scores and
+  budgets, and drift monitors and windows have the project at the front of
+  their primary keys. The schema change is an expand (a nullable column with a
+  database default, so existing rows are backfilled without a table rewrite)
+  then a contract (backfill stragglers, make the column required, drop the
+  default, add foreign keys, widen keys, add per-project listing indexes).
+  Downgrading is refused while other projects exist. On SQLite, migrations now
+  run with foreign key enforcement off and check every reference before
+  committing, so rebuilding a referenced table cannot cascade.
+- **Scoped sessions** (`src/evalkit/db/scoped.py`): every session carries one
+  project. Every ORM read, update and delete is filtered to it, including
+  joins, aliases, subqueries and relationship loads. Every insert writes it.
+  Writing into, moving to or deleting from another project is refused. A
+  session without a project, or a Core statement on a project table, cannot
+  touch the table. `ALL_PROJECTS` is the explicit scope for operator processes
+  that work across projects. `make_session_factory` gives the default project,
+  so a deployment that never creates a project behaves as before. Trace
+  ingestion on PostgreSQL, the one raw-SQL writer, writes the session's project
+  into every copied row.

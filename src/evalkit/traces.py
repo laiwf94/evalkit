@@ -44,6 +44,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from evalkit.db.models import Trace, TraceSpan
+from evalkit.db.scoped import project_of
 from evalkit.online import OnlineEvaluator, SpanKey, enqueue, queue_rows
 from evalkit.otlp import Parsed, Rejected, Span
 from evalkit.redaction import Redactor
@@ -375,7 +376,7 @@ class Ingestor:
         summary = sqlite_insert(Trace)
         ex = summary.excluded
         upsert = summary.on_conflict_do_update(
-            index_elements=[Trace.day, Trace.trace_id],
+            index_elements=[Trace.project_id, Trace.day, Trace.trace_id],
             set_={
                 "service": case(
                     (Trace.root_name.is_(None) & ex.root_name.is_not(None), ex.service),
@@ -406,7 +407,8 @@ def partition_ddl(table: str, day: date) -> str:
 
 
 _STAGE = "CREATE TEMP TABLE IF NOT EXISTS spans_stage (LIKE spans) ON COMMIT DELETE ROWS"
-_COLUMN_LIST = ", ".join(SPAN_COLUMNS)
+# The rows are written with the session's project, so the stage holds it too.
+_COLUMN_LIST = ", ".join(("project_id", *SPAN_COLUMNS))
 # Data-modifying CTEs always run, so "merged" folds the new spans into the
 # summaries although the outer query only lists their keys. A span already stored
 # is not RETURNed by the first insert and counts nowhere.
@@ -415,12 +417,13 @@ WITH new AS (
     INSERT INTO spans ({_COLUMN_LIST})
     SELECT {_COLUMN_LIST} FROM spans_stage
     ON CONFLICT DO NOTHING
-    RETURNING day, trace_id, span_id, parent_span_id, name, service, start_ns, end_ns, status,
-              input_tokens, output_tokens, ingested_at
+    RETURNING project_id, day, trace_id, span_id, parent_span_id, name, service, start_ns,
+              end_ns, status, input_tokens, output_tokens, ingested_at
 ), merged AS (
-    INSERT INTO traces AS t (day, trace_id, service, root_name, start_ns, end_ns, span_count,
-                             error_count, input_tokens, output_tokens, created_at, updated_at)
-    SELECT day, trace_id,
+    INSERT INTO traces AS t (project_id, day, trace_id, service, root_name, start_ns, end_ns,
+                             span_count, error_count, input_tokens, output_tokens, created_at,
+                             updated_at)
+    SELECT project_id, day, trace_id,
            coalesce(min(service) FILTER (WHERE parent_span_id IS NULL),
                     (array_agg(service ORDER BY start_ns))[1]),
            min(name) FILTER (WHERE parent_span_id IS NULL),
@@ -428,8 +431,8 @@ WITH new AS (
            count(*) FILTER (WHERE status = 'error'),
            coalesce(sum(input_tokens), 0), coalesce(sum(output_tokens), 0),
            max(ingested_at), max(ingested_at)
-    FROM new GROUP BY day, trace_id
-    ON CONFLICT (day, trace_id) DO UPDATE SET
+    FROM new GROUP BY project_id, day, trace_id
+    ON CONFLICT (project_id, day, trace_id) DO UPDATE SET
         service = CASE WHEN t.root_name IS NULL AND excluded.root_name IS NOT NULL
                        THEN excluded.service ELSE t.service END,
         root_name = coalesce(t.root_name, excluded.root_name),
@@ -446,6 +449,9 @@ SELECT day, trace_id, span_id FROM new
 
 
 def _copy_and_merge(session: Session, rows: Sequence[dict[str, Any]]) -> set[SpanKey]:
+    # Raw SQL is not scoped by the session (``evalkit.db.scoped``): write its
+    # project into every row here.
+    project = project_of(session)
     raw = session.connection().connection.driver_connection
     if not isinstance(raw, psycopg.Connection):
         raise TypeError("trace ingestion on PostgreSQL needs the psycopg driver")
@@ -454,7 +460,8 @@ def _copy_and_merge(session: Session, rows: Sequence[dict[str, Any]]) -> set[Spa
         with cur.copy(f"COPY spans_stage ({_COLUMN_LIST}) FROM STDIN") as copy:
             for row in rows:
                 copy.write_row(
-                    [
+                    [project]
+                    + [
                         json.dumps(row[c], ensure_ascii=False, separators=(",", ":"))
                         if c in _JSON_COLUMNS and row[c] is not None
                         else row[c]

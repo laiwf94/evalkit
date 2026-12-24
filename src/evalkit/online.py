@@ -73,6 +73,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from evalkit import metrics
 from evalkit.datasets import Case
 from evalkit.db.models import OnlineBudget, OnlineScore, TraceSpan, as_utc
+from evalkit.db.scoped import project_of
 from evalkit.pricing import PriceTable, TokenCounts, price_cost
 from evalkit.providers.base import (
     Completion,
@@ -590,7 +591,7 @@ class BudgetLedger:
     def spend(self, evaluator: str, limit_usd: float, day: date | None = None) -> Spend:
         day = day or utc_day(self.clock())
         with self.sessions() as session:
-            row = session.get(OnlineBudget, (evaluator, day))
+            row = session.get(OnlineBudget, (project_of(session), evaluator, day))
         limit = math.floor(round(limit_usd * MICROS, 6))
         if row is None:
             return Spend(evaluator, day, limit, 0, 0, 0, 0)

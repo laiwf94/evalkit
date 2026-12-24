@@ -87,6 +87,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from evalkit import alerts, metrics
 from evalkit.alerts import DeliveryPolicy, Webhook
 from evalkit.db.models import Alert, DriftMonitor, DriftWindow, OnlineScore, TraceSpan, as_utc
+from evalkit.db.scoped import project_of
 from evalkit.embeddings import Embedder, EmbeddingStore, Vector, pack, unpack
 from evalkit.online import NAME_PATTERN, SpanFilter
 from evalkit.providers.base import ProviderError
@@ -1051,7 +1052,7 @@ def reset(session: Session, name: str, config: DriftConfig, now: datetime) -> bo
     """Forget a monitor's windows and baseline so it learns again from the
     current window: for a change that is the new normal. A firing alert is
     resolved by hand. The caller commits. Returns False for an unknown monitor."""
-    row = session.get(DriftMonitor, name)
+    row = session.get(DriftMonitor, (project_of(session), name))
     if row is None:
         return False
     alert = alerts.firing(session, name)
@@ -1085,7 +1086,7 @@ def status(session: Session, config: DriftConfig) -> list[dict[str, Any]]:
     """Each configured monitor's state, latest windows and firing alert."""
     out = []
     for m in config.monitors:
-        row = session.get(DriftMonitor, m.name)
+        row = session.get(DriftMonitor, (project_of(session), m.name))
         recent = list(
             session.scalars(
                 select(DriftWindow)

@@ -11,6 +11,9 @@ from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
+from evalkit.db.models import DEFAULT_PROJECT
+from evalkit.db.scoped import Scope, scoped_sessions
+
 MIGRATIONS = Path(__file__).parent / "migrations"
 
 
@@ -34,8 +37,11 @@ def make_engine(url: str) -> Engine:
     return create_engine(url, pool_size=5, max_overflow=5, pool_pre_ping=True, pool_recycle=1800)
 
 
-def make_session_factory(engine: Engine) -> sessionmaker[Session]:
-    return sessionmaker(engine, expire_on_commit=False)
+def make_session_factory(engine: Engine, project: Scope = DEFAULT_PROJECT) -> sessionmaker[Session]:
+    """Sessions scoped to ``project`` (``evalkit.db.scoped``): every session
+    evalkit opens reads and writes one project, the default one unless a
+    caller names another."""
+    return scoped_sessions(engine, project)
 
 
 def alembic_config(engine: Engine) -> Config:

@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from evalkit import aggregates, cache
 from evalkit.config import Settings
 from evalkit.datasets import Case, canonical_json, import_dataset, sha256_hex
-from evalkit.db import upgrade
+from evalkit.db import make_session_factory, upgrade
 from evalkit.db.models import (
     CachedResponse,
     CaseLease,
@@ -404,7 +404,7 @@ def test_batch_mode_sends_one_request_per_sample(sessions: sessionmaker[Session]
 def test_migration_adds_the_sample_and_downgrade_keeps_sample_zero(engine: Engine) -> None:
     from datetime import UTC, datetime
 
-    sessions = sessionmaker(engine)
+    sessions = make_session_factory(engine)
     with sessions() as s:
         ds = Dataset(name="d", version=1, content_hash="h" * 64, case_count=1)
         s.add(ds)

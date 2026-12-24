@@ -209,7 +209,7 @@ async def test_racing_workers_process_each_window_once(sessions: sessionmaker[Se
             assert starts == [T0 + timedelta(hours=h) for h in range(16, 40)]
             (alert,) = s.scalars(select(Alert).where(Alert.monitor == name))
             assert alert.state == "firing"
-            row = s.get(DriftMonitor, name)
+            row = s.get(DriftMonitor, ("default", name))
             assert row is not None
             assert (row.status, row.owner) == ("alarm", None)
 

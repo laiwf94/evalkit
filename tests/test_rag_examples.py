@@ -14,10 +14,10 @@ import httpx2
 import pytest
 import regex
 from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session
 
 from evalkit import cli
 from evalkit.datasets import Case, parse_jsonl
+from evalkit.db import make_session_factory
 from evalkit.db.models import Calibration
 from evalkit.errors import InvalidInputError
 from evalkit.rag_report import MetricRole, attribute
@@ -351,7 +351,7 @@ def test_cli_calibrates_the_example_judge(tmp_path: Path, monkeypatch: pytest.Mo
     assert "disagreements: f08, f13" in text or "disagreements: f13, f08" in text
     engine = create_engine(db)
     try:
-        with Session(engine) as s:
+        with make_session_factory(engine)() as s:
             row = s.scalars(select(Calibration)).one()
             assert row.judge_spec["mode"] == "faithfulness"
             assert row.kappa == pytest.approx(47 / 63)

@@ -458,7 +458,7 @@ async def test_a_planted_quality_drop_raises_one_signed_alert_and_resolves(
         "alert.resolved",
     ]
     with sessions() as s:
-        row = s.get(DriftMonitor, "helpful_drop")
+        row = s.get(DriftMonitor, ("default", "helpful_drop"))
         assert row is not None
         assert (row.status, row.cusum_lo, row.owner) == ("ok", 0.0, None)
         assert row.next_start.replace(tzinfo=UTC) == at_hour(52)
@@ -594,7 +594,7 @@ async def test_manual_resolution_rearms_and_reset_relearns(sessions: sessionmake
         s.commit()
         assert done is not None
         assert drift.resolve_manually(s, alert.id, cfg, "", clock.now) is None
-        row = s.get(DriftMonitor, "helpful_drop")
+        row = s.get(DriftMonitor, ("default", "helpful_drop"))
         assert row is not None
         assert (row.status, row.cusum_lo) == ("ok", 0.0)
     (alert,) = all_alerts(sessions)
@@ -612,7 +612,7 @@ async def test_manual_resolution_rearms_and_reset_relearns(sessions: sessionmake
     assert [a.state for a in all_alerts(sessions)] == ["resolved", "resolved"]
     assert windows(sessions) == []
     with sessions() as s:
-        row = s.get(DriftMonitor, "helpful_drop")
+        row = s.get(DriftMonitor, ("default", "helpful_drop"))
         assert row is not None
         assert row.status == "learning"
         assert row.next_start.replace(tzinfo=UTC) == at_hour(44)
@@ -790,7 +790,7 @@ async def test_embedding_failures_are_retried_later(sessions: sessionmaker[Sessi
     w = watcher(sessions, cfg, clock, providers=FakeRegistry(fake))
     assert await w.run_once() == {"topics": 0}
     with sessions() as s:
-        row = s.get(DriftMonitor, "topics")
+        row = s.get(DriftMonitor, ("default", "topics"))
         assert row is not None
         assert "bad request" in row.last_error
         assert row.owner is None
@@ -798,7 +798,7 @@ async def test_embedding_failures_are_retried_later(sessions: sessionmaker[Sessi
         assert "bad request" in found["last_error"]
     assert await w.run_once() == {"topics": 4}
     with sessions() as s:
-        row = s.get(DriftMonitor, "topics")
+        row = s.get(DriftMonitor, ("default", "topics"))
         assert row is not None
         assert row.last_error == ""
 

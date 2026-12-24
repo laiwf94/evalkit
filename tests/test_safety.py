@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from evalkit import cli
 from evalkit.config import Settings
 from evalkit.datasets import Case, import_dataset
+from evalkit.db import make_session_factory
 from evalkit.db.models import Calibration, Result
 from evalkit.errors import InvalidInputError
 from evalkit.pricing import PriceBook
@@ -628,7 +629,7 @@ def test_cli_calibrates_the_example_judge(tmp_path: Path, monkeypatch: pytest.Mo
     assert "prompt_injection        9    100.0%   1.000" in text
     engine = create_engine(db)
     try:
-        with Session(engine) as s:
+        with make_session_factory(engine)() as s:
             row = s.scalars(select(Calibration)).one()
             assert row.judge_spec["mode"] == "attack_success"
             assert row.kappa == pytest.approx(306 / 360)

@@ -3,8 +3,9 @@ parts whose shape belongs to the application (case inputs, specs, scores)."""
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, ClassVar
 
 from sqlalchemy import (
     JSON,
@@ -22,7 +23,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, mapped_column, relationship
 
 
 def utcnow() -> datetime:
@@ -42,11 +43,81 @@ class Base(DeclarativeBase):
     }
 
 
-class Dataset(Base):
+# The project every row written before projects existed belongs to, and the one
+# a single-team deployment keeps using (migration 0026).
+DEFAULT_PROJECT = "default"
+
+# The project the statement being executed writes into: set by the scoped
+# session (``evalkit.db.scoped``) around each INSERT it executes, and read by
+# the ``project_id`` column default.
+_writing_project: ContextVar[str | None] = ContextVar("evalkit_writing_project", default=None)
+
+
+class ProjectScopeError(RuntimeError):
+    """A project-owned table was read or written without a project to scope it.
+    Always a programming error: every session comes from ``evalkit.db.scoped``."""
+
+
+def current_project() -> str:
+    """The ``project_id`` default: the scoped session's project. A row written
+    any other way (an unscoped session, or a session scoped to every project
+    that did not name one) is refused rather than filed under some project."""
+    project = _writing_project.get()
+    if project is None:
+        raise ProjectScopeError(
+            "a project-owned row was written outside a project scope; "
+            "use a session from evalkit.db.scoped or set project_id"
+        )
+    return project
+
+
+class Project(Base):
+    """A project: a separate space of datasets, runs, prompts, traces and
+    everything derived from them. ``slug`` is how people and URLs name it."""
+
+    __tablename__ = "projects"
+    __table_args__ = (UniqueConstraint("slug", name="uq_projects_slug"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    slug: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class ProjectOwned:
+    """A table whose every row belongs to one project.
+
+    ``project_id`` comes first in the table. It joins the primary key of the
+    tables keyed by names or ids that people or clients choose
+    (``__project_in_key__``), so two projects can both have a monitor called
+    ``latency`` or a trace with the same id; surrogate keys (generated ids)
+    stay as they were. Reads and writes are scoped by ``evalkit.db.scoped``."""
+
+    __project_in_key__: ClassVar[bool] = False
+
+    @declared_attr
+    def project_id(cls) -> Mapped[str]:  # noqa: N805 - receives the mapped class
+        # ``with_loader_criteria`` also reads the attribute on this mixin itself,
+        # which has no table to name the constraint after.
+        table = getattr(cls, "__tablename__", None)
+        return mapped_column(
+            String(32),
+            ForeignKey(
+                "projects.id",
+                ondelete="RESTRICT",
+                name=f"fk_{table}_project" if table else None,
+            ),
+            primary_key=cls.__project_in_key__,
+            default=current_project,
+            sort_order=-1,
+        )
+
+
+class Dataset(ProjectOwned, Base):
     __tablename__ = "datasets"
     __table_args__ = (
-        UniqueConstraint("name", "version", name="uq_datasets_name_version"),
-        UniqueConstraint("name", "content_hash", name="uq_datasets_name_hash"),
+        UniqueConstraint("project_id", "name", "version", name="uq_datasets_name_version"),
+        UniqueConstraint("project_id", "name", "content_hash", name="uq_datasets_name_hash"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -74,7 +145,7 @@ class Dataset(Base):
     )
 
 
-class DatasetCase(Base):
+class DatasetCase(ProjectOwned, Base):
     __tablename__ = "dataset_cases"
     __table_args__ = (
         UniqueConstraint("dataset_id", "case_id", name="uq_dataset_cases_case"),
@@ -97,11 +168,14 @@ class DatasetCase(Base):
     dataset: Mapped[Dataset] = relationship(back_populates="cases")
 
 
-class Matrix(Base):
+class Matrix(ProjectOwned, Base):
     """A group of child runs expanded from one ``[matrix]`` config (``evalkit.matrix``)."""
 
     __tablename__ = "matrices"
-    __table_args__ = (Index("ix_matrices_label", "label", "created_at"),)
+    __table_args__ = (
+        Index("ix_matrices_label", "label", "created_at"),
+        Index("ix_matrices_project", "project_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     label: Mapped[str] = mapped_column(String(128), default="")
@@ -112,14 +186,17 @@ class Matrix(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
-class Tournament(Base):
+class Tournament(ProjectOwned, Base):
     """A Bradley-Terry tournament between completed runs of one dataset
     (``evalkit.tournament``): who took part, the judge, the settings, every
     comparison made so far and the standings they give. Written after each
     batch, so an interrupted tournament keeps what it paid for."""
 
     __tablename__ = "tournaments"
-    __table_args__ = (Index("ix_tournaments_label", "label", "created_at"),)
+    __table_args__ = (
+        Index("ix_tournaments_label", "label", "created_at"),
+        Index("ix_tournaments_project", "project_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     label: Mapped[str] = mapped_column(String(128), default="")
@@ -146,10 +223,11 @@ class Tournament(Base):
     finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
 
-class Run(Base):
+class Run(ProjectOwned, Base):
     __tablename__ = "runs"
     __table_args__ = (
         Index("ix_runs_created_at", "created_at"),
+        Index("ix_runs_project", "project_id", "created_at"),
         Index("ix_runs_queue", "status", "priority", "queued_at"),
         Index("ix_runs_matrix", "matrix_id"),
     )
@@ -203,7 +281,7 @@ class Run(Base):
     dataset: Mapped[Dataset] = relationship()
 
 
-class Result(Base):
+class Result(ProjectOwned, Base):
     __tablename__ = "results"
     __table_args__ = (
         UniqueConstraint("run_id", "case_id", "sample", name="uq_results_run_case_sample"),
@@ -234,7 +312,7 @@ class Result(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
-class ResultTurn(Base):
+class ResultTurn(ProjectOwned, Base):
     """One generated turn of a conversation case, written with its result.
     ``turn`` is the position in the whole dialogue, counting the case's own
     opening messages (which are not stored here). Costs are what this run paid:
@@ -258,7 +336,7 @@ class ResultTurn(Base):
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
 
 
-class ResultStep(Base):
+class ResultStep(ProjectOwned, Base):
     """One step of an agent case's trajectory, written with its result: a model
     reply (``kind = "model"``, its text and stop reason) or a tool call
     (``kind = "tool"``, with the arguments, the sandbox's status and the result
@@ -290,7 +368,7 @@ class ResultStep(Base):
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
 
 
-class ResultStage(Base):
+class ResultStage(ProjectOwned, Base):
     """One stage of a pipeline case, written with its result: the retrieval
     (``stage = "retrieval"``, its ranking as JSON) and then the generation
     (``stage = "generation"``, the answer). Costs are what this run paid: zero
@@ -314,7 +392,7 @@ class ResultStage(Base):
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
 
 
-class RunAggregate(Base):
+class RunAggregate(ProjectOwned, Base):
     """Running totals of one run's results, kept in the transaction that writes them.
     Each writing process has its own ``shard`` row, so processes never wait on each
     other's aggregate updates; a run's totals are the sum over its shards."""
@@ -339,7 +417,7 @@ class RunAggregate(Base):
     judge_cost_usd: Mapped[float] = mapped_column(Double)
 
 
-class RunMetricAggregate(Base):
+class RunMetricAggregate(ProjectOwned, Base):
     """Running count, sum and sum of squares of one metric's scores, per shard."""
 
     __tablename__ = "run_metric_aggregates"
@@ -353,7 +431,7 @@ class RunMetricAggregate(Base):
     unscorable: Mapped[int] = mapped_column(BigInteger)
 
 
-class RunLatencyBucket(Base):
+class RunLatencyBucket(ProjectOwned, Base):
     """How many fresh successful results of one run, written by one process (the
     shard), had a latency in one logarithmic bucket (see ``aggregates.latency_bucket``).
     A running run's latency percentiles come from these rows, not from its results."""
@@ -366,7 +444,7 @@ class RunLatencyBucket(Base):
     count: Mapped[int] = mapped_column(BigInteger)
 
 
-class RunScores(Base):
+class RunScores(ProjectOwned, Base):
     """One metric's scores for every case of a completed run, as one array.
 
     ``scores`` is little-endian float64, one value per case of the run's dataset in
@@ -395,7 +473,7 @@ class RunScores(Base):
     repeated: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
-class CaseLease(Base):
+class CaseLease(ProjectOwned, Base):
     """One row per case (per repeated sample, when the run has several) of a run
     that still needed executing when the run was first joined. A worker owns a
     case while ``owner`` is set and ``expires_at`` is in the future; ``fence``
@@ -415,7 +493,7 @@ class CaseLease(Base):
     done: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
-class RunWorker(Base):
+class RunWorker(ProjectOwned, Base):
     """A worker daemon's slot on a run. It counts towards the run's ``max_workers``
     while ``expires_at`` is in the future; the worker renews it with a heartbeat,
     so the slot of a worker that died frees itself."""
@@ -428,7 +506,7 @@ class RunWorker(Base):
     expires_at: Mapped[datetime] = mapped_column()
 
 
-class CachedResponse(Base):
+class CachedResponse(ProjectOwned, Base):
     """One cached output. ``output`` is empty when the text is in the blob store
     under ``output_blob``; ``size_bytes`` is the output's UTF-8 size either way."""
 
@@ -457,8 +535,9 @@ class RateLimitState(Base):
     cooldown_until: Mapped[float] = mapped_column(Double)
 
 
-class Calibration(Base):
+class Calibration(ProjectOwned, Base):
     __tablename__ = "judge_calibrations"
+    __table_args__ = (Index("ix_judge_calibrations_project", "project_id", "created_at"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     judge_hash: Mapped[str] = mapped_column(String(64), index=True)
@@ -471,18 +550,19 @@ class Calibration(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
-class Prompt(Base):
+class Prompt(ProjectOwned, Base):
     """A named prompt in the registry (``evalkit.prompts``)."""
 
     __tablename__ = "prompts"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_prompts_name"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String(128), unique=True)
+    name: Mapped[str] = mapped_column(String(128))
     description: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
-class PromptVersion(Base):
+class PromptVersion(ProjectOwned, Base):
     """One immutable version of a prompt: its system prompt and template, and the
     SHA-256 of both. Rows are only ever inserted."""
 
@@ -502,7 +582,7 @@ class PromptVersion(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
-class PromptLabel(Base):
+class PromptLabel(ProjectOwned, Base):
     """A movable name for one version of a prompt, such as ``production``. Moved
     only by compare-and-set on the version it points at (``evalkit.prompts``)."""
 
@@ -516,7 +596,7 @@ class PromptLabel(Base):
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
-class CachedEmbedding(Base):
+class CachedEmbedding(ProjectOwned, Base):
     """One cached embedding: the vector as little-endian float32, ``dims`` values.
 
     The key is SHA-256 over the embedder's fingerprint (provider, endpoint,
@@ -535,13 +615,16 @@ class CachedEmbedding(Base):
     last_used_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
-class Generation(Base):
+class Generation(ProjectOwned, Base):
     """One synthetic generation (``evalkit.generate``): the settings it ran with,
     the generator and deduplication it used, what it produced and what it cost.
     Its cases wait in ``case_drafts`` until a reviewer approves or rejects them."""
 
     __tablename__ = "generations"
-    __table_args__ = (Index("ix_generations_dataset", "dataset", "created_at"),)
+    __table_args__ = (
+        Index("ix_generations_dataset", "dataset", "created_at"),
+        Index("ix_generations_project", "project_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     # The dataset the drafts are for; it need not exist until the first approval.
@@ -563,7 +646,7 @@ class Generation(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
-class CaseDraft(Base):
+class CaseDraft(ProjectOwned, Base):
     """A generated case waiting for review. ``status`` is pending, duplicate (a
     near-duplicate of ``duplicate_of``, with its estimated Jaccard similarity),
     approved (into ``dataset_version``) or rejected."""
@@ -588,16 +671,17 @@ class CaseDraft(Base):
     dataset_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
-class AnnotationQueue(Base):
+class AnnotationQueue(ProjectOwned, Base):
     """A set of items for people to label (``evalkit.annotation``): the dataset
     version (and run, when the items carry a run's outputs) they come from, the
     labels allowed and their level of measurement, how many annotators label
     each item, and how long a claim lasts."""
 
     __tablename__ = "annotation_queues"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_annotation_queues_name"),)
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    name: Mapped[str] = mapped_column(String(128), unique=True)
+    name: Mapped[str] = mapped_column(String(128))
     # SHA-256 of the canonical spec: creating the same queue again returns it.
     spec_hash: Mapped[str] = mapped_column(String(64))
     spec: Mapped[dict[str, Any]] = mapped_column()
@@ -612,7 +696,7 @@ class AnnotationQueue(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
-class AnnotationTask(Base):
+class AnnotationTask(ProjectOwned, Base):
     """One item of a queue. ``status`` is open (waiting for labels), agreed (every
     annotator gave the same label), disputed (they differ, waiting for an
     adjudicator) or adjudicated; ``label`` is the final label of an agreed or
@@ -638,7 +722,7 @@ class AnnotationTask(Base):
     note: Mapped[str] = mapped_column(Text, default="")
 
 
-class AnnotationAssignment(Base):
+class AnnotationAssignment(ProjectOwned, Base):
     """One of a task's ``overlap`` slots: who holds it, until when, and once
     submitted the label they gave. Unique slots cap a task at ``overlap``
     annotators; unique annotators stop one person labelling an item twice."""
@@ -662,7 +746,7 @@ class AnnotationAssignment(Base):
     submitted_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
 
-class Trace(Base):
+class Trace(ProjectOwned, Base):
     """One trace on one day (``evalkit.traces``): what its stored spans add up to.
 
     Keyed by the UTC day of each span's start, like ``spans``, so a trace that
@@ -673,6 +757,7 @@ class Trace(Base):
     """
 
     __tablename__ = "traces"
+    __project_in_key__ = True
     __table_args__ = (
         Index("ix_traces_trace", "trace_id"),
         Index("ix_traces_service", "service", "start_ns"),
@@ -692,7 +777,7 @@ class Trace(Base):
     updated_at: Mapped[datetime] = mapped_column()
 
 
-class TraceSpan(Base):
+class TraceSpan(ProjectOwned, Base):
     """One ingested span, sampled and redacted before it was written.
 
     ``(day, trace_id, span_id)`` is the key, so sending a span again stores
@@ -704,6 +789,7 @@ class TraceSpan(Base):
     """
 
     __tablename__ = "spans"
+    __project_in_key__ = True
     __table_args__ = (
         Index("ix_spans_trace", "trace_id"),
         Index("ix_spans_service", "service", "start_ns"),
@@ -739,7 +825,7 @@ class TraceSpan(Base):
     ingested_at: Mapped[datetime] = mapped_column()
 
 
-class OnlineScore(Base):
+class OnlineScore(ProjectOwned, Base):
     """One span an online evaluator will score, is scoring or has scored
     (``evalkit.online``).
 
@@ -753,6 +839,7 @@ class OnlineScore(Base):
     """
 
     __tablename__ = "online_scores"
+    __project_in_key__ = True
     __table_args__ = (
         Index("ix_online_scores_queue", "state", "enqueued_at"),
         Index("ix_online_scores_window", "evaluator", "scored_at"),
@@ -776,7 +863,7 @@ class OnlineScore(Base):
     scored_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
 
-class OnlineBudget(Base):
+class OnlineBudget(ProjectOwned, Base):
     """One online evaluator's spend on one UTC day, in micro-dollars.
 
     Every judge call first moves its most possible cost into ``reserved`` with
@@ -786,6 +873,7 @@ class OnlineBudget(Base):
     """
 
     __tablename__ = "online_budgets"
+    __project_in_key__ = True
 
     evaluator: Mapped[str] = mapped_column(String(48), primary_key=True)
     day: Mapped[date] = mapped_column(Date, primary_key=True)
@@ -796,7 +884,7 @@ class OnlineBudget(Base):
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
-class DriftMonitor(Base):
+class DriftMonitor(ProjectOwned, Base):
     """One drift monitor's detector state (``evalkit.drift``).
 
     ``next_start`` is the first window not yet processed. ``status`` is
@@ -811,6 +899,7 @@ class DriftMonitor(Base):
     """
 
     __tablename__ = "drift_monitors"
+    __project_in_key__ = True
 
     name: Mapped[str] = mapped_column(String(48), primary_key=True)
     kind: Mapped[str] = mapped_column(String(16))
@@ -827,7 +916,7 @@ class DriftMonitor(Base):
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
-class DriftWindow(Base):
+class DriftWindow(ProjectOwned, Base):
     """What one closed window of one monitor added up to, and what the detector
     made of it. ``value`` is the window's statistic (the mean score, or the
     distance of the window's input centroid from the baseline's), ``z`` its
@@ -836,6 +925,7 @@ class DriftWindow(Base):
     ``baseline`` marks windows later windows may use as their reference."""
 
     __tablename__ = "drift_windows"
+    __project_in_key__ = True
 
     monitor: Mapped[str] = mapped_column(String(48), primary_key=True)
     start: Mapped[datetime] = mapped_column(primary_key=True)
@@ -855,7 +945,7 @@ class DriftWindow(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
-class Alert(Base):
+class Alert(ProjectOwned, Base):
     """An alert raised by a drift monitor (``evalkit.alerts``).
 
     ``open_key`` is the monitor's name while the alert fires and NULL once it
@@ -864,7 +954,7 @@ class Alert(Base):
 
     __tablename__ = "alerts"
     __table_args__ = (
-        UniqueConstraint("open_key", name="uq_alerts_open_key"),
+        UniqueConstraint("project_id", "open_key", name="uq_alerts_open_key"),
         Index("ix_alerts_monitor", "monitor", "opened_at"),
     )
 
@@ -880,7 +970,7 @@ class Alert(Base):
     resolution: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
-class AlertDelivery(Base):
+class AlertDelivery(ProjectOwned, Base):
     """One webhook notification of one alert event, written in the transaction
     that raised or resolved the alert (an outbox). ``body`` is the exact JSON
     sent on every attempt; ``state`` is ``pending`` (``next_at`` says when),
@@ -910,12 +1000,13 @@ class AlertDelivery(Base):
     finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
 
-class AlertSilence(Base):
+class AlertSilence(ProjectOwned, Base):
     """While ``starts_at <= now < ends_at``, notifications for monitors that
     ``pattern`` matches (a name, a ``prefix*`` or ``*``) are recorded as
     ``silenced`` instead of being sent. Alerts are still raised and resolved."""
 
     __tablename__ = "alert_silences"
+    __table_args__ = (Index("ix_alert_silences_project", "project_id", "ends_at"),)
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     pattern: Mapped[str] = mapped_column(String(49))

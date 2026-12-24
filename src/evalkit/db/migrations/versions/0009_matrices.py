@@ -50,10 +50,13 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index("ix_runs_matrix", table_name="runs")
     if op.get_context().dialect.name == "sqlite":
-        # SQLite 3.35+ drops a column in place, which keeps the rows that reference runs;
-        # the column's reference has no name to drop first.
-        op.execute("ALTER TABLE runs DROP COLUMN variant")
-        op.execute("ALTER TABLE runs DROP COLUMN matrix_id")
+        # The reference has no name to drop first, and since revision 0027 rebuilt
+        # ``runs`` it is a table constraint, which SQLite's in-place DROP COLUMN
+        # refuses. Rebuild instead: env.py turns foreign key enforcement off around
+        # migrations, so the rows that reference runs are kept.
+        with op.batch_alter_table("runs") as batch:
+            batch.drop_column("variant")
+            batch.drop_column("matrix_id")
     else:
         op.drop_constraint("fk_runs_matrix_id", "runs", type_="foreignkey")
         op.drop_column("runs", "variant")
