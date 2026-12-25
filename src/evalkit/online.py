@@ -47,6 +47,12 @@ refunded; one that may have been billed (a timeout, a server error, a
 cancellation) keeps its whole reservation. A process that dies between
 reserving and settling leaves its reservation counted for that day: the
 budget can be under-spent that way, never over-spent.
+
+Spans belong to projects (``evalkit.db.scoped``). A worker claims queued spans
+of every project in one statement (its session is scoped to ``ALL_PROJECTS``)
+and scores each inside ``using(<the span's project>)``: the span is read, the
+budget reserved and the score written in that project alone. Budgets are kept
+per project, so an evaluator's daily budget applies to each project separately.
 """
 
 from __future__ import annotations
@@ -73,7 +79,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from evalkit import metrics
 from evalkit.datasets import Case
 from evalkit.db.models import OnlineBudget, OnlineScore, TraceSpan, as_utc
-from evalkit.db.scoped import project_of
+from evalkit.db.scoped import project_of, using
 from evalkit.pricing import PriceTable, TokenCounts, price_cost
 from evalkit.providers.base import (
     Completion,
@@ -314,6 +320,7 @@ def enqueue(session: Session, rows: Sequence[dict[str, Any]]) -> int:
 class Task:
     """A queued span a worker has claimed for one evaluator."""
 
+    project_id: str
     evaluator: str
     day: date
     trace_id: str
@@ -327,12 +334,20 @@ class Task:
         return (self.day, self.trace_id, self.span_id)
 
     @property
-    def key(self) -> tuple[str, date, str, str]:
-        return (self.evaluator, self.day, self.trace_id, self.span_id)
+    def key(self) -> tuple[str, str, date, str, str]:
+        return (self.project_id, self.evaluator, self.day, self.trace_id, self.span_id)
 
 
 def _keys() -> Any:
-    return tuple_(OnlineScore.evaluator, OnlineScore.day, OnlineScore.trace_id, OnlineScore.span_id)
+    # The project leads: a worker serving every project holds spans of several,
+    # and two projects may store the same trace id.
+    return tuple_(
+        OnlineScore.project_id,
+        OnlineScore.evaluator,
+        OnlineScore.day,
+        OnlineScore.trace_id,
+        OnlineScore.span_id,
+    )
 
 
 def _claimable(now: datetime) -> ColumnElement[bool]:
@@ -351,11 +366,19 @@ def claim(
     ttl: timedelta,
     now: datetime,
 ) -> list[Task]:
-    """Claim up to ``limit`` queued spans, oldest first. The caller commits."""
+    """Claim up to ``limit`` queued spans, oldest first, of the session's
+    project, or of every project with a session scoped to ``ALL_PROJECTS``.
+    The caller commits."""
     if limit < 1 or not evaluators:
         return []
     candidates = (
-        select(OnlineScore.evaluator, OnlineScore.day, OnlineScore.trace_id, OnlineScore.span_id)
+        select(
+            OnlineScore.project_id,
+            OnlineScore.evaluator,
+            OnlineScore.day,
+            OnlineScore.trace_id,
+            OnlineScore.span_id,
+        )
         .where(OnlineScore.evaluator.in_(sorted(evaluators)), _claimable(now))
         .order_by(OnlineScore.enqueued_at)
         .limit(limit)
@@ -369,6 +392,7 @@ def claim(
         .where(
             _keys().in_(
                 select(
+                    candidates.c.project_id,
                     candidates.c.evaluator,
                     candidates.c.day,
                     candidates.c.trace_id,
@@ -384,6 +408,7 @@ def claim(
             attempts=OnlineScore.attempts + 1,
         )
         .returning(
+            OnlineScore.project_id,
             OnlineScore.evaluator,
             OnlineScore.day,
             OnlineScore.trace_id,
@@ -397,6 +422,7 @@ def claim(
     return sorted(
         (
             Task(
+                r.project_id,
                 r.evaluator,
                 r.day,
                 r.trace_id,
@@ -851,7 +877,7 @@ class OnlineScorer:
                 providers=BudgetedRegistry(providers, self.ledger, e),
             )
             self.scorers[e.name] = scorer
-        self._held: dict[tuple[str, date, str, str], Task] = {}
+        self._held: dict[tuple[str, str, date, str, str], Task] = {}
         self._last_status = -math.inf
 
     def now(self) -> datetime:
@@ -892,9 +918,12 @@ class OnlineScorer:
             gate = asyncio.Semaphore(self.config.concurrency)
 
             async def one(task: Task) -> None:
-                async with gate:
-                    outcome = await self.score(task, spans.get(task.span_key))
-                await asyncio.to_thread(self._finish, task, outcome)
+                # The span's project: its budget, its score.
+                with using(task.project_id):
+                    async with gate:
+                        span = spans.get((task.project_id, *task.span_key))
+                        outcome = await self.score(task, span)
+                    await asyncio.to_thread(self._finish, task, outcome)
 
             # A task group, so one failure (the database, say) stops the rest of
             # the batch instead of letting it score spans about to be given back.
@@ -951,19 +980,25 @@ class OnlineScorer:
             session.commit()
         return tasks
 
-    def _load(self, tasks: Sequence[Task]) -> dict[SpanKey, TraceSpan]:
-        keys = sorted({t.span_key for t in tasks})
-        found: dict[SpanKey, TraceSpan] = {}
-        with self.sessions() as session:
-            for start in range(0, len(keys), WRITE_CHUNK):
-                chunk = keys[start : start + WRITE_CHUNK]
-                for span in session.scalars(
-                    select(TraceSpan).where(
-                        tuple_(TraceSpan.day, TraceSpan.trace_id, TraceSpan.span_id).in_(chunk)
-                    )
-                ):
-                    session.expunge(span)
-                    found[(span.day, span.trace_id, span.span_id)] = span
+    def _load(self, tasks: Sequence[Task]) -> dict[tuple[str, date, str, str], TraceSpan]:
+        """The tasks' spans by project and span key, each project's read in a
+        session scoped to it."""
+        by_project: dict[str, set[SpanKey]] = {}
+        for t in tasks:
+            by_project.setdefault(t.project_id, set()).add(t.span_key)
+        found: dict[tuple[str, date, str, str], TraceSpan] = {}
+        for project, wanted in sorted(by_project.items()):
+            keys = sorted(wanted)
+            with using(project), self.sessions() as session:
+                for start in range(0, len(keys), WRITE_CHUNK):
+                    chunk = keys[start : start + WRITE_CHUNK]
+                    for span in session.scalars(
+                        select(TraceSpan).where(
+                            tuple_(TraceSpan.day, TraceSpan.trace_id, TraceSpan.span_id).in_(chunk)
+                        )
+                    ):
+                        session.expunge(span)
+                        found[(project, span.day, span.trace_id, span.span_id)] = span
         return found
 
     def _finish(self, task: Task, outcome: Outcome) -> None:

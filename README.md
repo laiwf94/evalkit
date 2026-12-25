@@ -317,8 +317,8 @@ with a final label as `{id, input, expected, output, label}`, the form
 `evalkit calibrate` reads. The API has every step: `POST /v1/annotation-queues`,
 `POST .../{queue}/claim`, `.../submit`, `.../skip`, `.../adjudicate`, and `GET
 .../{queue}` (with alpha), `.../tasks` and `.../export`. Annotators are named
-in each request; until projects and users arrive (week 9) every token holder
-can label as anyone.
+in each request; until users arrive (week 9) every token holder can label as
+anyone.
 
 ### Failure clusters
 
@@ -1886,6 +1886,7 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit promote DATASET --filter EXPR [--since T] [--until T] [--limit N] [--scan-limit N] [--tag T...] [--dry-run]` | Turn stored spans the filter selects into redacted, deduplicated drafts of DATASET for `evalkit drafts` (exit 3 when nothing matched). |
 | `evalkit cache sweep [--max-age 30d] [--max-size 20GiB] [--dry-run]` | Delete old and least recently used cache entries (and, by age, cached embeddings), then unreferenced blobs. |
 | `evalkit cache scrub` | Read every blob and check it against its digest; exit 3 if any is corrupt. |
+| `evalkit project create SLUG [--name N]`, `evalkit project list` | Create a project; list them. |
 | `evalkit serve`, `evalkit db upgrade` | Run the API; migrate PostgreSQL. |
 
 `RUN` is a run id or `label:NAME` for the newest completed run with that
@@ -1894,6 +1895,9 @@ label; `MATRIX` is a matrix id or `label:NAME` for the newest matrix; `REF` is
 used (failed, incomplete, a batch-mode run held by another process, different
 datasets, a changed judge) or any
 other error, 130 interrupted. Commands that print a report take `--json`.
+Every command works in one project: `--project SLUG` before the command, else
+`EVALKIT_PROJECT`, else `default` (exit 2 for a project that does not exist).
+`evalkit worker` serves every project.
 
 ## Running it as a service
 
@@ -1934,18 +1938,30 @@ or a bucket (`s3+https://minio.internal:9000/evalkit/blobs`, with
 `EVALKIT_BLOB_MIN_BYTES` (64 KiB) or more go there. Unreferenced blobs are
 collected once they are older than `EVALKIT_BLOB_GRACE` (1h).
 
-Every row the server stores belongs to a project. Until projects can be
-created and chosen per caller (the next steps of the teams work), everything
-goes into the `default` project, and an existing database is moved into it by
-`evalkit db upgrade`: migration 0026 adds the column with no table rewrite, and
-0027 makes it required. Every query goes through a session scoped to one
-project (`src/evalkit/db/scoped.py`), so another project's ids are simply not
-found; [docs/DESIGN.md](docs/DESIGN.md#projects) explains how.
+Every row the server stores belongs to a project. An existing database is
+moved into the `default` project by `evalkit db upgrade`: migration 0026 adds
+the column with no table rewrite, and 0027 makes it required. Create more with
+`evalkit project create team-search --name "Search"` (`evalkit project list`
+shows them). Every query goes through a session scoped to one project
+(`src/evalkit/db/scoped.py`), so another project's ids are simply not found;
+[docs/DESIGN.md](docs/DESIGN.md#projects) explains how.
+
+A request chooses its project with the `Evalkit-Project` header (slug or id;
+`default` when absent, 404 for a project that does not exist), until API keys
+carry it. The CLI takes `--project` or `EVALKIT_PROJECT`, and the tracing SDK
+sends `EVALKIT_PROJECT` (or `configure(project=...)`) as that header. Workers
+serve every project: they find queued runs, spans to score, drift windows and
+due notifications across projects and handle each in its own, so a project's
+drift monitors watch its own traffic, its online evaluators spend its own
+daily budget, its silences quiet its own alerts, and every alert notification
+names its project. Cache sweeps and blob collection always look at every
+project, because a blob may be shared.
 
 Every `/v1` route takes `Authorization: Bearer <token>`.
 
 | Endpoint | Purpose |
 |---|---|
+| `GET /v1/projects` | Every project, and the one this request works in (`project`). |
 | `POST /v1/datasets/{name}` | Import JSONL (body). 201 for a new version, 200 if the content already exists. |
 | `GET /v1/datasets` | All datasets and versions. |
 | `GET /v1/datasets/{name}/versions/{v}[/export]` | Metadata (with parent version, origin, note and changes), or the cases as JSONL. |
@@ -2044,7 +2060,8 @@ services as a W3C `traceparent`. The wrappers cover plain calls, streams
 (`stream=True`, and `messages.stream` for anthropic), sync and async clients
 and failures. Without `configure`, the standard `OTEL_EXPORTER_OTLP_*`,
 `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER*` and `OTEL_BSP_*` variables are
-read; `EVALKIT_TRACE_TOKEN` adds the bearer token and
+read; `EVALKIT_TRACE_TOKEN` adds the bearer token, `EVALKIT_PROJECT` the
+evalkit project to store spans in, and
 `EVALKIT_TRACE_CAPTURE_CONTENT=false` keeps prompts and completions out of
 spans. A `Tracer` can also be built directly, with
 `clock` (Unix nanoseconds) and `ids` (a seeded `random.Random`, for
@@ -2182,8 +2199,8 @@ $ evalkit alerts list
 `evalkit alerts silence 'helpful*' --for 2h` holds notifications during a
 planned change (the alerts are still recorded); `evalkit alerts resolve ID`
 closes one by hand and re-arms the monitor, and `evalkit drift reset NAME`
-accepts a new level as normal. `/metrics` has `evalkit_drift_cusum{side}`,
-`evalkit_drift_z`, `evalkit_drift_windows_total{status}`,
+accepts a new level as normal. `/metrics` has `evalkit_drift_cusum{project,side}`,
+`evalkit_drift_z{project}`, `evalkit_drift_windows_total{project,status}`,
 `evalkit_alerts_total{event}` and `evalkit_alert_deliveries_total{outcome}`.
 
 ### Promoting failing traces
@@ -2341,6 +2358,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Power analysis | `tests/test_power.py` checks sizes and minimum detectable effects against values worked out by hand (289 cases for a 5-point drop at SD 0.3, 638 when `--min-effect 0.04` binds), the MDE as the exact inverse of the size (Hypothesis), and the simulated gate against the real one: identical decisions up to 16 pairs, ties included, and at least 98% agreement above. At the planned size 1,000 fresh comparisons decided by the real permutation test detect the planted drop 79.6% (smooth scores), 79.5% (pass/fail, 253 cases) and 79.4% (`--min-effect` binding) of the time, and the MDE at 150 pairs is detected 79.9% of the time, all within 3 points of 80%. Without the tie correction the pass/fail plan says 234 cases, which the real gate detects 76.6% of the time. |
 | Sequential gates | `tests/test_sequential.py` checks the confidence sequence against a value worked out by hand (all-zero differences: half-width 4 log(40) / t, 0.1476 at 100 cases) and against a from-scratch implementation of the formula (Hypothesis). Over 1,000 simulated null runs of 400 pass/fail cases, looked at every 20, the gate fails 0.1% (the bound is 5%); continuous scores and three metrics sharing alpha stay within it too, while a 5% z-test checked at the same looks fails 26.2%. A 20-point drop is caught in all of 200 runs, after 147 cases on average. Arrival order never changes the verdict (Hypothesis). Through the runner, a broken candidate stops early as `stopped_early` with its savings recorded, at the same checkpoint and intervals that its full results give offline; an equal candidate runs every case and passes; a refused gate leaves only a cancelled, unexecuted run. With `--max-cost` and a target charging a fixed amount per case, an undecided run stops within four cases of the limit and never past it, reporting and storing the sequence's interval after exactly the cases it read; a verdict reached first still stops the run at the same checkpoint as without a limit; a look between checkpoints may decide. |
 | Projects | `tests/test_projects.py` checks that every table but `projects` and `rate_limits` has a required `project_id` referencing `projects`, and that only the client-keyed tables carry it in their primary keys. Another project's rows are never returned by `get`, a count over `select_from`, a join, a subquery, an alias or a relationship load, and are never changed or deleted by an unfiltered UPDATE or DELETE. Inserts are stamped with the session's project (ORM adds, bulk inserts, multi-row VALUES and upserts). Writing into, moving to or deleting from another project is refused. A session without a project, or a Core statement on a project table, cannot touch the table at all. `ALL_PROJECTS` reads everything and writes only rows that name their project. The same dataset, prompt, queue, monitor and trace names can exist in two projects. Migrations 0026 and 0027 are run on a database holding rows from before projects: the rows are backfilled, a NULL written between the steps is caught by the contract step, nothing is lost in the SQLite rebuilds, a broken reference fails the migration, and the downgrade keeps the rows but is refused while other projects exist. `tests/e2e/test_projects_postgres.py` runs the same migrations on PostgreSQL 16, compares the schema with the models, and ingests the same trace id into two projects through COPY. |
+| Project selection | `tests/test_project_selection.py` checks that sessions take their project from `using`, in the tasks and threads it starts, and that the API server's factory refuses a session outside a project. It runs the API as `evalkit serve` builds it, with an embedded worker and an online evaluator: the same dataset name holds different cases in two projects, a run in each executes in its own, another project's runs are 404 for every read and write, an unknown or oversized header is refused, and one trace id sent to both projects is stored and scored twice, once in each. Online scoring claims every project in one statement and charges each project's budget; drift monitors run per project, and a silence in one project leaves another's alert to be sent, with the project in its body. Cache sweeps called from one project still sweep every project. The CLI's `project create/list`, `--project`, `EVALKIT_PROJECT` and the SDK's project header are covered too. |
 | Repeated samples | `tests/test_repeated.py` checks pass@k and pass^k against the binomial formulas in exact fractions for every n up to 12, values worked out by hand (2 passes in 5: pass@2 0.7, pass^2 0.1) and their unbiasedness (the expected estimate over Binomial(n, p) is exactly 1 - (1 - p)^k and p^k, while plugging in c / n is biased), and stays finite at 1,000 samples. Consistency matches a brute-force pair count (Hypothesis) and equals the agreement rate for pass/fail. The two-level bootstrap equals the ordinary one with one sample per case, never mixes samples across cases, and over 300 simulated runs covers the true mean 96.7% of the time for a nominal 95%, where pooling the samples as independent cases covers 78.7%; the paired form covers zero for equal systems and is far narrower than two independent intervals. `tests/test_samples.py` runs `samples = 3` and 4 through the runner: every (case, sample) is executed and saved exactly once, also after a drain and resume and with two runners sharing the run; leases put every first sample before any second; each sample has its own cache entry, a rerun replays all of them and sample 0 keys equal the keys from before samples existed; batch mode sends one request per sample; score arrays and comparisons use per-case means; migration 0020 upgrades and downgrades with data. `tests/test_sample_summary.py` checks that a sampled run's summary equals `evalkit.repeated` over the scores read straight from its result rows, whether completed, still running or recompacted after 0021, and at another resample count; that `evalkit run verify` catches and repairs a tampered sample matrix or summary; that the paired two-level interval in a comparison equals the bootstrap over matrices built from the rows, for two sampled runs, a sampled and a single-sample run, and two dataset versions; that large runs fall back to the case bootstrap and say so; and the CLI, API and migration 0021. |
 | Tournaments | `tests/test_tournament.py` checks the Bradley-Terry fit against values worked out by hand (3 wins in 4 plus the virtual tie: strengths +-log(7/3)/2, and the standard error of their difference 1/sqrt(5 x 0.7 x 0.3)), that it solves the score equations from any start (Hypothesis), and that every accelerated MM cycle increases the likelihood. Batches are dealt evenly over the open pairs, never repeat a case for a pair and skip cases a run has no output for; the budget stop is exact, a cost limit stops with its standings once not one more comparison fits (spending within one comparison of the limit and never past it, one comparison at a time while nothing has cost anything), void verdicts count against it, a pair of equal candidates does not hold up the others, and a tournament stops `exhausted` when its open pairs run out of cases. Over 200 simulated tournaments of six candidates (neighbours 62% to 38%, 10% judge ties, shuffled indexes) all 200 settle in the true order. Over stored runs with a content-aware fake judge it ranks three runs correctly, stores and replays every comparison, reruns free from the verdict cache, ties identical answers without a judge call, and keeps an interrupted tournament's comparisons; the CLI is tested end to end. |
 | Validity suites | `tests/test_validity.py` runs each decision method's Monte Carlo suite and a Hypothesis property twice: on the real method, which must pass, and on a broken variant, which must fail. Planning from an unpaired SD gives 100% power where 80% was promised (the real plan: 81.8% at the planned size, 80.0% at the planned MDE, over 1,000 runs of the real gate); an unpaired interval is 2 to 3.6 times as wide as the difference's real spread (the paired one 1.02, and 1.31 for sampled runs); a gate-run reading a dataset stored by category in file order fails 50.9% of 1,000 equal candidates (random order: 0.2%); plug-in pass@k and pass^k are off by 23 to 52 standard errors (the unbiased estimators within 1.4); ranking a tournament by win rate finds the true order in 23.5% of 200 trials (Bradley-Terry: 100%). See docs/DESIGN.md, "Validity suites". |

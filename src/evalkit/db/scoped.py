@@ -31,9 +31,12 @@ can only write a row whose ``project_id`` is set.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Final
 
-from sqlalchemy import Engine, Insert, event, inspect
+from sqlalchemy import Engine, Insert, event, inspect, select
 from sqlalchemy.orm import ORMExecuteState, Session, UOWTransaction, sessionmaker
 from sqlalchemy.orm import with_loader_criteria as _with_loader_criteria
 from sqlalchemy.sql import ClauseElement, Executable
@@ -82,6 +85,78 @@ def scoped_sessions(engine: Engine, project: Scope) -> sessionmaker[Session]:
     """Sessions that read and write only ``project`` (or, with
     :data:`ALL_PROJECTS`, read every project)."""
     return sessionmaker(engine, expire_on_commit=False, info={SCOPE_KEY: _checked(project)})
+
+
+# The project of the work in progress: set by ``using`` (an API request, a CLI
+# command, one queued item a loop handles) and read by ``ProjectSessions``.
+# asyncio tasks and ``asyncio.to_thread`` copy it, so everything a request or a
+# run starts inherits its project.
+_current: ContextVar[Scope | None] = ContextVar("evalkit_current_project", default=None)
+
+
+@contextmanager
+def using(project: Scope) -> Iterator[Scope]:
+    """Run the block in ``project``: every session a ``ProjectSessions`` opens
+    inside it, in this task and in the tasks and threads it starts, reads and
+    writes ``project`` (or, with :data:`ALL_PROJECTS`, reads every project)."""
+    token = _current.set(_checked(project))
+    try:
+        yield project
+    finally:
+        _current.reset(token)
+
+
+def enter(project: Scope) -> None:
+    """Choose ``project`` for the rest of the current context, without a block
+    to end it. Only for a context that ends with the work: the task an ASGI
+    server runs one request in, where a dependency chooses the project for the
+    handler that follows."""
+    _current.set(_checked(project))
+
+
+def current_scope() -> Scope | None:
+    """The project ``using`` chose for the work in progress, if any."""
+    return _current.get()
+
+
+class ProjectSessions(sessionmaker[Session]):
+    """A session factory whose sessions take their project from ``using``.
+
+    evalkit's long-lived objects (the runner, the worker, the trace ingestor,
+    the online scorer) hold one factory and serve every project with it: each
+    session is scoped to the project of the work that opens it. Outside any
+    ``using`` block a session gets ``default``; with ``default=None`` (the API
+    server) it is refused, so a code path that forgot to choose a project fails
+    instead of quietly writing into one."""
+
+    def __init__(self, engine: Engine, default: Scope | None = DEFAULT_PROJECT) -> None:
+        super().__init__(engine, expire_on_commit=False)
+        self.default = None if default is None else _checked(default)
+
+    def __call__(self, **local_kw: Any) -> Session:
+        scope = _current.get()
+        if scope is None:
+            scope = self.default
+        if scope is None:
+            raise ProjectScopeError(
+                "no project chosen for this work; wrap it in evalkit.db.scoped.using(project)"
+            )
+        info = {**local_kw.pop("info", {}), SCOPE_KEY: scope}
+        return super().__call__(info=info, **local_kw)
+
+
+def project_ids(sessions: sessionmaker[Session]) -> list[str]:
+    """Every project's id, in order."""
+    with sessions() as session:
+        return list(session.scalars(select(Project.id).order_by(Project.id)))
+
+
+def find_project(session: Session, ref: str) -> Project | None:
+    """The project whose id or slug is ``ref``."""
+    found = session.get(Project, ref) if 0 < len(ref) <= 32 else None
+    if found is None:
+        found = session.scalars(select(Project).where(Project.slug == ref)).first()
+    return found
 
 
 def scoped(session: Session, project: Scope) -> Session:
@@ -226,10 +301,16 @@ __all__ = [
     "OWNED_TABLES",
     "SCOPE_KEY",
     "ProjectScopeError",
+    "ProjectSessions",
     "Scope",
+    "current_scope",
     "ensure_project",
+    "enter",
+    "find_project",
+    "project_ids",
     "project_of",
     "scope_of",
     "scoped",
     "scoped_sessions",
+    "using",
 ]

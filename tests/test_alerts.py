@@ -246,6 +246,7 @@ def test_one_firing_alert_per_monitor(sessions: sessionmaker[Session]) -> None:
     ]
     body = json.loads(rows[0].body)
     assert body["type"] == "alert.firing"
+    assert body["project"] == "default"
     assert body["alert"]["monitor"] == "quality"
     assert body["alert"]["details"] == {"z": -4.2}
     assert body["alert"]["opened_at"] == "2026-12-14T09:00:00Z"

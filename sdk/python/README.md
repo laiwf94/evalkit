@@ -49,8 +49,9 @@ Without `configure`, the standard variables are read on first use:
 `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_SERVICE_NAME`,
 `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER` with
 `OTEL_TRACES_SAMPLER_ARG`, and `OTEL_BSP_*`. You can also set
-`EVALKIT_TRACE_TOKEN`, and `EVALKIT_TRACE_CAPTURE_CONTENT=false` keeps prompts
-and completions out of spans. With no endpoint, tracing is off and adds well
+`EVALKIT_TRACE_TOKEN`, `EVALKIT_PROJECT` (the evalkit project to store spans
+in; `configure(project=...)` does the same), and
+`EVALKIT_TRACE_CAPTURE_CONTENT=false` keeps prompts and completions out of spans. With no endpoint, tracing is off and adds well
 under a microsecond per span.
 
 Requires Python 3.12 or later. MIT licensed.

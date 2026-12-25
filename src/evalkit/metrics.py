@@ -132,19 +132,19 @@ DRIFT_WINDOWS = Counter(
     "evalkit_drift_windows_total",
     "Windows a drift monitor has processed, by the detector's state after each: learning, ok, "
     "alarm or skipped (too few samples).",
-    ["monitor", "status"],
+    ["project", "monitor", "status"],
     registry=REGISTRY,
 )
 DRIFT_CUSUM = Gauge(
     "evalkit_drift_cusum",
     "A drift monitor's one-sided CUSUM statistics after its latest window (side: hi or lo).",
-    ["monitor", "side"],
+    ["project", "monitor", "side"],
     registry=REGISTRY,
 )
 DRIFT_Z = Gauge(
     "evalkit_drift_z",
     "The standardised deviation of a drift monitor's latest window from its baseline.",
-    ["monitor"],
+    ["project", "monitor"],
     registry=REGISTRY,
 )
 ALERTS = Counter(

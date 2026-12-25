@@ -28,6 +28,10 @@ forgotten.
   ``*`` for a period. They are checked when a delivery is due, not when the
   alert is raised: a silenced notification is recorded as ``silenced`` and not
   sent, and the alert itself still fires and resolves.
+* **Projects.** Alerts, deliveries and silences belong to a project
+  (``evalkit.db.scoped``); a silence quiets its own project's alerts alone, and
+  the notification body names the project. A dispatcher in a worker claims due
+  deliveries of every project and records each result in its own project.
 * **Safety.** Webhook URLs come from operator configuration, and each attempt
   goes through the same checks as HTTP targets (``evalkit.targets.http``):
   public addresses only unless ``allow_private``, the checked address pinned
@@ -59,6 +63,7 @@ from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from evalkit import metrics
 from evalkit.db.models import Alert, AlertDelivery, AlertSilence, as_utc
+from evalkit.db.scoped import project_of, using
 from evalkit.ratelimit import parse_retry_after
 from evalkit.targets.base import TargetError
 from evalkit.targets.http import HEADER_NAME, Resolver, pinned_address, system_resolver
@@ -237,9 +242,9 @@ def alert_record(alert: Alert) -> dict[str, Any]:
     }
 
 
-def _body(event: Event, alert: Alert) -> str:
+def _body(event: Event, alert: Alert, project: str) -> str:
     return json.dumps(
-        {"type": event, "alert": alert_record(alert)},
+        {"type": event, "project": project, "alert": alert_record(alert)},
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,
@@ -250,7 +255,7 @@ def _body(event: Event, alert: Alert) -> str:
 def _outbox(
     session: Session, alert: Alert, event: Event, webhooks: Iterable[str], now: datetime
 ) -> list[AlertDelivery]:
-    body = _body(event, alert)
+    body = _body(event, alert, project_of(session))
     rows = [
         AlertDelivery(
             id=new_id(),
@@ -409,13 +414,16 @@ class Claimed:
     body: str
     attempts: int
     fence: int
+    project_id: str
 
 
 def claim_deliveries(
     session: Session, owner: str, limit: int, *, ttl: timedelta, now: datetime
 ) -> list[Claimed]:
     """Claim up to ``limit`` due deliveries, oldest first, skipping any that
-    must wait for an earlier event of their alert. The caller commits."""
+    must wait for an earlier event of their alert: of the session's project, or
+    of every project with a session scoped to ``ALL_PROJECTS``. The caller
+    commits."""
     if limit < 1:
         return []
     earlier = aliased(AlertDelivery)
@@ -459,6 +467,7 @@ def claim_deliveries(
             AlertDelivery.attempts,
             AlertDelivery.fence,
             AlertDelivery.next_at,
+            AlertDelivery.project_id,
         )
         .execution_options(synchronize_session=False)
     ).all()
@@ -470,7 +479,15 @@ def claim_deliveries(
     ordered = sorted(rows, key=lambda r: (as_utc(r.next_at), r.id))
     return [
         Claimed(
-            r.id, r.alert_id, monitors[r.alert_id], r.webhook, r.event, r.body, r.attempts, r.fence
+            r.id,
+            r.alert_id,
+            monitors[r.alert_id],
+            r.webhook,
+            r.event,
+            r.body,
+            r.attempts,
+            r.fence,
+            r.project_id,
         )
         for r in ordered
     ]
@@ -681,7 +698,15 @@ class Dispatcher:
         if webhook is None:
             await self._finish(c, "failed", error=f"webhook {c.webhook!r} is not configured")
             return
-        quiet = next((s for s in silences if silence_matches(s.pattern, c.monitor)), None)
+        # A silence quiets its own project's alerts only.
+        quiet = next(
+            (
+                s
+                for s in silences
+                if s.project_id == c.project_id and silence_matches(s.pattern, c.monitor)
+            ),
+            None,
+        )
         if quiet is not None:
             await self._finish(c, "silenced", error=f"silence {quiet.id}")
             return
@@ -719,7 +744,7 @@ class Dispatcher:
         next_at: datetime | None = None,
     ) -> None:
         def write() -> bool:
-            with self.sessions() as session:
+            with using(c.project_id), self.sessions() as session:
                 kept = finish_delivery(
                     session,
                     self.owner,

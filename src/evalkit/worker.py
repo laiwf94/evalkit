@@ -33,6 +33,11 @@ Given a ``DriftWatcher`` it processes closed windows of the drift monitors of
 ``EVALKIT_DRIFT_FILE`` (``evalkit.drift``), and given a ``Dispatcher`` it sends
 due alert notifications to their webhooks (``evalkit.alerts``).
 
+A worker serves every project. It finds work (the queue, slots, sweeps) in
+sessions scoped to ``ALL_PROJECTS`` and executes each run inside
+``using(<the run's project>)``, so every session the runner opens for it reads
+and writes that project alone (``evalkit.db.scoped``).
+
 A worker started inside the API process (``EVALKIT_MAX_ACTIVE_RUNS`` slots) is
 the same class, so a single ``evalkit serve`` still executes what it accepts.
 """
@@ -51,6 +56,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from evalkit import cache, metrics, runqueue
 from evalkit.alerts import Dispatcher
 from evalkit.db.models import utcnow
+from evalkit.db.scoped import ALL_PROJECTS, using
 from evalkit.drift import DriftWatcher
 from evalkit.logs import log_context
 from evalkit.online import OnlineScorer
@@ -131,6 +137,12 @@ class Worker:
 
     async def serve(self, stop: asyncio.Event) -> None:
         """Execute queued runs until ``stop`` is set, then drain."""
+        # Everything started from here inherits the scope; each run's task
+        # narrows it to the run's project.
+        with using(ALL_PROJECTS):
+            await self._serve(stop)
+
+    async def _serve(self, stop: asyncio.Event) -> None:
         background = [
             asyncio.create_task(self._heartbeat(), name="worker-heartbeat"),
             asyncio.create_task(self._drain_when(stop), name="worker-drain"),
@@ -167,10 +179,11 @@ class Worker:
             slot = await asyncio.to_thread(self._take_slot, set(self._tasks))
             if slot is None:
                 return
-            self._start(slot.run_id)
+            self._start(slot)
 
-    def _start(self, run_id: str) -> None:
-        task = asyncio.create_task(self._execute(run_id), name=f"run-{run_id}")
+    def _start(self, slot: runqueue.Slot) -> None:
+        run_id = slot.run_id
+        task = asyncio.create_task(self._execute(slot), name=f"run-{run_id}")
         self._tasks[run_id] = task
         metrics.WORKER_RUNS.set(len(self._tasks))
 
@@ -181,8 +194,9 @@ class Worker:
 
         task.add_done_callback(finished)
 
-    async def _execute(self, run_id: str) -> None:
-        with log_context(run_id=run_id):
+    async def _execute(self, slot: runqueue.Slot) -> None:
+        run_id = slot.run_id
+        with using(slot.project_id), log_context(run_id=run_id, project=slot.project_id):
             try:
                 report = await self.runner.execute(run_id)
                 log.info("left the run", extra={"status": report.status})

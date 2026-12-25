@@ -59,6 +59,12 @@ alert with its notifications are written in one transaction that checks the
 fence, so each window is processed once and an alarm raises one alert however
 many workers run. Windows with fewer than ``min_samples`` are recorded as
 skipped and change nothing.
+
+**Projects.** Every monitor runs separately in each project
+(``evalkit.db.scoped``): its state, windows and alerts belong to the project,
+and it reads that project's scores and spans alone. A worker serves every
+project that has stored spans; each project's monitors run inside
+``using(<project>)``.
 """
 
 from __future__ import annotations
@@ -86,8 +92,16 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from evalkit import alerts, metrics
 from evalkit.alerts import DeliveryPolicy, Webhook
-from evalkit.db.models import Alert, DriftMonitor, DriftWindow, OnlineScore, TraceSpan, as_utc
-from evalkit.db.scoped import project_of
+from evalkit.db.models import (
+    Alert,
+    DriftMonitor,
+    DriftWindow,
+    OnlineScore,
+    Project,
+    TraceSpan,
+    as_utc,
+)
+from evalkit.db.scoped import ALL_PROJECTS, current_scope, project_of, using
 from evalkit.embeddings import Embedder, EmbeddingStore, Vector, pack, unpack
 from evalkit.online import NAME_PATTERN, SpanFilter
 from evalkit.providers.base import ProviderError
@@ -506,6 +520,7 @@ class Lease:
     fence: int
     state: DetectorState
     next_start: datetime
+    project: str
     # The settings changed since the monitor's state was written.
     reconfigured: bool = False
 
@@ -527,7 +542,8 @@ def claim_monitor(
 ) -> Lease | None:
     """Take the monitor's lease if it is free or expired. A monitor seen for the
     first time, or whose settings changed, starts learning at ``first_start``.
-    The caller commits."""
+    The session must be scoped to one project. The caller commits."""
+    project = project_of(session)
     session.execute(
         _insert(session)(DriftMonitor)
         .values(
@@ -581,10 +597,10 @@ def claim_monitor(
             )
             .execution_options(synchronize_session=False)
         )
-        return Lease(name, row.fence, DetectorState(), first_start, reconfigured=True)
+        return Lease(name, row.fence, DetectorState(), first_start, project, reconfigured=True)
     status: Status = row.status
     state = DetectorState(status, row.cusum_hi, row.cusum_lo, row.clear_windows)
-    return Lease(name, row.fence, state, as_utc(row.next_start))
+    return Lease(name, row.fence, state, as_utc(row.next_start), project)
 
 
 def release_monitor(session: Session, lease: Lease, owner: str) -> None:
@@ -821,12 +837,39 @@ class DriftWatcher:
                 await asyncio.wait_for(stop.wait(), self.config.check_seconds)
 
     async def run_once(self) -> dict[str, int]:
-        """Process the closed windows of every monitor this process can lease.
-        Returns the windows processed per monitor."""
-        done: dict[str, int] = {}
-        for m in self.config.monitors:
-            done[m.name] = await self.check(m)
+        """Process the closed windows of every monitor this process can lease:
+        in every project with stored spans or online scores when the work is
+        scoped to ``ALL_PROJECTS`` (a worker), else in the session's project.
+        Each project's monitors run inside ``using(<project>)``, so a monitor
+        sees and alerts on its own project's traffic alone. Returns the windows
+        processed per monitor, summed over projects."""
+        done: dict[str, int] = {m.name: 0 for m in self.config.monitors}
+        scope = current_scope()
+        if scope is ALL_PROJECTS:
+            projects = await asyncio.to_thread(self._projects_with_traffic)
+        else:
+            projects = [await asyncio.to_thread(self._own_project)]
+        for project in projects:
+            with using(project):
+                for m in self.config.monitors:
+                    done[m.name] += await self.check(m)
         return done
+
+    def _projects_with_traffic(self) -> list[str]:
+        """Projects with stored spans or online scores: the ones a monitor can
+        observe. Both tables lead their keys with the project, so each test
+        is one index probe per project."""
+        with self.sessions() as session:
+            spans = select(TraceSpan.span_id).where(TraceSpan.project_id == Project.id)
+            scores = select(OnlineScore.span_id).where(OnlineScore.project_id == Project.id)
+            query = (
+                select(Project.id).where(or_(spans.exists(), scores.exists())).order_by(Project.id)
+            )
+            return list(session.scalars(query))
+
+    def _own_project(self) -> str:
+        with self.sessions() as session:
+            return project_of(session)
 
     async def check(self, monitor: ScoreMonitor | InputMonitor) -> int:
         lease = await asyncio.to_thread(self._claim, monitor)
@@ -976,11 +1019,12 @@ class DriftWatcher:
                         now=now,
                     )
             session.commit()
-        metrics.DRIFT_WINDOWS.labels(monitor.name, outcome.window["status"]).inc()
-        metrics.DRIFT_CUSUM.labels(monitor.name, "hi").set(new.hi)
-        metrics.DRIFT_CUSUM.labels(monitor.name, "lo").set(new.lo)
+        project = lease.project
+        metrics.DRIFT_WINDOWS.labels(project, monitor.name, outcome.window["status"]).inc()
+        metrics.DRIFT_CUSUM.labels(project, monitor.name, "hi").set(new.hi)
+        metrics.DRIFT_CUSUM.labels(project, monitor.name, "lo").set(new.lo)
         if outcome.window["z"] is not None:
-            metrics.DRIFT_Z.labels(monitor.name).set(outcome.window["z"])
+            metrics.DRIFT_Z.labels(project, monitor.name).set(outcome.window["z"])
         if outcome.event == "fire":
             log.warning(
                 "drift alert raised", extra={"monitor": monitor.name, "summary": outcome.summary}

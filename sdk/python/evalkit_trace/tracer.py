@@ -40,6 +40,8 @@ from evalkit_trace.spans import KINDS, AnySpan, Limits, NonRecordingSpan, Span, 
 log = logging.getLogger("evalkit_trace")
 
 VERSION = "0.1.0"
+# The header that chooses the evalkit project spans are stored in.
+PROJECT_HEADER = "Evalkit-Project"
 _RANDOM_BITS = 56
 _TRACEPARENT = re.compile(r"^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(-.*)?$")
 
@@ -621,6 +623,7 @@ def configure(
     endpoint: str | None = None,
     *,
     token: str | None = None,
+    project: str | None = None,
     headers: Mapping[str, str] | None = None,
     exporter: Exporter | None = None,
     env: Mapping[str, str] | None = None,
@@ -630,8 +633,9 @@ def configure(
 
     Anything not given comes from the environment (``env``, by default
     ``os.environ``) as ``from_env`` reads it. ``endpoint`` is the full traces
-    URL (``https://evalkit.example/v1/traces``) and ``token`` an evalkit API
-    token; ``options`` are ``Tracer`` arguments (``service_name``,
+    URL (``https://evalkit.example/v1/traces``), ``token`` an evalkit API
+    token and ``project`` the slug of the evalkit project to store spans in;
+    ``options`` are ``Tracer`` arguments (``service_name``,
     ``sample_rate``, ``capture_content``, ``max_queue``, ``max_batch``,
     ``delay``, ``resource_attributes``).
     """
@@ -641,6 +645,8 @@ def configure(
         sent.update(headers or {})
         if token:
             sent["Authorization"] = f"Bearer {token}"
+        if project:
+            sent[PROJECT_HEADER] = project
         exporter = OtlpHttpExporter(endpoint, headers=sent, timeout=_timeout(environ))
     tracer = from_env(environ, exporter=exporter, **options)
     with _global_lock:
@@ -664,7 +670,8 @@ def from_env(env: Mapping[str, str], *, exporter: Exporter | None = None, **opti
       neither, and no exporter given, the tracer is off.
     * ``OTEL_EXPORTER_OTLP_TRACES_HEADERS`` / ``OTEL_EXPORTER_OTLP_HEADERS``
       (``key=value,...``, values URL-encoded); ``EVALKIT_TRACE_TOKEN`` adds
-      ``Authorization: Bearer``.
+      ``Authorization: Bearer`` and ``EVALKIT_PROJECT`` the ``Evalkit-Project``
+      header, which chooses the evalkit project the spans are stored in.
     * ``OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`` / ``OTEL_EXPORTER_OTLP_TIMEOUT`` (ms).
     * ``OTEL_SERVICE_NAME`` and ``OTEL_RESOURCE_ATTRIBUTES``.
     * ``OTEL_TRACES_SAMPLER`` (``always_on``, ``always_off``,
@@ -724,6 +731,8 @@ def _env_headers(env: Mapping[str, str]) -> dict[str, str]:
     )
     if env.get("EVALKIT_TRACE_TOKEN"):
         headers["Authorization"] = f"Bearer {env['EVALKIT_TRACE_TOKEN']}"
+    if env.get("EVALKIT_PROJECT", "").strip():
+        headers[PROJECT_HEADER] = env["EVALKIT_PROJECT"].strip()
     return headers
 
 

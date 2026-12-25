@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from evalkit import blobs, metrics
 from evalkit.datasets import canonical_json, sha256_hex
 from evalkit.db.models import CachedEmbedding, CachedResponse, utcnow
+from evalkit.db.scoped import ALL_PROJECTS, using
 from evalkit.targets.base import Usage
 
 log = logging.getLogger(__name__)
@@ -385,7 +386,12 @@ def maintain(
     """Sweep the cache (and, given ``max_age``, the embedding cache), then
     collect unreferenced blobs. On PostgreSQL this
     takes an advisory lock first and does nothing (``skipped``) if another
-    process is already maintaining the cache."""
+    process is already maintaining the cache.
+
+    It works across every project, whichever project the caller is in: the
+    size bound is the operator's, and a blob may be referred to from any
+    project, so collecting with one project's view would remove blobs that
+    another project still uses."""
     engine = sessions.kw["bind"]
     postgres = engine.dialect.name == "postgresql"
     with engine.connect() as lock:
@@ -394,7 +400,7 @@ def maintain(
         ):
             return Maintenance(SweepReport(dry_run=dry_run), None, skipped=True)
         try:
-            with sessions() as session:
+            with using(ALL_PROJECTS), sessions() as session:
                 report = sweep(
                     session, max_age=max_age, max_bytes=max_bytes, now=now, dry_run=dry_run
                 )

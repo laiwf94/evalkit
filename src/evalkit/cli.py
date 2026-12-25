@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import signal
 import sys
@@ -97,7 +98,7 @@ from evalkit.datasets import (
     to_jsonl,
 )
 from evalkit.db import make_engine, make_session_factory, upgrade
-from evalkit.db.models import Matrix, Run, utcnow
+from evalkit.db.models import DEFAULT_PROJECT, Matrix, Run, utcnow
 from evalkit.embeddings import EmbeddingStore
 from evalkit.errors import (
     ConflictError,
@@ -127,6 +128,8 @@ from evalkit.logs import configure_logging, scrubber
 from evalkit.matrix import child_runs, resolve_matrix
 from evalkit.online import OnlineScorer
 from evalkit.power import DEFAULT_POWER, DEFAULT_SIMULATIONS, MetricPlan, parse_effects
+from evalkit.projects import ProjectInfo, create_project, list_projects
+from evalkit.projects import resolve as resolve_project
 from evalkit.promote import PromoteSpec, PromotionReport, preview, promote
 from evalkit.prompts import (
     LabelMove,
@@ -231,13 +234,15 @@ class CliError(Exception):
 class App:
     """Settings, database and on-demand provider clients for one command."""
 
-    def __init__(self, settings: Settings, out: TextIO) -> None:
+    def __init__(self, settings: Settings, out: TextIO, project: str = DEFAULT_PROJECT) -> None:
         self.settings = settings
         self.out = out
         self.engine = make_engine(settings.database_url)
         if make_url(settings.database_url).get_backend_name() == "sqlite":
             upgrade(self.engine)
-        self.sessions: sessionmaker[Session] = make_session_factory(self.engine)
+        # The command's project: every session it opens reads and writes it.
+        self.project = project
+        self.sessions: sessionmaker[Session] = make_session_factory(self.engine, project)
         self._claude: ClaudeClient | None = None
         self._providers: ProviderRegistry | None = None
 
@@ -258,6 +263,19 @@ class App:
                 self.settings.price_book().table(ANTHROPIC), self.settings.anthropic_api_key
             )
         return self._claude
+
+    def use_project(self, ref: str) -> str:
+        """Work in the project whose id or slug is ``ref`` from now on."""
+        with self.sessions() as session:
+            try:
+                project = resolve_project(session, ref)
+            except NotFoundError:
+                raise CliError(
+                    f"project {ref} not found (evalkit project list shows them)", EXIT_INPUT
+                ) from None
+        self.project = project
+        self.sessions = make_session_factory(self.engine, project)
+        return project
 
     def runner(self, *, allow_import_paths: bool = True) -> Runner:
         return Runner(
@@ -1516,6 +1534,34 @@ def _read_text(path: Path) -> str:
         raise CliError(f"{path} is not UTF-8", EXIT_INPUT) from None
 
 
+def chosen_project(args: argparse.Namespace) -> str:
+    """``--project``, else ``EVALKIT_PROJECT``, else the default project."""
+    chosen = getattr(args, "project", None) or os.environ.get("EVALKIT_PROJECT", "")
+    return chosen.strip() or DEFAULT_PROJECT
+
+
+async def cmd_project(args: argparse.Namespace, app: App) -> int:
+    """``evalkit project create|list``."""
+    if args.project_command == "create":
+        with app.sessions() as session:
+            created = create_project(session, args.slug, args.name)
+            session.commit()
+        _emit(app.out, created, args.json, lambda p: f"created project {p.slug} ({p.name})\n")
+        return EXIT_OK
+    with app.sessions() as session:
+        projects = list_projects(session)
+    _emit(app.out, projects, args.json, _format_projects)
+    return EXIT_OK
+
+
+def _format_projects(projects: list[ProjectInfo]) -> str:
+    lines = [f"{'slug':<34}{'created':<22}name"]
+    lines += [
+        f"{p.slug:<34}{p.created_at.strftime('%Y-%m-%d %H:%M UTC'):<22}{p.name}" for p in projects
+    ]
+    return "\n".join(lines) + "\n"
+
+
 async def cmd_db(args: argparse.Namespace, app: App) -> int:
     upgrade(app.engine)
     app.out.write("database is at the latest schema\n")
@@ -1931,6 +1977,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="evalkit", description=__doc__.splitlines()[0])
     parser.add_argument("--version", action="version", version=f"evalkit {__version__}")
     parser.add_argument("--database-url", help="overrides EVALKIT_DATABASE_URL")
+    parser.add_argument(
+        "--project",
+        help="the project to work in, by slug or id (default: EVALKIT_PROJECT, else default)",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="log progress to stderr")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -2626,7 +2676,20 @@ def _add_drift_commands(sub: Any) -> None:
     alerts_cmd.set_defaults(handler=cmd_alerts)
 
 
+def _add_project_commands(sub: Any) -> None:
+    proj = sub.add_parser("project", help="create and list projects")
+    proj_sub = proj.add_subparsers(dest="project_command", required=True)
+    create = proj_sub.add_parser("create", help="create a project")
+    create.add_argument("slug", help="1 to 32 lowercase letters, digits and inner hyphens")
+    create.add_argument("--name", default="", help="a display name (default: the slug)")
+    create.add_argument("--json", action="store_true", help="print JSON instead of text")
+    listing = proj_sub.add_parser("list", help="every project")
+    listing.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    proj.set_defaults(handler=cmd_project)
+
+
 def _add_maintenance_commands(sub: Any) -> None:
+    _add_project_commands(sub)
     ds = sub.add_parser("dataset", help="import, edit, diff, log, export or list datasets")
     ds_sub = ds.add_subparsers(dest="dataset_command", required=True)
     imp = ds_sub.add_parser("import")
@@ -2740,6 +2803,10 @@ async def _dispatch(args: argparse.Namespace, settings: Settings, out: TextIO) -
     app = App(settings, out)
     handler: Callable[[argparse.Namespace, App], Any] = args.handler
     try:
+        # A worker serves every project, and the database and project commands
+        # work outside any; every other command works in one.
+        if args.command not in ("db", "project", "worker"):
+            app.use_project(chosen_project(args))
         code: int = await handler(args, app)
         return code
     finally:

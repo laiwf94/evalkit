@@ -674,3 +674,15 @@ product from week 5 (#26), production traces from week 7 (#28), and red-team sui
   so a deployment that never creates a project behaves as before. Trace
   ingestion on PostgreSQL, the one raw-SQL writer, writes the session's project
   into every copied row.
+- **Project selection**: `evalkit project create SLUG` and `evalkit project
+  list`; every other command works in `--project`, else `EVALKIT_PROJECT`, else
+  `default`. API requests choose their project with the `Evalkit-Project`
+  header (404 for an unknown project), and `GET /v1/projects` lists them. The
+  tracing SDK sends `EVALKIT_PROJECT` or `configure(project=...)` as that
+  header. Sessions take their project from `using(project)`, which tasks and
+  threads inherit; the API server's sessions refuse to open outside a project.
+  Workers serve every project: queued runs execute in their own project, online
+  scoring claims spans of every project and spends each project's own budget,
+  drift monitors run per project, silences quiet only their project's alerts,
+  and alert notifications name their project. Drift metrics gain a `project`
+  label. Cache sweeps and blob collection always cover every project.

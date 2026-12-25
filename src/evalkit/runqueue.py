@@ -30,12 +30,17 @@ On PostgreSQL every change a worker should react to sends a NOTIFY on
 ``evalkit_runs`` in the same transaction (delivered on commit), with the payload
 ``queued:<run id>``, ``cancel:<run id>`` or ``slot:<run id>``. Workers also poll,
 so a lost notification only delays work by one poll interval.
+
+The queue is shared by every project. A worker reads it with a session scoped
+to ``ALL_PROJECTS`` (``evalkit.db.scoped``), the slot it takes names the run's
+project, and the worker executes the run in that project.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import (
     ColumnElement,
@@ -71,6 +76,7 @@ class Slot:
 
     run_id: str
     priority: int
+    project_id: str
 
 
 def notify(session: Session, event: str, run_id: str) -> None:
@@ -176,7 +182,7 @@ def take_slot(
         or_(CaseLease.owner.is_(None), CaseLease.expires_at < now),
     )
     query = (
-        select(Run.id, Run.priority, Run.max_workers)
+        select(Run.id, Run.priority, Run.max_workers, Run.project_id)
         .where(
             Run.status.in_(JOINABLE),
             Run.queued_at.is_not(None),
@@ -189,20 +195,14 @@ def take_slot(
     candidates = [row for row in session.execute(query) if row.id not in busy]
     session.rollback()
     for row in candidates[:CANDIDATES]:
-        if _try_slot(session, row.id, row.max_workers, worker_id, ttl=ttl, now=now):
-            return Slot(row.id, row.priority)
+        if _try_slot(session, row, worker_id, ttl=ttl, now=now):
+            return Slot(row.id, row.priority, row.project_id)
     return None
 
 
-def _try_slot(
-    session: Session,
-    run_id: str,
-    max_workers: int | None,
-    worker_id: str,
-    *,
-    ttl: timedelta,
-    now: datetime,
-) -> bool:
+def _try_slot(session: Session, run: Any, worker_id: str, *, ttl: timedelta, now: datetime) -> bool:
+    run_id: str = run.id
+    max_workers: int | None = run.max_workers
     locked = session.execute(
         update(Run)
         .where(Run.id == run_id, Run.status.in_(JOINABLE))
@@ -227,7 +227,12 @@ def _try_slot(
             return False
     session.execute(
         insert(RunWorker).values(
-            run_id=run_id, worker_id=worker_id, joined_at=now, expires_at=now + ttl
+            # Named, so that a worker serving every project can write it.
+            project_id=run.project_id,
+            run_id=run_id,
+            worker_id=worker_id,
+            joined_at=now,
+            expires_at=now + ttl,
         )
     )
     session.commit()

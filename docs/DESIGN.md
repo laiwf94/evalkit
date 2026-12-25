@@ -3252,10 +3252,54 @@ for operator processes that work across projects: it reads every project and
 can write only rows whose project is set. A project's id is a bound parameter
 of the criteria, so a statement compiles and caches once for every project.
 
-`make_session_factory` gives sessions of the default project unless it is
-given another. A deployment that has never created a project behaves exactly
-as before. Choosing the project from the caller's credentials comes with
-users and API keys.
+**Choosing the project.** evalkit's long-lived objects (the runner, the
+worker, the trace ingestor, the online scorer, the drift watcher) are built
+once and serve every project, so the project cannot be fixed when their
+session factory is made. Instead `make_session_factory` returns a
+`ProjectSessions`, whose sessions take their project from a context variable
+that `using(project)` sets for a block. asyncio tasks and `asyncio.to_thread`
+copy context variables when they start, so everything a request or a run
+starts (its case tasks, its writer, the threads its database work runs in)
+inherits the project without any function passing it along. Outside any
+`using` block a session gets the factory's default: `default` for the CLI and
+library callers, and nothing for the API server, whose factory refuses a
+session opened outside a project. A code path that forgot to choose one fails
+on its first query instead of quietly writing into some project.
+
+The alternative, passing the project to every function that opens a session,
+would touch most of the runner and every loop, and a missed call would still
+open a session of the wrong project. A context variable puts the choice where
+the work starts: one place per entry point.
+
+- **API.** A router dependency reads `Evalkit-Project` (slug or id; `default`
+  when absent), resolves it once per process (projects are never renamed or
+  removed, so hits are cached), and sets the context variable in the request's
+  own task, just before the handler runs. An unknown project is 404. API keys
+  will carry the project once they exist; the header is the interim.
+- **CLI.** `--project`, else `EVALKIT_PROJECT`, else `default`, resolved before
+  the command runs and fixed as the default of the command's factory.
+- **Worker loops.** A worker runs inside `using(ALL_PROJECTS)`. It finds work
+  across projects and narrows the scope for each item. A slot it takes on a
+  queued run names the run's project, and the run executes inside
+  `using(<project>)`. Online scoring claims spans of every project in one
+  statement (the claim key leads with the project) and scores each in its own
+  project, so the span is read, the budget reserved and the score written
+  there. The drift watcher runs each monitor once per project that has spans
+  or online scores, inside that project, so a monitor's windows, state and
+  alerts are the project's own. The alert dispatcher claims due deliveries of
+  every project, applies only silences of the delivery's project, and records
+  each result in it. A webhook body names its project.
+- **Cache maintenance** always runs across projects, whoever calls it: the size
+  bound is the operator's, and a blob may be referred to from several
+  projects, so collecting blobs with one project's view could remove one that
+  another project still uses.
+
+The cost of one more process-wide mechanism is that a long-lived object
+must not cache a session across projects, and none does: every method opens
+its own session. Until project-scoped cache keys arrive with the audit log, a
+response cached in one project is not found from another (lookups are
+scoped), and the colliding insert does nothing, so the second project pays
+for its own copy. No project can read another's cached output.
 
 The schema change is an expand and a contract, so the code that ran before
 it keeps working between the two steps:

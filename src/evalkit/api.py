@@ -11,6 +11,12 @@ invalid_argument 400, unauthenticated 401, not_found 404, conflict 409,
 failed_precondition 412, payload_too_large 413, unsupported_media_type 415,
 internal 500, unavailable 503.
 
+Every ``/v1`` request works in one project (``evalkit.db.scoped``), named by
+slug or id in the ``Evalkit-Project`` header (the ``default`` project when it
+is absent; an unknown project is ``not_found``). Ids of another project's
+datasets, runs, prompts and queues are simply not found. API keys will carry
+the project once they exist; until then the header chooses it.
+
 ``POST /v1/traces`` is an OTLP/HTTP trace receiver for JSON bodies
 (``evalkit.otlp``, ``evalkit.traces``); point an OpenTelemetry exporter's
 traces endpoint at it with the same bearer token.
@@ -36,7 +42,7 @@ import uuid
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Annotated, Any, Literal, cast
 
@@ -87,6 +93,7 @@ from evalkit.datasets import (
 )
 from evalkit.db import make_engine, make_session_factory, upgrade
 from evalkit.db.models import (
+    DEFAULT_PROJECT,
     Dataset,
     Result,
     ResultStage,
@@ -96,6 +103,7 @@ from evalkit.db.models import (
     as_utc,
     utcnow,
 )
+from evalkit.db.scoped import ALL_PROJECTS, enter, using
 from evalkit.drift import DriftWatcher
 from evalkit.errors import EvalkitError, InvalidInputError, NotFoundError
 from evalkit.frontier import matrix_report
@@ -111,6 +119,8 @@ from evalkit.logs import configure_logging, log_context, scrubber
 from evalkit.online import OnlineScorer
 from evalkit.otlp import OtlpError, parse_export
 from evalkit.power import DEFAULT_POWER, DEFAULT_SIMULATIONS
+from evalkit.projects import list_projects
+from evalkit.projects import resolve as resolve_project
 from evalkit.promote import PromoteSpec, PromotionReport, preview, promote
 from evalkit.prompts import (
     Resolved,
@@ -296,6 +306,9 @@ class Services:
     runner: Runner
     worker: Worker | None
     traces: Ingestor
+    # Project slugs and ids already resolved to ids. Projects are never renamed
+    # or removed, so an entry stays true; only hits are kept.
+    project_ids: dict[str, str] = field(default_factory=dict)
 
     def wake(self) -> None:
         if self.worker is not None:
@@ -320,8 +333,36 @@ async def authenticate(svc: Annotated[Services, Depends(services)], request: Req
         raise _UnauthenticatedError
 
 
+PROJECT_HEADER = "evalkit-project"
+MAX_PROJECT_REFS = 4096
+
+
+async def choose_project(svc: Annotated[Services, Depends(services)], request: Request) -> str:
+    """Resolve the request's project and choose it for the handler: every
+    session opened while handling the request is scoped to it."""
+    ref = request.headers.get(PROJECT_HEADER, "").strip() or DEFAULT_PROJECT
+    project = svc.project_ids.get(ref)
+    if project is None:
+        if len(ref) > 64:
+            raise InvalidInputError("the Evalkit-Project header names a project by slug or id")
+
+        def find() -> str:
+            with using(ALL_PROJECTS), svc.sessions() as session:
+                return resolve_project(session, ref)
+
+        project = await asyncio.to_thread(find)
+        if len(svc.project_ids) >= MAX_PROJECT_REFS:
+            svc.project_ids.clear()
+        svc.project_ids[ref] = project
+    # The dependency runs in the request's own task, just before the handler,
+    # so the choice reaches the handler and every task and thread it starts.
+    enter(project)
+    request.state.project = project
+    return project
+
+
 Svc = Annotated[Services, Depends(services)]
-router = APIRouter(prefix="/v1", dependencies=[Depends(authenticate)])
+router = APIRouter(prefix="/v1", dependencies=[Depends(authenticate), Depends(choose_project)])
 
 
 def _in_session[T](svc: Services, fn: Callable[[Session], T]) -> Awaitable[T]:
@@ -330,6 +371,16 @@ def _in_session[T](svc: Services, fn: Callable[[Session], T]) -> Awaitable[T]:
             return fn(session)
 
     return asyncio.to_thread(call)
+
+
+@router.get("/projects")
+async def get_projects(svc: Svc, request: Request) -> dict[str, Any]:
+    """Every project, and the one this request works in."""
+    projects = await _in_session(svc, list_projects)
+    return {
+        "project": request.state.project,
+        "projects": [asdict(p) | {"created_at": _iso(p.created_at)} for p in projects],
+    }
 
 
 @router.post("/datasets/{name}", status_code=201)
@@ -1169,7 +1220,7 @@ def _turn_json(t: ResultTurn) -> dict[str, Any]:
 
 async def healthz(svc: Svc) -> JSONResponse:
     def ping() -> None:
-        with svc.sessions() as session:
+        with using(ALL_PROJECTS), svc.sessions() as session:
             session.execute(text("SELECT 1"))
 
     try:
@@ -1256,7 +1307,7 @@ def create_app(
     claude: ClaudeClient | None = None,
 ) -> FastAPI:
     if sessions is None:
-        sessions = make_session_factory(make_engine(settings.database_url))
+        sessions = make_session_factory(make_engine(settings.database_url), None)
     book = settings.price_book()
     claude_client = claude or ClaudeClient(book.table(ANTHROPIC), settings.anthropic_api_key)
     providers = ProviderRegistry(settings.provider_configs(), book, claude=claude_client)
@@ -1328,7 +1379,9 @@ def build(settings: Settings) -> tuple[ASGIApp, Engine]:
         raise ConfigError("refusing to listen on a non-loopback address without EVALKIT_API_TOKENS")
     engine = make_engine(settings.database_url)
     upgrade(engine)
-    app = create_app(settings, sessions=make_session_factory(engine))
+    # No default project: a session opened outside a request's project (or a
+    # worker's explicit scope) is refused rather than written into one.
+    app = create_app(settings, sessions=make_session_factory(engine, None))
     return BodyLimit(app, settings.max_body_bytes), engine
 
 
