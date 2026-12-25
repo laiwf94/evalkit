@@ -79,8 +79,14 @@ prompts         name unique; description
 prompt_versions (prompt_id, version) unique, (prompt_id, content_hash) unique;
                 system, template, note; inserted, never updated
 prompt_labels   (prompt_id, label) key; the version it points at, updated_at
-projects        slug unique; name. Every other table but rate_limits has a
-                required project_id (see [Projects](#projects))
+projects        slug unique; name. Every other table but rate_limits and users
+                has a required project_id (see [Projects](#projects))
+users           a person (email unique) or a service account ((project, name)
+                unique); created_at, disabled_at. Never deleted
+memberships     (project_id, user_id) key; role
+api_keys        id (the public part of the token) key; user, project, name,
+                SHA-256 of the secret, optional role cap, created_by,
+                created_at, expires_at, revoked_at, last_used_at
 ```
 
 ### How a dataset is identified
@@ -3214,9 +3220,11 @@ tokens as `/v1`.
 
 ### Projects
 
-Every table but two belongs to a project (`projects`: id, slug, name). The
-exceptions are `projects` itself and `rate_limits`, because a provider's quota
-belongs to the operator's account and every project's runs draw on it. Each
+Every table but three belongs to a project (`projects`: id, slug, name). The
+exceptions are `projects` itself, `rate_limits`, because a provider's quota
+belongs to the operator's account and every project's runs draw on it, and
+`users`, because one person can belong to several projects
+([Users, roles and API keys](#users-roles-and-api-keys)). Each
 project-owned table has a `project_id` that is required and references
 `projects`, and it is the first column. Names that people choose (dataset,
 prompt and annotation queue names, the firing alert of a monitor) are unique
@@ -3274,8 +3282,9 @@ the work starts: one place per entry point.
 - **API.** A router dependency reads `Evalkit-Project` (slug or id; `default`
   when absent), resolves it once per process (projects are never renamed or
   removed, so hits are cached), and sets the context variable in the request's
-  own task, just before the handler runs. An unknown project is 404. API keys
-  will carry the project once they exist; the header is the interim.
+  own task, just before the handler runs. An unknown project is 404. An API
+  key carries its own project, so a request with a key needs no header, and a
+  header naming another project is refused with 403.
 - **CLI.** `--project`, else `EVALKIT_PROJECT`, else `default`, resolved before
   the command runs and fixed as the default of the command's factory.
 - **Worker loops.** A worker runs inside `using(ALL_PROJECTS)`. It finds work
@@ -3332,6 +3341,62 @@ would collide in the narrower keys. Both steps, the backfill of rows from
 before projects and of NULLs written in between, and the way back down are
 tested on SQLite (`tests/test_projects.py`) and on PostgreSQL 16 with
 partitioned trace tables (`tests/e2e/test_projects_postgres.py`).
+
+### Users, roles and API keys
+
+**Who is calling.** A request is made by the operator or by a user. The
+operator holds a token from `EVALKIT_API_TOKENS` (or calls a loopback server
+that has no authentication) and may do anything in any project; it is the
+role a single-team deployment has always had, and the way to bootstrap a
+project's first admin. A user is a person, named by email and shared across
+projects, or a service account, which belongs to one project and is named
+within it, for CI and scripts. A membership gives a user one role in one
+project: `viewer`, `editor` or `admin`, each granting everything the one below
+it does. Users are never deleted, so a later audit log can still say who did
+something; a disabled user's keys all stop at once.
+
+**One permission table.** `src/evalkit/authz.py` lists every route with the
+one permission it needs, and every role with the permissions it grants.
+A router dependency is the only place access is decided: it looks up the
+matched route's path template and method, and compares the permission with
+the caller's role in the request's project. Handlers do not check roles. The
+two places that look like exceptions only widen a result: listing and
+revoking keys shows or touches your own keys, or every key with `keys:admin`.
+`create_app` refuses to build an app whose routes and the table disagree in
+either direction, so a new endpoint cannot ship without a decision about who
+may call it, and a removed one cannot leave a stale grant behind. Reads that
+are POSTs (`/v1/compare`, `/v1/plan`) need only the read permission. Viewers
+may issue their own keys, since a key never carries more than its holder's
+role. `metrics:read` is granted to no role: Prometheus metrics are
+process-wide and only the operator reads them.
+
+**Keys.** A token is `ek_<id>_<secret>`: a 16-hex-digit id and 32 random
+bytes. Only the SHA-256 of the secret is stored. A slow password hash exists
+to make guessing low-entropy secrets expensive, and a 256-bit random secret
+cannot be guessed, so a fast hash keeps verification to one primary-key read
+and one hash. A miss compares against a fixed digest, so an unknown id costs
+what a wrong secret does. The id lets people name a key (to list or revoke it)
+without the secret. Every key expires, after 90 days unless issued for longer,
+and after a year at most. Each request takes the lower of the key's optional
+role cap and the user's role in the key's project at that moment, so a
+demotion takes effect on the next request, and removing a member revokes
+their keys in that project. A key's project is the request's project; a
+header naming another one is refused rather than ignored, so a misconfigured
+client fails loudly. `last_used_at` is written at most once a minute per key,
+so a busy key does not turn every request into a write.
+
+Who may issue a key for whom is the one rule outside the table: you may issue
+keys for yourself, and an admin may also issue them for the project's service
+accounts, but not for other people. An admin who could mint a key for a
+colleague could act as them. The operator may issue a key for anyone, which
+is how the first key of a new deployment is made (`evalkit key create`).
+
+**Turning authentication on.** With operator tokens set, every request must
+carry a token or a key, as before. `EVALKIT_REQUIRE_AUTH=1` does the same for
+a server that should take only users' keys. Without either, a request with no
+token acts as the operator, as a local server always has, but a key that is
+sent is still checked, so a mistyped key is a 401 rather than silently acting
+as the operator. A non-loopback address still needs one of the two.
 
 ## Third-party packages
 

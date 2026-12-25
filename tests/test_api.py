@@ -332,7 +332,7 @@ async def test_unauthenticated_mode_on_loopback(sessions: sessionmaker[Session])
 
 
 def test_build_refuses_open_network_without_tokens(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match="without EVALKIT_API_TOKENS"):
+    with pytest.raises(ConfigError, match="without authentication"):
         build(Settings(host="0.0.0.0"))
     built, engine = build(
         settings(EVALKIT_DATABASE_URL=f"sqlite:///{tmp_path / 'b.db'}", EVALKIT_HOST="0.0.0.0")

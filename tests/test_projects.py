@@ -82,7 +82,8 @@ def seed(s: Session, name: str = "d", run_id: str = "r1") -> tuple[Dataset, Run]
 
 def test_every_table_but_the_shared_ones_belongs_to_a_project() -> None:
     tables = set(Base.metadata.tables)
-    assert tables - OWNED_TABLES == {"projects", "rate_limits"}
+    # A person belongs to several projects, through a membership in each.
+    assert tables - OWNED_TABLES == {"projects", "rate_limits", "users"}
     for name in OWNED_TABLES:
         column = Base.metadata.tables[name].c.project_id
         assert not column.nullable
@@ -104,6 +105,7 @@ def test_keys_people_and_clients_choose_include_the_project() -> None:
         "online_budgets": ["project_id", "evaluator", "day"],
         "drift_monitors": ["project_id", "name"],
         "drift_windows": ["project_id", "monitor", "start"],
+        "memberships": ["project_id", "user_id"],
     }
 
 

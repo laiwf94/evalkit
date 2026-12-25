@@ -41,6 +41,27 @@ from evalkit import __version__, aggregates, blobs, cache, runqueue
 from evalkit import alerts as alerting
 from evalkit import drift as drift_mon
 from evalkit import online as online_eval
+from evalkit.accounts import (
+    DEFAULT_KEY_DAYS,
+    MAX_KEY_DAYS,
+    IssuedKey,
+    KeyInfo,
+    MemberInfo,
+    UserInfo,
+    add_person,
+    create_person,
+    create_service_account,
+    find_user,
+    issue_key,
+    list_keys,
+    list_members,
+    list_users,
+    remove_member,
+    revoke_key,
+    set_disabled,
+    set_role,
+    user_info,
+)
 from evalkit.annotation import (
     Agreement,
     Claim,
@@ -60,6 +81,7 @@ from evalkit.annotation import (
     submit,
 )
 from evalkit.api import serve
+from evalkit.authz import ROLES
 from evalkit.cache import VerdictStore
 from evalkit.clusters import (
     ClusterSpec,
@@ -1562,6 +1584,129 @@ def _format_projects(projects: list[ProjectInfo]) -> str:
     return "\n".join(lines) + "\n"
 
 
+async def cmd_user(args: argparse.Namespace, app: App) -> int:
+    """``evalkit user create|list|disable|enable``."""
+    with app.sessions() as session:
+        if args.user_command == "create":
+            created = create_person(session, args.email, args.name)
+            session.commit()
+            _emit(app.out, created, args.json, lambda u: f"created user {u.email} ({u.id})\n")
+        elif args.user_command == "list":
+            _emit(app.out, list_users(session), args.json, _format_users)
+        else:
+            changed = set_disabled(session, args.user, args.user_command == "disable")
+            session.commit()
+            state = "disabled" if changed.disabled_at else "enabled"
+            app.out.write(f"{state} user {changed.email or changed.name} ({changed.id})\n")
+    return EXIT_OK
+
+
+async def cmd_member(args: argparse.Namespace, app: App) -> int:
+    """``evalkit member list|set|remove`` in the chosen project."""
+    with app.sessions() as session:
+        if args.member_command == "list":
+            _emit(app.out, list_members(session), args.json, _format_members)
+            return EXIT_OK
+        if args.member_command == "set":
+            try:
+                user_id = find_user(session, args.user).id
+            except NotFoundError:
+                if "@" not in args.user:
+                    raise
+                member = add_person(session, args.user, args.role, args.name)
+            else:
+                member = set_role(session, user_id, args.role)
+            session.commit()
+            _emit(app.out, member, args.json, lambda m: f"{_who(m.user)} is {m.role}\n")
+            return EXIT_OK
+        user = user_info(find_user(session, args.user))
+        revoked = remove_member(session, user.id)
+        session.commit()
+    app.out.write(f"removed {_who(user)}; revoked {revoked} key(s)\n")
+    return EXIT_OK
+
+
+async def cmd_service_account(args: argparse.Namespace, app: App) -> int:
+    """``evalkit service-account create NAME --role ROLE``."""
+    with app.sessions() as session:
+        member = create_service_account(session, args.name, args.role)
+        session.commit()
+    _emit(
+        app.out,
+        member,
+        args.json,
+        lambda m: f"created service account {m.user.name} ({m.user.id}) as {m.role}\n",
+    )
+    return EXIT_OK
+
+
+async def cmd_key(args: argparse.Namespace, app: App) -> int:
+    """``evalkit key create|list|revoke`` in the chosen project."""
+    with app.sessions() as session:
+        if args.key_command == "create":
+            user = find_user(session, args.user)
+            issued = issue_key(session, user.id, name=args.name, days=args.days, role=args.role)
+            session.commit()
+            _emit(app.out, issued, args.json, _format_issued)
+        elif args.key_command == "list":
+            owner = None if args.user is None else find_user(session, args.user).id
+            _emit(app.out, list_keys(session, owner), args.json, _format_keys)
+        else:
+            revoked = revoke_key(session, args.id)
+            session.commit()
+            app.out.write(f"revoked key {revoked.id}\n")
+    return EXIT_OK
+
+
+def _who(u: UserInfo) -> str:
+    return u.email or f"service account {u.name}"
+
+
+def _format_users(users: list[UserInfo]) -> str:
+    lines = [f"{'id':<34}{'kind':<9}{'project':<14}{'state':<10}email or name"]
+    lines += [
+        f"{u.id:<34}{u.kind:<9}{u.project or '-':<14}"
+        f"{'disabled' if u.disabled_at else 'active':<10}{u.email or u.name}"
+        for u in users
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _format_members(members: list[MemberInfo]) -> str:
+    lines = [f"{'id':<34}{'role':<8}{'kind':<9}email or name"]
+    lines += [
+        f"{m.user.id:<34}{m.role:<8}{m.user.kind:<9}{m.user.email or m.user.name}" for m in members
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _format_issued(issued: IssuedKey) -> str:
+    k = issued.key
+    return (
+        f"key {k.id} for user {k.user_id} in project {k.project}, "
+        f"expires {k.expires_at.strftime('%Y-%m-%d %H:%M UTC')}\n"
+        "the token is shown only now:\n"
+        f"{issued.token}\n"
+    )
+
+
+def _format_keys(keys: list[KeyInfo]) -> str:
+    now = utcnow()
+
+    def state(k: KeyInfo) -> str:
+        if k.revoked_at is not None:
+            return "revoked"
+        return "active" if k.active(now) else "expired"
+
+    lines = [f"{'id':<18}{'user':<34}{'role':<8}{'state':<9}{'expires':<22}name"]
+    lines += [
+        f"{k.id:<18}{k.user_id:<34}{k.role or '-':<8}{state(k):<9}"
+        f"{k.expires_at.strftime('%Y-%m-%d %H:%M UTC'):<22}{k.name}"
+        for k in keys
+    ]
+    return "\n".join(lines) + "\n"
+
+
 async def cmd_db(args: argparse.Namespace, app: App) -> int:
     upgrade(app.engine)
     app.out.write("database is at the latest schema\n")
@@ -2688,8 +2833,70 @@ def _add_project_commands(sub: Any) -> None:
     proj.set_defaults(handler=cmd_project)
 
 
+def _add_account_commands(sub: Any) -> None:
+    user = sub.add_parser("user", help="add, list, disable and enable users")
+    user_sub = user.add_subparsers(dest="user_command", required=True)
+    create = user_sub.add_parser("create", help="add a person by email")
+    create.add_argument("email")
+    create.add_argument("--name", default="", help="a display name (default: from the email)")
+    create.add_argument("--json", action="store_true", help="print JSON instead of text")
+    listing = user_sub.add_parser("list", help="every user")
+    listing.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    for action, text in (
+        ("disable", "stop every key of a user at once"),
+        ("enable", "let a disabled user's keys work again"),
+    ):
+        p = user_sub.add_parser(action, help=text)
+        p.add_argument("user", help="id, email, or a service account's name in --project")
+    user.set_defaults(handler=cmd_user)
+
+    member = sub.add_parser("member", help="the users of a project and their roles")
+    member_sub = member.add_subparsers(dest="member_command", required=True)
+    mlist = member_sub.add_parser("list", help="the project's members")
+    mlist.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    mset = member_sub.add_parser(
+        "set", help="add a member or change their role (an unknown email adds the person)"
+    )
+    mset.add_argument("user", help="id, email, or a service account's name")
+    mset.add_argument("role", choices=ROLES)
+    mset.add_argument("--name", default="", help="display name of a person added here")
+    mset.add_argument("--json", action="store_true", help="print JSON instead of text")
+    mremove = member_sub.add_parser("remove", help="remove a member and revoke their keys")
+    mremove.add_argument("user", help="id, email, or a service account's name")
+    member.set_defaults(handler=cmd_member)
+
+    service = sub.add_parser("service-account", help="users for CI and scripts")
+    service_sub = service.add_subparsers(dest="service_command", required=True)
+    screate = service_sub.add_parser("create", help="a service account of --project")
+    screate.add_argument("name", help="lowercase letters, digits, dots, hyphens, underscores")
+    screate.add_argument("--role", choices=ROLES, required=True)
+    screate.add_argument("--json", action="store_true", help="print JSON instead of text")
+    service.set_defaults(handler=cmd_service_account)
+
+    key = sub.add_parser("key", help="issue, list and revoke API keys")
+    key_sub = key.add_subparsers(dest="key_command", required=True)
+    kcreate = key_sub.add_parser("create", help="issue a key; its token is printed once")
+    kcreate.add_argument("user", help="id, email, or a service account's name")
+    kcreate.add_argument("--name", default="", help="what the key is for")
+    kcreate.add_argument(
+        "--days",
+        type=int,
+        default=DEFAULT_KEY_DAYS,
+        help=f"lifetime in days, 1 to {MAX_KEY_DAYS} (default {DEFAULT_KEY_DAYS})",
+    )
+    kcreate.add_argument("--role", choices=ROLES, help="cap the user's role for this key")
+    kcreate.add_argument("--json", action="store_true", help="print JSON instead of text")
+    klist = key_sub.add_parser("list", help="the project's keys, newest first")
+    klist.add_argument("--user", help="only this user's keys")
+    klist.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    krevoke = key_sub.add_parser("revoke", help="revoke a key by its id")
+    krevoke.add_argument("id")
+    key.set_defaults(handler=cmd_key)
+
+
 def _add_maintenance_commands(sub: Any) -> None:
     _add_project_commands(sub)
+    _add_account_commands(sub)
     ds = sub.add_parser("dataset", help="import, edit, diff, log, export or list datasets")
     ds_sub = ds.add_subparsers(dest="dataset_command", required=True)
     imp = ds_sub.add_parser("import")

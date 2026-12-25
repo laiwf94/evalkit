@@ -1887,6 +1887,10 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit cache sweep [--max-age 30d] [--max-size 20GiB] [--dry-run]` | Delete old and least recently used cache entries (and, by age, cached embeddings), then unreferenced blobs. |
 | `evalkit cache scrub` | Read every blob and check it against its digest; exit 3 if any is corrupt. |
 | `evalkit project create SLUG [--name N]`, `evalkit project list` | Create a project; list them. |
+| `evalkit user create EMAIL [--name N]`, `evalkit user list`, `evalkit user disable\|enable USER` | Add a person; list people and service accounts; stop (or restart) every key of a user. |
+| `evalkit member list`, `evalkit member set USER ROLE`, `evalkit member remove USER` | The project's members; add one or change their role (an unknown email adds the person); remove one and revoke their keys. |
+| `evalkit service-account create NAME --role ROLE` | A user for CI and scripts, belonging to the project. |
+| `evalkit key create USER [--days N] [--role ROLE] [--name N]`, `evalkit key list [--user U]`, `evalkit key revoke ID` | Issue an API key for a member of the project (the token is printed once); list keys; revoke one. |
 | `evalkit serve`, `evalkit db upgrade` | Run the API; migrate PostgreSQL. |
 
 `RUN` is a run id or `label:NAME` for the newest completed run with that
@@ -1946,9 +1950,9 @@ shows them). Every query goes through a session scoped to one project
 (`src/evalkit/db/scoped.py`), so another project's ids are simply not found;
 [docs/DESIGN.md](docs/DESIGN.md#projects) explains how.
 
-A request chooses its project with the `Evalkit-Project` header (slug or id;
-`default` when absent, 404 for a project that does not exist), until API keys
-carry it. The CLI takes `--project` or `EVALKIT_PROJECT`, and the tracing SDK
+A request with an API key works in the key's project. Otherwise it chooses
+its project with the `Evalkit-Project` header (slug or id; `default` when
+absent, 404 for a project that does not exist). The CLI takes `--project` or `EVALKIT_PROJECT`, and the tracing SDK
 sends `EVALKIT_PROJECT` (or `configure(project=...)`) as that header. Workers
 serve every project: they find queued runs, spans to score, drift windows and
 due notifications across projects and handle each in its own, so a project's
@@ -1957,11 +1961,50 @@ daily budget, its silences quiet its own alerts, and every alert notification
 names its project. Cache sweeps and blob collection always look at every
 project, because a blob may be shared.
 
-Every `/v1` route takes `Authorization: Bearer <token>`.
+### Users, roles and API keys
+
+People and service accounts get a role in each project they belong to:
+`viewer` reads everything, `editor` also writes (datasets, runs, prompts,
+reviews, labels, traces), and `admin` also manages members, service accounts
+and their keys. Each route needs one permission, listed with what each role
+grants in [src/evalkit/authz.py](src/evalkit/authz.py); anything else is 403
+`permission_denied`. They call the API with keys:
+
+```console
+$ evalkit --project search member set ann@example.com admin
+$ evalkit --project search service-account create ci --role editor
+$ evalkit --project search key create ci --days 30 --name github-actions
+key 3f9c0a6e1b2d4c58 for user 7c1e... in project search, expires 2027-01-24 09:00 UTC
+the token is shown only now:
+ek_3f9c0a6e1b2d4c58_...
+```
+
+A key works for one user in one project until it expires (90 days by
+default, a year at most), is revoked, or its user is disabled or leaves the
+project. Only a hash of it is stored. A key may carry a lower role than its
+user's (`--role viewer` for a read-only job), never a higher one, and a
+change to the user's role applies from the next request. Over the API,
+anyone may issue and revoke their own keys (`POST /v1/keys`), and an admin
+may also issue keys for the project's service accounts, but not for other
+people.
+
+The tokens in `EVALKIT_API_TOKENS` are the operator's: they may do anything in
+any project, including reading `/metrics`, and are how the first admin is
+made. To accept only users' keys, set `EVALKIT_REQUIRE_AUTH=1` instead. On a
+loopback address without either, a request without a token acts as the
+operator, as before, but a key that is sent is always checked.
+
+Every `/v1` route takes `Authorization: Bearer <token>` (a key or an operator
+token).
 
 | Endpoint | Purpose |
 |---|---|
 | `GET /v1/projects` | Every project, and the one this request works in (`project`). |
+| `GET /v1/me` | Who the request acts as: the user, the key and the role in the project (or the operator). |
+| `GET /v1/members`, `POST /v1/members` | The project's members; add a person by `{"email", "name", "role"}` (or change their role). |
+| `PUT /v1/members/{user_id}`, `DELETE /v1/members/{user_id}` | Change a member's role (`{"role"}`); remove a member and revoke their keys. 412 for the project's last admin. |
+| `POST /v1/service-accounts` | A service account of the project: `{"name", "role"}`. |
+| `GET /v1/keys`, `POST /v1/keys`, `DELETE /v1/keys/{id}` | Your keys (every key in the project for admins); issue one (`{"user", "name", "days", "role"}`, the token in this response only); revoke one. |
 | `POST /v1/datasets/{name}` | Import JSONL (body). 201 for a new version, 200 if the content already exists. |
 | `GET /v1/datasets` | All datasets and versions. |
 | `GET /v1/datasets/{name}/versions/{v}[/export]` | Metadata (with parent version, origin, note and changes), or the cases as JSONL. |
@@ -1994,9 +2037,10 @@ Every `/v1` route takes `Authorization: Bearer <token>`.
 | `GET /healthz`, `GET /metrics` | Health (no auth, checks the database) and Prometheus metrics. |
 
 Errors look like `{"error":{"code":"invalid_argument","message":"...","request_id":"..."}}`
-with stable codes: `invalid_argument` 400, `unauthenticated` 401, `not_found`
-404, `conflict` 409, `failed_precondition` 412, `payload_too_large` 413,
-`unsupported_media_type` 415, `internal` 500, `unavailable` 503.
+with stable codes: `invalid_argument` 400, `unauthenticated` 401,
+`permission_denied` 403, `not_found` 404, `conflict` 409,
+`failed_precondition` 412, `payload_too_large` 413, `unsupported_media_type`
+415, `internal` 500, `unavailable` 503.
 
 ### Production traces
 
@@ -2359,6 +2403,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Sequential gates | `tests/test_sequential.py` checks the confidence sequence against a value worked out by hand (all-zero differences: half-width 4 log(40) / t, 0.1476 at 100 cases) and against a from-scratch implementation of the formula (Hypothesis). Over 1,000 simulated null runs of 400 pass/fail cases, looked at every 20, the gate fails 0.1% (the bound is 5%); continuous scores and three metrics sharing alpha stay within it too, while a 5% z-test checked at the same looks fails 26.2%. A 20-point drop is caught in all of 200 runs, after 147 cases on average. Arrival order never changes the verdict (Hypothesis). Through the runner, a broken candidate stops early as `stopped_early` with its savings recorded, at the same checkpoint and intervals that its full results give offline; an equal candidate runs every case and passes; a refused gate leaves only a cancelled, unexecuted run. With `--max-cost` and a target charging a fixed amount per case, an undecided run stops within four cases of the limit and never past it, reporting and storing the sequence's interval after exactly the cases it read; a verdict reached first still stops the run at the same checkpoint as without a limit; a look between checkpoints may decide. |
 | Projects | `tests/test_projects.py` checks that every table but `projects` and `rate_limits` has a required `project_id` referencing `projects`, and that only the client-keyed tables carry it in their primary keys. Another project's rows are never returned by `get`, a count over `select_from`, a join, a subquery, an alias or a relationship load, and are never changed or deleted by an unfiltered UPDATE or DELETE. Inserts are stamped with the session's project (ORM adds, bulk inserts, multi-row VALUES and upserts). Writing into, moving to or deleting from another project is refused. A session without a project, or a Core statement on a project table, cannot touch the table at all. `ALL_PROJECTS` reads everything and writes only rows that name their project. The same dataset, prompt, queue, monitor and trace names can exist in two projects. Migrations 0026 and 0027 are run on a database holding rows from before projects: the rows are backfilled, a NULL written between the steps is caught by the contract step, nothing is lost in the SQLite rebuilds, a broken reference fails the migration, and the downgrade keeps the rows but is refused while other projects exist. `tests/e2e/test_projects_postgres.py` runs the same migrations on PostgreSQL 16, compares the schema with the models, and ingests the same trace id into two projects through COPY. |
 | Project selection | `tests/test_project_selection.py` checks that sessions take their project from `using`, in the tasks and threads it starts, and that the API server's factory refuses a session outside a project. It runs the API as `evalkit serve` builds it, with an embedded worker and an online evaluator: the same dataset name holds different cases in two projects, a run in each executes in its own, another project's runs are 404 for every read and write, an unknown or oversized header is refused, and one trace id sent to both projects is stored and scored twice, once in each. Online scoring claims every project in one statement and charges each project's budget; drift monitors run per project, and a silence in one project leaves another's alert to be sent, with the project in its body. Cache sweeps called from one project still sweep every project. The CLI's `project create/list`, `--project`, `EVALKIT_PROJECT` and the SDK's project header are covered too. |
+| Users, roles and keys | `tests/test_accounts.py` walks the route table with a key of each role and checks that every route answers 403 exactly when the role lacks its permission, and that the app and the table name the same routes. People are shared across projects with a role in each; service accounts are named within their project and cannot join another. A key is stored only as the SHA-256 of its secret, needs a membership, never carries more than its user's role, and stops when it is revoked, expires (to the second), its user is disabled (and works again when enabled) or leaves the project, which revokes it; a demotion applies on the next request, and `last_used_at` is written at most once a minute. A project keeps its last admin. Inserts that lose a race to another connection are conflicts. Over the API a key works in its own project only, viewers issue and revoke their own keys, admins issue keys for service accounts but not for people, and operator tokens, `EVALKIT_REQUIRE_AUTH` and a server without authentication behave as documented. The CLI's `user`, `member`, `service-account` and `key` commands are covered too. |
 | Repeated samples | `tests/test_repeated.py` checks pass@k and pass^k against the binomial formulas in exact fractions for every n up to 12, values worked out by hand (2 passes in 5: pass@2 0.7, pass^2 0.1) and their unbiasedness (the expected estimate over Binomial(n, p) is exactly 1 - (1 - p)^k and p^k, while plugging in c / n is biased), and stays finite at 1,000 samples. Consistency matches a brute-force pair count (Hypothesis) and equals the agreement rate for pass/fail. The two-level bootstrap equals the ordinary one with one sample per case, never mixes samples across cases, and over 300 simulated runs covers the true mean 96.7% of the time for a nominal 95%, where pooling the samples as independent cases covers 78.7%; the paired form covers zero for equal systems and is far narrower than two independent intervals. `tests/test_samples.py` runs `samples = 3` and 4 through the runner: every (case, sample) is executed and saved exactly once, also after a drain and resume and with two runners sharing the run; leases put every first sample before any second; each sample has its own cache entry, a rerun replays all of them and sample 0 keys equal the keys from before samples existed; batch mode sends one request per sample; score arrays and comparisons use per-case means; migration 0020 upgrades and downgrades with data. `tests/test_sample_summary.py` checks that a sampled run's summary equals `evalkit.repeated` over the scores read straight from its result rows, whether completed, still running or recompacted after 0021, and at another resample count; that `evalkit run verify` catches and repairs a tampered sample matrix or summary; that the paired two-level interval in a comparison equals the bootstrap over matrices built from the rows, for two sampled runs, a sampled and a single-sample run, and two dataset versions; that large runs fall back to the case bootstrap and say so; and the CLI, API and migration 0021. |
 | Tournaments | `tests/test_tournament.py` checks the Bradley-Terry fit against values worked out by hand (3 wins in 4 plus the virtual tie: strengths +-log(7/3)/2, and the standard error of their difference 1/sqrt(5 x 0.7 x 0.3)), that it solves the score equations from any start (Hypothesis), and that every accelerated MM cycle increases the likelihood. Batches are dealt evenly over the open pairs, never repeat a case for a pair and skip cases a run has no output for; the budget stop is exact, a cost limit stops with its standings once not one more comparison fits (spending within one comparison of the limit and never past it, one comparison at a time while nothing has cost anything), void verdicts count against it, a pair of equal candidates does not hold up the others, and a tournament stops `exhausted` when its open pairs run out of cases. Over 200 simulated tournaments of six candidates (neighbours 62% to 38%, 10% judge ties, shuffled indexes) all 200 settle in the true order. Over stored runs with a content-aware fake judge it ranks three runs correctly, stores and replays every comparison, reruns free from the verdict cache, ties identical answers without a judge call, and keeps an interrupted tournament's comparisons; the CLI is tested end to end. |
 | Validity suites | `tests/test_validity.py` runs each decision method's Monte Carlo suite and a Hypothesis property twice: on the real method, which must pass, and on a broken variant, which must fail. Planning from an unpaired SD gives 100% power where 80% was promised (the real plan: 81.8% at the planned size, 80.0% at the planned MDE, over 1,000 runs of the real gate); an unpaired interval is 2 to 3.6 times as wide as the difference's real spread (the paired one 1.02, and 1.31 for sampled runs); a gate-run reading a dataset stored by category in file order fails 50.9% of 1,000 equal candidates (random order: 0.2%); plug-in pass@k and pass^k are off by 23 to 52 standard errors (the unbiased estimators within 1.4); ranking a tournament by win rate finds the true order in 23.5% of 200 trials (Bradley-Terry: 100%). See docs/DESIGN.md, "Validity suites". |
@@ -2497,6 +2542,8 @@ src/evalkit/alerts.py      alerts: one per incident, an outbox of HMAC-signed we
 src/evalkit/promote.py     trace promotion: a recursive descent filter language, redacted previews,
                            dedupe against the dataset, drafts for review
 src/evalkit/api.py         HTTP API
+src/evalkit/accounts.py    users, memberships, service accounts, hashed expiring API keys
+src/evalkit/authz.py       roles, permissions and the one permission every route needs
 src/evalkit/cli.py         command line
 src/evalkit/db/            SQLAlchemy models, Alembic migrations, and scoped.py: sessions that
                            read and write one project

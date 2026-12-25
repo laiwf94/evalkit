@@ -1,21 +1,26 @@
 """HTTP API: datasets, prompts, runs and comparisons for a team sharing one
 evaluation store.
 
-Every ``/v1`` route takes ``Authorization: Bearer <token>`` when tokens are
-configured. Without tokens the server refuses to listen on anything but a
-loopback address. Errors have one shape with stable codes:
+Every ``/v1`` route takes ``Authorization: Bearer <token>``: an operator token
+from ``EVALKIT_API_TOKENS``, or a user's API key (``evalkit.accounts``), which
+acts in its own project with its user's role there. Each route needs one
+permission (``evalkit.authz``), and a role that lacks it gets
+``permission_denied``. Without tokens or ``EVALKIT_REQUIRE_AUTH`` the server
+refuses to listen on anything but a loopback address, and a request without a
+key acts as the operator. Errors have one shape with stable codes:
 
     {"error": {"code": "invalid_argument", "message": "...", "request_id": "..."}}
 
-invalid_argument 400, unauthenticated 401, not_found 404, conflict 409,
-failed_precondition 412, payload_too_large 413, unsupported_media_type 415,
-internal 500, unavailable 503.
+invalid_argument 400, unauthenticated 401, permission_denied 403, not_found
+404, conflict 409, failed_precondition 412, payload_too_large 413,
+unsupported_media_type 415, internal 500, unavailable 503.
 
 Every ``/v1`` request works in one project (``evalkit.db.scoped``), named by
 slug or id in the ``Evalkit-Project`` header (the ``default`` project when it
-is absent; an unknown project is ``not_found``). Ids of another project's
-datasets, runs, prompts and queues are simply not found. API keys will carry
-the project once they exist; until then the header chooses it.
+is absent; an unknown project is ``not_found``). An API key carries its
+project, so a request with a key needs no header, and a header naming another
+project is ``permission_denied``. Ids of another project's datasets, runs,
+prompts and queues are simply not found.
 
 ``POST /v1/traces`` is an OTLP/HTTP trace receiver for JSON bodies
 (``evalkit.otlp``, ``evalkit.traces``); point an OpenTelemetry exporter's
@@ -50,6 +55,7 @@ import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.routing import APIRoute
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
 from sqlalchemy import Engine, and_, or_, select, text
@@ -58,6 +64,27 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from evalkit import metrics, runqueue
+from evalkit.accounts import (
+    DEFAULT_KEY_DAYS,
+    MAX_KEY_DAYS,
+    SERVICE,
+    Identity,
+    KeyInfo,
+    MemberInfo,
+    UserInfo,
+    add_person,
+    create_service_account,
+    find_user,
+    get_key,
+    issue_key,
+    list_keys,
+    list_members,
+    looks_like_key,
+    remove_member,
+    revoke_key,
+    set_role,
+)
+from evalkit.accounts import authenticate as authenticate_key
 from evalkit.alerts import Dispatcher
 from evalkit.annotation import STATUSES as TASK_STATUSES
 from evalkit.annotation import (
@@ -73,6 +100,7 @@ from evalkit.annotation import (
     skip,
     submit,
 )
+from evalkit.authz import Permission, Role, allows, check_routes, permission_for
 from evalkit.config import ConfigError, GateRules, Settings
 from evalkit.dataset_edits import (
     DatasetEdit,
@@ -105,7 +133,7 @@ from evalkit.db.models import (
 )
 from evalkit.db.scoped import ALL_PROJECTS, enter, using
 from evalkit.drift import DriftWatcher
-from evalkit.errors import EvalkitError, InvalidInputError, NotFoundError
+from evalkit.errors import EvalkitError, InvalidInputError, NotFoundError, PermissionDeniedError
 from evalkit.frontier import matrix_report
 from evalkit.generate import (
     STATUSES,
@@ -148,6 +176,7 @@ log = logging.getLogger("evalkit.api")
 REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 STATUS_OF = {
     "invalid_argument": 400,
+    "permission_denied": 403,
     "not_found": 404,
     "conflict": 409,
     "failed_precondition": 412,
@@ -320,27 +349,110 @@ def services(request: Request) -> Services:
     return svc
 
 
-async def authenticate(svc: Annotated[Services, Depends(services)], request: Request) -> None:
-    if not svc.settings.auth_enabled:
-        return
-    scheme, _, token = request.headers.get("authorization", "").partition(" ")
-    digest = hashlib.sha256(token.strip().encode()).digest()
-    # Compare against every key, without stopping early, so timing says nothing.
-    matched = False
-    for known in svc.settings.api_token_digests:
-        matched |= hmac.compare_digest(digest, known)
-    if scheme.lower() != "bearer" or not matched:
-        raise _UnauthenticatedError
+OPERATOR_KIND = "operator"
 
+
+@dataclass(frozen=True)
+class Principal:
+    """Who is calling: the operator (a token from ``EVALKIT_API_TOKENS``, or
+    anyone on a loopback server without authentication), who may do anything
+    in any project, or a user holding an API key for one project."""
+
+    identity: Identity | None = None
+
+    @property
+    def operator(self) -> bool:
+        return self.identity is None
+
+    @property
+    def user_id(self) -> str | None:
+        return None if self.identity is None else self.identity.user.id
+
+    def allows(self, permission: Permission) -> bool:
+        if self.identity is None:
+            return True
+        role = self.identity.role
+        return role is not None and allows(role, permission)
+
+    def json(self) -> dict[str, Any]:
+        if self.identity is None:
+            return {"kind": OPERATOR_KIND, "user": None, "key": None, "role": "operator"}
+        ident = self.identity
+        return {
+            "kind": ident.user.kind,
+            "user": _user_json(ident.user),
+            "key": _key_json(ident.key),
+            "role": ident.role,
+        }
+
+
+OPERATOR = Principal()
+
+
+async def authenticate(svc: Annotated[Services, Depends(services)], request: Request) -> Principal:
+    """The caller. An API key (``ek_...``) is always checked, and so is any
+    token when authentication is on; without it, a request with no token, or
+    with a token that is not a key, comes from the operator."""
+    header = request.headers.get("authorization", "")
+    scheme, _, token = header.partition(" ")
+    token = token.strip()
+    bearer = scheme.lower() == "bearer" and bool(token)
+    if bearer and looks_like_key(token):
+
+        def check() -> Identity | None:
+            with using(ALL_PROJECTS), svc.sessions() as session:
+                found = authenticate_key(session, token)
+                session.commit()
+                return found
+
+        identity = await asyncio.to_thread(check)
+        if identity is None:
+            raise _UnauthenticatedError
+        principal = Principal(identity)
+    elif not svc.settings.auth_enabled:
+        principal = OPERATOR
+    else:
+        digest = hashlib.sha256(token.encode()).digest()
+        # Compare against every token, without stopping early, so timing says nothing.
+        matched = False
+        for known in svc.settings.api_token_digests:
+            matched |= hmac.compare_digest(digest, known)
+        if not bearer or not matched:
+            raise _UnauthenticatedError
+        principal = OPERATOR
+    request.state.principal = principal
+    return principal
+
+
+Caller = Annotated[Principal, Depends(authenticate)]
 
 PROJECT_HEADER = "evalkit-project"
 MAX_PROJECT_REFS = 4096
 
 
-async def choose_project(svc: Annotated[Services, Depends(services)], request: Request) -> str:
+async def choose_project(
+    svc: Annotated[Services, Depends(services)], request: Request, principal: Caller
+) -> str:
     """Resolve the request's project and choose it for the handler: every
-    session opened while handling the request is scoped to it."""
-    ref = request.headers.get(PROJECT_HEADER, "").strip() or DEFAULT_PROJECT
+    session opened while handling the request is scoped to it. A key's
+    project is its own; the header, if sent with a key, must name it."""
+    ref = request.headers.get(PROJECT_HEADER, "").strip()
+    if principal.identity is not None and not ref:
+        project = principal.identity.project
+    else:
+        project = await _resolve_project(svc, ref or DEFAULT_PROJECT)
+        if principal.identity is not None and project != principal.identity.project:
+            raise PermissionDeniedError(
+                f"this API key belongs to project {principal.identity.project}, not {project}"
+            )
+    # The dependency runs in the request's own task, just before the handler,
+    # so the choice reaches the handler and every task and thread it starts.
+    enter(project)
+    request.state.project = project
+    return project
+
+
+async def _resolve_project(svc: Services, ref: str) -> str:
     project = svc.project_ids.get(ref)
     if project is None:
         if len(ref) > 64:
@@ -354,15 +466,29 @@ async def choose_project(svc: Annotated[Services, Depends(services)], request: R
         if len(svc.project_ids) >= MAX_PROJECT_REFS:
             svc.project_ids.clear()
         svc.project_ids[ref] = project
-    # The dependency runs in the request's own task, just before the handler,
-    # so the choice reaches the handler and every task and thread it starts.
-    enter(project)
-    request.state.project = project
     return project
 
 
+async def authorize(request: Request, principal: Caller) -> None:
+    """Allow the request only if the caller's role in the request's project
+    grants the permission its route needs (``evalkit.authz.ROUTES``)."""
+    route = getattr(request.scope.get("route"), "path", "")
+    permission = permission_for(request.method, route)
+    if permission is None:  # check_routes makes this unreachable
+        raise PermissionDeniedError(f"{request.method} {route} has no permission")
+    if principal.allows(permission):
+        return
+    identity = cast(Identity, principal.identity)  # the operator is allowed everything
+    if identity.role is None:
+        raise PermissionDeniedError(f"you are not a member of project {identity.project}")
+    raise PermissionDeniedError(f"{permission} is not granted to {identity.role}")
+
+
 Svc = Annotated[Services, Depends(services)]
-router = APIRouter(prefix="/v1", dependencies=[Depends(authenticate), Depends(choose_project)])
+router = APIRouter(
+    prefix="/v1",
+    dependencies=[Depends(authenticate), Depends(choose_project), Depends(authorize)],
+)
 
 
 def _in_session[T](svc: Services, fn: Callable[[Session], T]) -> Awaitable[T]:
@@ -381,6 +507,182 @@ async def get_projects(svc: Svc, request: Request) -> dict[str, Any]:
         "project": request.state.project,
         "projects": [asdict(p) | {"created_at": _iso(p.created_at)} for p in projects],
     }
+
+
+@router.get("/me")
+async def get_me(principal: Caller, request: Request) -> dict[str, Any]:
+    """Who this request acts as, and in which project."""
+    return {"project": request.state.project, **principal.json()}
+
+
+def _user_json(u: UserInfo) -> dict[str, Any]:
+    return {
+        "id": u.id,
+        "kind": u.kind,
+        "email": u.email,
+        "name": u.name,
+        "project": u.project,
+        "created_at": _iso(u.created_at),
+        "disabled": u.disabled_at is not None,
+    }
+
+
+def _member_json(m: MemberInfo) -> dict[str, Any]:
+    return {
+        "user": _user_json(m.user),
+        "role": m.role,
+        "created_at": _iso(m.created_at),
+        "updated_at": _iso(m.updated_at),
+    }
+
+
+def _key_json(k: KeyInfo) -> dict[str, Any]:
+    return {
+        "id": k.id,
+        "user_id": k.user_id,
+        "project": k.project,
+        "name": k.name,
+        "role": k.role,
+        "created_by": k.created_by,
+        "created_at": _iso(k.created_at),
+        "expires_at": _iso(k.expires_at),
+        "revoked_at": _iso(k.revoked_at),
+        "last_used_at": _iso(k.last_used_at),
+    }
+
+
+class MemberAdd(BaseModel):
+    """``POST /v1/members``: a person, by email, and their role."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=254)
+    name: str = Field(default="", max_length=128)
+    role: Role
+
+
+class RoleBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Role
+
+
+class ServiceAccountBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=64)
+    role: Role
+
+
+class KeyRequest(BaseModel):
+    """``POST /v1/keys``: a key for yourself, or (``keys:admin``) for one of
+    the project's service accounts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    user: str | None = Field(default=None, min_length=1, max_length=254)
+    name: str = Field(default="", max_length=128)
+    days: int = Field(default=DEFAULT_KEY_DAYS, ge=1, le=MAX_KEY_DAYS)
+    role: Role | None = None
+
+
+def _committed[T](fn: Callable[[Session], T]) -> Callable[[Session], T]:
+    def call(session: Session) -> T:
+        out = fn(session)
+        session.commit()
+        return out
+
+    return call
+
+
+@router.get("/members")
+async def get_members(svc: Svc) -> dict[str, Any]:
+    members = await _in_session(svc, list_members)
+    return {"members": [_member_json(m) for m in members]}
+
+
+@router.post("/members", status_code=201)
+async def post_member(body: MemberAdd, svc: Svc) -> dict[str, Any]:
+    """Add a person to the project, or change the role of one already in it."""
+    member = await _in_session(
+        svc, _committed(lambda s: add_person(s, body.email, body.role, body.name))
+    )
+    return _member_json(member)
+
+
+@router.put("/members/{user_id}")
+async def put_member(user_id: str, body: RoleBody, svc: Svc) -> dict[str, Any]:
+    member = await _in_session(svc, _committed(lambda s: set_role(s, user_id, body.role)))
+    return _member_json(member)
+
+
+@router.delete("/members/{user_id}")
+async def delete_member(user_id: str, svc: Svc) -> dict[str, Any]:
+    """Remove a member; their keys in this project are revoked."""
+    revoked = await _in_session(svc, _committed(lambda s: remove_member(s, user_id)))
+    return {"user_id": user_id, "keys_revoked": revoked}
+
+
+@router.post("/service-accounts", status_code=201)
+async def post_service_account(body: ServiceAccountBody, svc: Svc) -> dict[str, Any]:
+    member = await _in_session(
+        svc, _committed(lambda s: create_service_account(s, body.name, body.role))
+    )
+    return _member_json(member)
+
+
+@router.get("/keys")
+async def get_keys(svc: Svc, principal: Caller) -> dict[str, Any]:
+    """Your keys in this project; every key in it with ``keys:admin``."""
+    mine = None if principal.allows(Permission.KEYS_ADMIN) else principal.user_id
+    keys = await _in_session(svc, lambda s: list_keys(s, mine))
+    return {"keys": [_key_json(k) for k in keys]}
+
+
+@router.post("/keys", status_code=201)
+async def post_key(body: KeyRequest, svc: Svc, principal: Caller) -> dict[str, Any]:
+    """Issue a key; the token is in this response only."""
+
+    def issue(session: Session) -> dict[str, Any]:
+        if body.user is None:
+            if principal.user_id is None:
+                raise InvalidInputError("name the user the key is for")
+            user_id = principal.user_id
+        else:
+            target = find_user(session, body.user)
+            user_id = target.id
+            if user_id != principal.user_id and not principal.operator:
+                if not principal.allows(Permission.KEYS_ADMIN):
+                    raise PermissionDeniedError("issuing keys for others needs keys:admin")
+                if target.kind != SERVICE:
+                    raise PermissionDeniedError("admins issue keys for service accounts only")
+        issued = issue_key(
+            session,
+            user_id,
+            name=body.name,
+            days=body.days,
+            role=body.role,
+            created_by=principal.user_id,
+        )
+        session.commit()
+        return {**_key_json(issued.key), "token": issued.token}
+
+    return await _in_session(svc, issue)
+
+
+@router.delete("/keys/{key_id}")
+async def delete_key(key_id: str, svc: Svc, principal: Caller) -> dict[str, Any]:
+    """Revoke your own key, or (``keys:admin``) any key in the project."""
+
+    def revoke(session: Session) -> KeyInfo:
+        key = get_key(session, key_id)
+        if key.user_id != principal.user_id and not principal.allows(Permission.KEYS_ADMIN):
+            raise PermissionDeniedError("revoking another user's key needs keys:admin")
+        revoked = revoke_key(session, key_id)
+        session.commit()
+        return revoked
+
+    return _key_json(await _in_session(svc, revoke))
 
 
 @router.post("/datasets/{name}", status_code=201)
@@ -1368,15 +1670,25 @@ def create_app(
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(Exception, _internal)
     app.add_api_route("/healthz", healthz, methods=["GET"])
-    app.add_api_route("/metrics", prometheus, methods=["GET"], dependencies=[Depends(authenticate)])
+    app.add_api_route("/metrics", prometheus, methods=["GET"], dependencies=[Depends(authorize)])
     app.include_router(router)
+    check_routes(_declared_routes(app))
     return app
+
+
+def _declared_routes(app: FastAPI) -> list[tuple[str, str]]:
+    """Every (method, path) the app serves: its own routes and the /v1 router's."""
+    routes = [r for r in (*app.routes, *router.routes) if isinstance(r, APIRoute)]
+    return [(method, r.path) for r in routes for method in r.methods or ()]
 
 
 def build(settings: Settings) -> tuple[ASGIApp, Engine]:
     """The production app: migrations applied, body limit in front."""
     if not settings.auth_enabled and not settings.host_is_loopback:
-        raise ConfigError("refusing to listen on a non-loopback address without EVALKIT_API_TOKENS")
+        raise ConfigError(
+            "refusing to listen on a non-loopback address without authentication: "
+            "set EVALKIT_API_TOKENS or EVALKIT_REQUIRE_AUTH=1"
+        )
     engine = make_engine(settings.database_url)
     upgrade(engine)
     # No default project: a session opened outside a request's project (or a

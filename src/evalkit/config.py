@@ -7,7 +7,10 @@ a silent precedence rule.
 
     EVALKIT_DATABASE_URL        SQLAlchemy URL (default sqlite:///evalkit.db)
     EVALKIT_HOST, EVALKIT_PORT  API listen address (default 127.0.0.1:8080)
-    EVALKIT_API_TOKENS          comma-separated bearer tokens, 16+ chars each (secret)
+    EVALKIT_API_TOKENS          comma-separated operator bearer tokens, 16+ chars each (secret)
+    EVALKIT_REQUIRE_AUTH        1 to require a token or an API key on every request even
+                                without EVALKIT_API_TOKENS, for a server that only takes
+                                users' API keys (default 0; on when tokens are set)
     EVALKIT_MAX_BODY_BYTES      request body cap for the API (default 16 MiB)
     EVALKIT_MAX_ACTIVE_RUNS     runs the API or a worker executes at once (default 2; 0: the
                                 API only queues runs, for worker daemons to execute)
@@ -94,6 +97,7 @@ class Settings(BaseModel):
     host: str = "127.0.0.1"
     port: int = Field(default=8080, ge=1, le=65535)
     api_token_digests: tuple[bytes, ...] = ()
+    require_auth: bool = False
     max_body_bytes: int = Field(default=16 * 1024 * 1024, ge=1024, le=256 * 1024 * 1024)
     max_active_runs: int = Field(default=2, ge=0, le=64)
     worker_poll_seconds: float = Field(default=5.0, ge=0.05, le=300)
@@ -138,7 +142,7 @@ class Settings(BaseModel):
 
     @property
     def auth_enabled(self) -> bool:
-        return bool(self.api_token_digests)
+        return bool(self.api_token_digests) or self.require_auth
 
     @property
     def host_is_loopback(self) -> bool:
@@ -212,6 +216,11 @@ class Settings(BaseModel):
             if secret is not None:
                 values[field] = SecretStr(secret)
 
+        raw_require = env.get("EVALKIT_REQUIRE_AUTH", "").strip().lower()
+        if raw_require:
+            if raw_require not in _BOOLEANS:
+                raise ConfigError("EVALKIT_REQUIRE_AUTH: 1 or 0 (also true/false, yes/no, on/off)")
+            values["require_auth"] = _BOOLEANS[raw_require]
         tokens = read_secret(env, "EVALKIT_API_TOKENS")
         if tokens is not None:
             values["api_token_digests"] = _token_digests(tokens)
@@ -405,6 +414,18 @@ def _providers(env: Mapping[str, str], table: dict[str, object]) -> dict[str, ob
             provider["key_required"] = True
         out[name] = provider
     return out
+
+
+_BOOLEANS = {
+    "1": True,
+    "true": True,
+    "yes": True,
+    "on": True,
+    "0": False,
+    "false": False,
+    "no": False,
+    "off": False,
+}
 
 
 def _token_digests(raw: str) -> tuple[bytes, ...]:

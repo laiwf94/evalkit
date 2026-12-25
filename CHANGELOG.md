@@ -686,3 +686,18 @@ product from week 5 (#26), production traces from week 7 (#28), and red-team sui
   drift monitors run per project, silences quiet only their project's alerts,
   and alert notifications name their project. Drift metrics gain a `project`
   label. Cache sweeps and blob collection always cover every project.
+- **Users, roles and API keys** (migration 0028, `src/evalkit/accounts.py`,
+  `src/evalkit/authz.py`): people (shared across projects, named by email)
+  and service accounts (one project's, for CI), memberships with the roles
+  `viewer`, `editor` and `admin`, and API keys `ek_<id>_<secret>` stored as the
+  SHA-256 of the secret. Keys belong to one user in one project, expire (90
+  days by default, a year at most), can be capped at a lower role, and stop when
+  revoked, when their user is disabled or leaves the project. Every route needs
+  one permission from a single table, checked by one dependency; the app refuses
+  to start if a route is missing from the table or the table names a route that
+  does not exist. A request with a key works in the key's project; a header
+  naming another project is 403 `permission_denied`, a new error code. New
+  endpoints `GET /v1/me`, `/v1/members`, `/v1/service-accounts` and `/v1/keys`,
+  and commands `evalkit user`, `member`, `service-account` and `key`. Operator
+  tokens (`EVALKIT_API_TOKENS`) keep full access to every project;
+  `EVALKIT_REQUIRE_AUTH=1` requires a key on a server without them.

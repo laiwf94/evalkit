@@ -1014,3 +1014,69 @@ class AlertSilence(ProjectOwned, Base):
     ends_at: Mapped[datetime] = mapped_column()
     reason: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column()
+
+
+class User(Base):
+    """A person, or a service account that CI and scripts act as
+    (``evalkit.accounts``).
+
+    People are not project-owned: one person can belong to several projects,
+    through a membership in each, and is named by ``email``. A service account
+    belongs to the one project in ``service_project_id``, can only be a member
+    of that project, and is named by ``name`` within it. Neither kind is ever
+    deleted, so the audit trail keeps naming who did what; a user is disabled
+    instead, which stops every key of theirs at once."""
+
+    __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("email", name="uq_users_email"),
+        UniqueConstraint("service_project_id", "name", name="uq_users_service_name"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    email: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    name: Mapped[str] = mapped_column(String(128))
+    service_project_id: Mapped[str | None] = mapped_column(
+        String(32),
+        ForeignKey("projects.id", ondelete="RESTRICT", name="fk_users_service_project"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    disabled_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+
+class Membership(ProjectOwned, Base):
+    """A user's role in one project: ``viewer``, ``editor`` or ``admin``
+    (``evalkit.authz``)."""
+
+    __tablename__ = "memberships"
+    __project_in_key__ = True
+    __table_args__ = (Index("ix_memberships_user", "user_id"),)
+
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True
+    )
+    role: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class ApiKey(ProjectOwned, Base):
+    """An API key: works for one user in one project until it expires or is
+    revoked. Only the SHA-256 of its secret is stored (``evalkit.accounts``);
+    ``role`` optionally caps the user's role for requests made with it."""
+
+    __tablename__ = "api_keys"
+    __table_args__ = (Index("ix_api_keys_user", "user_id"),)
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="RESTRICT"))
+    name: Mapped[str] = mapped_column(String(128))
+    digest: Mapped[bytes] = mapped_column(LargeBinary(32))
+    role: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column()
+    revoked_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(nullable=True)

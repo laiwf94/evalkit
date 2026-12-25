@@ -25,3 +25,7 @@ class ConflictError(EvalkitError):
 
 class PreconditionError(EvalkitError):
     code = "failed_precondition"
+
+
+class PermissionDeniedError(EvalkitError):
+    code = "permission_denied"
