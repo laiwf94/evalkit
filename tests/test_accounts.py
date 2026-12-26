@@ -110,7 +110,9 @@ def test_the_app_declares_exactly_the_routes_in_the_table(engine: Engine) -> Non
     from evalkit.api import _declared_routes
 
     declared = {(m, p) for m, p in _declared_routes(app)}
-    assert declared == set(ROUTES) | set(authz.PUBLIC)
+    # The sign-in routes are served only with EVALKIT_OIDC_FILE
+    # (tests/test_oidc.py checks the app with them).
+    assert declared == set(ROUTES) | (set(authz.PUBLIC) - set(authz.SIGN_IN))
 
 
 # People, members, service accounts -------------------------------------------

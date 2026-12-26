@@ -3,7 +3,11 @@ evaluation store.
 
 Every ``/v1`` route takes ``Authorization: Bearer <token>``: an operator token
 from ``EVALKIT_API_TOKENS``, or a user's API key (``evalkit.accounts``), which
-acts in its own project with its user's role there. Each route needs one
+acts in its own project with its user's role there. With ``EVALKIT_OIDC_FILE``
+a browser signs in at ``/auth/login`` (``evalkit.oidc``) and its session
+cookie acts as its user, in the request's project, with their role there; a
+cookie request that changes something must come from evalkit's own origin.
+``POST /auth/logout`` ends the session. Each route needs one
 permission (``evalkit.authz``), and a role that lacks it gets
 ``permission_denied``. Without tokens or ``EVALKIT_REQUIRE_AUTH`` the server
 refuses to listen on anything but a loopback address, and a request without a
@@ -54,7 +58,7 @@ from typing import Annotated, Any, Literal, cast
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.routing import APIRoute
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
@@ -123,6 +127,7 @@ from evalkit.db import make_engine, make_session_factory, upgrade
 from evalkit.db.models import (
     DEFAULT_PROJECT,
     Dataset,
+    Membership,
     Result,
     ResultStage,
     ResultStep,
@@ -144,6 +149,22 @@ from evalkit.generate import (
     reject,
 )
 from evalkit.logs import configure_logging, log_context, scrubber
+from evalkit.oidc import (
+    LOGIN_COOKIE,
+    SESSION_COOKIE,
+    Claims,
+    OidcClient,
+    OidcConfig,
+    OidcError,
+    PendingLogin,
+    SessionInfo,
+    StartedLogin,
+    authenticate_session,
+    revoke_session,
+    sign_in,
+    start_login,
+    take_login,
+)
 from evalkit.online import OnlineScorer
 from evalkit.otlp import OtlpError, parse_export
 from evalkit.power import DEFAULT_POWER, DEFAULT_SIMULATIONS
@@ -335,6 +356,7 @@ class Services:
     runner: Runner
     worker: Worker | None
     traces: Ingestor
+    oidc: OidcClient | None = None
     # Project slugs and ids already resolved to ids. Projects are never renamed
     # or removed, so an entry stays true; only hits are kept.
     project_ids: dict[str, str] = field(default_factory=dict)
@@ -356,9 +378,11 @@ OPERATOR_KIND = "operator"
 class Principal:
     """Who is calling: the operator (a token from ``EVALKIT_API_TOKENS``, or
     anyone on a loopback server without authentication), who may do anything
-    in any project, or a user holding an API key for one project."""
+    in any project, a user holding an API key for one project, or a user
+    signed in with a browser session (``session``), in the request's project."""
 
     identity: Identity | None = None
+    session: SessionInfo | None = None
 
     @property
     def operator(self) -> bool:
@@ -378,12 +402,20 @@ class Principal:
         if self.identity is None:
             return {"kind": OPERATOR_KIND, "user": None, "key": None, "role": "operator"}
         ident = self.identity
-        return {
+        out: dict[str, Any] = {
             "kind": ident.user.kind,
             "user": _user_json(ident.user),
-            "key": _key_json(ident.key),
+            "key": None if ident.key is None else _key_json(ident.key),
             "role": ident.role,
         }
+        if self.session is not None:
+            out["session"] = {
+                "id": self.session.id,
+                "issuer": self.session.issuer,
+                "created_at": _iso(self.session.created_at),
+                "expires_at": _iso(self.session.expires_at),
+            }
+        return out
 
 
 OPERATOR = Principal()
@@ -392,12 +424,17 @@ OPERATOR = Principal()
 async def authenticate(svc: Annotated[Services, Depends(services)], request: Request) -> Principal:
     """The caller. An API key (``ek_...``) is always checked, and so is any
     token when authentication is on; without it, a request with no token, or
-    with a token that is not a key, comes from the operator."""
+    with a token that is not a key, comes from the operator. Without an
+    ``Authorization`` header, a session cookie is checked when sign-in is on."""
     header = request.headers.get("authorization", "")
     scheme, _, token = header.partition(" ")
     token = token.strip()
     bearer = scheme.lower() == "bearer" and bool(token)
-    if bearer and looks_like_key(token):
+    cookie = request.cookies.get(SESSION_COOKIE)
+    config = svc.settings.oidc
+    if not header and cookie and config is not None:
+        principal = await _session_principal(svc, config, request, cookie)
+    elif bearer and looks_like_key(token):
 
         def check() -> Identity | None:
             with using(ALL_PROJECTS), svc.sessions() as session:
@@ -422,6 +459,47 @@ async def authenticate(svc: Annotated[Services, Depends(services)], request: Req
         principal = OPERATOR
     request.state.principal = principal
     return principal
+
+
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _check_origin(config: OidcConfig, request: Request) -> None:
+    """Refuse a cookie request that changes something unless the browser says
+    it comes from evalkit's own origin: another site's page can make a
+    signed-in browser send a request, but cannot set its Origin header."""
+    if request.method in SAFE_METHODS:
+        return
+    origin = request.headers.get("origin", "").strip().lower()
+    if origin != config.origin:
+        raise PermissionDeniedError(
+            "a change made with a sign-in cookie must come from evalkit's own pages"
+        )
+
+
+async def _session_principal(
+    svc: Services, config: OidcConfig, request: Request, cookie: str
+) -> Principal:
+    _check_origin(config, request)
+    project = await _resolve_project(
+        svc, request.headers.get(PROJECT_HEADER, "").strip() or DEFAULT_PROJECT
+    )
+
+    def check() -> tuple[Identity, SessionInfo] | None:
+        with using(ALL_PROJECTS), svc.sessions() as session:
+            found = authenticate_session(session, cookie, config)
+            if found is None:
+                return None
+            user, info = found
+            member = session.get(Membership, (project, user.id))
+            session.commit()
+            role = None if member is None else Role(member.role)
+            return Identity(user, None, project, role), info
+
+    found = await asyncio.to_thread(check)
+    if found is None:
+        raise _UnauthenticatedError
+    return Principal(found[0], session=found[1])
 
 
 Caller = Annotated[Principal, Depends(authenticate)]
@@ -1533,6 +1611,129 @@ async def healthz(svc: Svc) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
+# Sign-in (evalkit.oidc) ------------------------------------------------------
+
+_PRINTABLE = re.compile(r"[^\x20-\x7e]")
+
+
+def _oidc(svc: Services) -> tuple[OidcClient, OidcConfig]:
+    # The routes exist only when sign-in is configured.
+    return cast(OidcClient, svc.oidc), cast(OidcConfig, svc.settings.oidc)
+
+
+def _cookie_options(config: OidcConfig) -> dict[str, Any]:
+    return {"httponly": True, "secure": config.secure_cookies, "samesite": "lax"}
+
+
+async def auth_login(
+    request: Request,
+    svc: Svc,
+    next: Annotated[str | None, Query(max_length=2048)] = None,
+) -> Response:
+    """Start a sign-in: remember it, tie it to this browser and send the
+    browser to the identity provider."""
+    client, config = _oidc(svc)
+    try:
+        await client.metadata()
+    except OidcError as exc:
+        log.warning("oidc provider unavailable", extra={"reason": str(exc)})
+        return _error(503, "unavailable", str(exc), _request_id(request.scope))
+
+    def store(session: Session) -> StartedLogin:
+        started = start_login(session, config, next or "")
+        session.commit()
+        return started
+
+    with using(ALL_PROJECTS):
+        started = await _in_session(svc, store)
+    url = await client.authorization_url(started.state, started.nonce, started.verifier)
+    response = RedirectResponse(url, status_code=302)
+    response.headers["Cache-Control"] = "no-store"
+    response.set_cookie(
+        LOGIN_COOKIE,
+        started.binding,
+        max_age=int(config.login_seconds),
+        path="/auth",
+        **_cookie_options(config),
+    )
+    return response
+
+
+async def _verified(
+    client: OidcClient, pending: PendingLogin, code: str | None, error: str | None
+) -> Claims:
+    if error is not None:
+        reason = _PRINTABLE.sub("", error)[:100]
+        raise OidcError(f"the identity provider did not sign you in: {reason}")
+    if not code:
+        raise OidcError("the identity provider sent no authorization code")
+    id_token = await client.exchange(code, pending.verifier)
+    return await client.verify(id_token, pending.nonce)
+
+
+async def auth_callback(
+    request: Request,
+    svc: Svc,
+    code: Annotated[str | None, Query(max_length=4096)] = None,
+    state: Annotated[str | None, Query(max_length=256)] = None,
+    error: Annotated[str | None, Query(max_length=256)] = None,
+) -> Response:
+    """Finish a sign-in: take the login back once, exchange the code, verify
+    the ID token, map the user and open a session."""
+    client, config = _oidc(svc)
+    binding = request.cookies.get(LOGIN_COOKIE)
+    request_id = _request_id(request.scope)
+
+    def take(session: Session) -> PendingLogin:
+        try:
+            return take_login(session, state or "", binding)
+        finally:
+            session.commit()  # a state is used up even by a failed try
+
+    try:
+        with using(ALL_PROJECTS):
+            pending = await _in_session(svc, take)
+        claims = await _verified(client, pending, code, error)
+    except OidcError as exc:
+        log.warning("oidc sign-in failed", extra={"reason": str(exc)})
+        failed = _error(401, "unauthenticated", str(exc), request_id)
+        failed.delete_cookie(LOGIN_COOKIE, path="/auth", **_cookie_options(config))
+        return failed
+    signed = await asyncio.to_thread(sign_in, svc.sessions, config, claims)
+    log.info("signed in", extra={"user": signed.user.id, "session": signed.session.id})
+    response = RedirectResponse(pending.next_path, status_code=303)
+    response.headers["Cache-Control"] = "no-store"
+    response.delete_cookie(LOGIN_COOKIE, path="/auth", **_cookie_options(config))
+    response.set_cookie(
+        SESSION_COOKIE,
+        signed.token,
+        max_age=int(config.session_seconds),
+        path="/",
+        **_cookie_options(config),
+    )
+    return response
+
+
+async def auth_logout(request: Request, svc: Svc) -> Response:
+    """End this browser's session, if it has one, and forget its cookie."""
+    _, config = _oidc(svc)
+    _check_origin(config, request)
+    cookie = request.cookies.get(SESSION_COOKIE)
+    ended = False
+    if cookie:
+
+        def end(session: Session) -> bool:
+            done = revoke_session(session, cookie)
+            session.commit()
+            return done
+
+        with using(ALL_PROJECTS):
+            ended = await _in_session(svc, end)
+    response = JSONResponse({"signed_out": ended})
+    response.delete_cookie(SESSION_COOKIE, path="/", **_cookie_options(config))
+    return response
+
+
 async def prometheus() -> PlainTextResponse:
     return PlainTextResponse(generate_latest(metrics.REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
@@ -1607,6 +1808,7 @@ def create_app(
     *,
     sessions: sessionmaker[Session] | None = None,
     claude: ClaudeClient | None = None,
+    oidc: OidcClient | None = None,
 ) -> FastAPI:
     if sessions is None:
         sessions = make_session_factory(make_engine(settings.database_url), None)
@@ -1646,7 +1848,8 @@ def create_app(
         Redactor(settings.redaction),
         evaluators=settings.online.evaluators,
     )
-    svc = Services(settings, sessions, runner, worker, ingestor)
+    sign_in_client = oidc or (None if settings.oidc is None else OidcClient(settings.oidc))
+    svc = Services(settings, sessions, runner, worker, ingestor, oidc=sign_in_client)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -1660,6 +1863,8 @@ def create_app(
                 await serving
             await providers.aclose()
             await claude_client.aclose()
+            if sign_in_client is not None:
+                await sign_in_client.aclose()
 
     app = FastAPI(title="evalkit", version="1", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.services = svc
@@ -1670,10 +1875,18 @@ def create_app(
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(Exception, _internal)
     app.add_api_route("/healthz", healthz, methods=["GET"])
+    if sign_in_client is not None:
+        _add_auth_routes(app)
     app.add_api_route("/metrics", prometheus, methods=["GET"], dependencies=[Depends(authorize)])
     app.include_router(router)
     check_routes(_declared_routes(app))
     return app
+
+
+def _add_auth_routes(app: FastAPI) -> None:
+    app.add_api_route("/auth/login", auth_login, methods=["GET"])
+    app.add_api_route("/auth/callback", auth_callback, methods=["GET"])
+    app.add_api_route("/auth/logout", auth_logout, methods=["POST"])
 
 
 def _declared_routes(app: FastAPI) -> list[tuple[str, str]]:

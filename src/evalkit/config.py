@@ -40,6 +40,10 @@ a silent precedence rule.
                                 webhook's secret_env names the variable holding its secret)
     EVALKIT_PROVIDERS_FILE      TOML [providers.<name>] tables: OpenAI-compatible and Gemini
                                 servers judges may call (see ``evalkit.providers.registry``)
+    EVALKIT_OIDC_FILE           TOML [oidc] table: sign-in with an OpenID Connect provider
+                                (issuer, client, redirect_uri, groups-to-roles mapping); its
+                                client_secret_env names the variable holding the client secret
+                                (see ``evalkit.oidc``). Turns authentication on.
     ANTHROPIC_API_KEY           Claude API key (secret)
     OPENAI_API_KEY              key for the built-in ``openai`` provider (secret)
     GEMINI_API_KEY              key for the built-in ``gemini`` provider (secret)
@@ -72,6 +76,7 @@ from pydantic import (
 
 from evalkit.blobs import BlobStore, open_store
 from evalkit.drift import DriftConfig, ScoreMonitor
+from evalkit.oidc import OidcConfig
 from evalkit.online import OnlineConfig
 from evalkit.pricing import ModelPrice, PriceBook
 from evalkit.providers.registry import PROVIDER_NAME, ProviderConfig, builtin_providers
@@ -124,6 +129,7 @@ class Settings(BaseModel):
     blob_region: str = Field(default="us-east-1", pattern=r"^[a-z0-9-]{1,64}$")
     blob_min_bytes: int = Field(default=64 * 1024, ge=0)
     blob_grace_seconds: float = Field(default=3600.0, ge=0)
+    oidc: OidcConfig | None = None
 
     @model_validator(mode="after")
     def _drift_evaluators(self) -> Settings:
@@ -142,7 +148,7 @@ class Settings(BaseModel):
 
     @property
     def auth_enabled(self) -> bool:
-        return bool(self.api_token_digests) or self.require_auth
+        return bool(self.api_token_digests) or self.require_auth or self.oidc is not None
 
     @property
     def host_is_loopback(self) -> bool:
@@ -171,6 +177,8 @@ class Settings(BaseModel):
         values.extend(
             s.get_secret_value() for s in (self.blob_access_key, self.blob_secret_key) if s
         )
+        if self.oidc is not None and self.oidc.client_secret is not None:
+            values.append(self.oidc.client_secret.get_secret_value())
         return values
 
     @classmethod
@@ -242,15 +250,7 @@ class Settings(BaseModel):
             path = env.get(var, "").strip()
             if path:
                 values[table] = load_toml_table(path, table)
-        endpoints_file = env.get("EVALKIT_HTTP_TARGETS_FILE", "").strip()
-        if endpoints_file:
-            values["http_endpoints"] = _endpoints(env, load_toml_table(endpoints_file, "endpoints"))
-        drift_file = env.get("EVALKIT_DRIFT_FILE", "").strip()
-        if drift_file:
-            values["drift"] = _drift(env, load_toml_table(drift_file, "drift"))
-        providers_file = env.get("EVALKIT_PROVIDERS_FILE", "").strip()
-        if providers_file:
-            values["providers"] = _providers(env, load_toml_table(providers_file, "providers"))
+        values.update(_tables_with_secrets(env))
 
         try:
             settings = cls.model_validate(values)
@@ -413,6 +413,37 @@ def _providers(env: Mapping[str, str], table: dict[str, object]) -> dict[str, ob
             provider["api_key"] = key
             provider["key_required"] = True
         out[name] = provider
+    return out
+
+
+def _tables_with_secrets(env: Mapping[str, str]) -> dict[str, object]:
+    """The TOML files whose tables name the variables that hold their secrets."""
+    values: dict[str, object] = {}
+    for var, table, field, resolve in (
+        ("EVALKIT_HTTP_TARGETS_FILE", "endpoints", "http_endpoints", _endpoints),
+        ("EVALKIT_DRIFT_FILE", "drift", "drift", _drift),
+        ("EVALKIT_PROVIDERS_FILE", "providers", "providers", _providers),
+        ("EVALKIT_OIDC_FILE", "oidc", "oidc", _oidc),
+    ):
+        path = env.get(var, "").strip()
+        if path:
+            values[field] = resolve(env, load_toml_table(path, table))
+    return values
+
+
+def _oidc(env: Mapping[str, str], table: dict[str, object]) -> dict[str, object]:
+    """The oidc table with ``client_secret_env`` resolved to the secret it names."""
+    out = dict(table)
+    if "client_secret" in out:
+        raise ConfigError(
+            "oidc: give the client secret with client_secret_env, the variable that holds it"
+        )
+    var = out.pop("client_secret_env", None)
+    if var is not None:
+        secret = read_secret(env, str(var))
+        if secret is None:
+            raise ConfigError(f"oidc: the client secret needs {var} or {var}_FILE")
+        out["client_secret"] = secret
     return out
 
 

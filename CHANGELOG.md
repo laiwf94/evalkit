@@ -701,3 +701,15 @@ product from week 5 (#26), production traces from week 7 (#28), and red-team sui
   and commands `evalkit user`, `member`, `service-account` and `key`. Operator
   tokens (`EVALKIT_API_TOKENS`) keep full access to every project;
   `EVALKIT_REQUIRE_AUTH=1` requires a key on a server without them.
+- **Sign-in with OpenID Connect** (migration 0029, `src/evalkit/oidc.py`,
+  `EVALKIT_OIDC_FILE`): `GET /auth/login` and `/auth/callback` run the
+  authorization code flow with PKCE, a one-time `state` bound to the browser
+  and a `nonce`; ID tokens are verified against the provider's JWKS (cached,
+  refetched on rotation at most once a minute) with PyJWT, asymmetric
+  algorithms only. A provider's subject is linked to a user, and a first
+  sign-in with a verified email links to a person already known. `[[oidc.roles]]`
+  maps groups (any dotted claim) to roles in projects, synced at every sign-in.
+  Server-side sessions (`es_<id>_<secret>` cookie, stored hashed) work in the
+  request's project with the user's role there, expire after 12 hours or 2
+  idle, end at `POST /auth/logout` or when the user is disabled, and need
+  evalkit's own `Origin` for writes. Adds `pyjwt[crypto]`.

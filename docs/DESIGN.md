@@ -3398,6 +3398,80 @@ token acts as the operator, as a local server always has, but a key that is
 sent is still checked, so a mistyped key is a 401 rather than silently acting
 as the operator. A non-loopback address still needs one of the two.
 
+### Signing in with OIDC
+
+**Why OIDC and not SAML or passwords.** Every identity provider teams use
+speaks OpenID Connect, it rides on the JSON and HTTP evalkit already has, and
+it means evalkit never stores a password. SAML would add an XML signature
+stack for providers that all offer OIDC too.
+
+**The flow.** Authorization code with PKCE (S256), the flow the OAuth 2.0
+security best current practice recommends for every client, confidential or
+not. Discovery gives the endpoints, and its `issuer` must equal the configured
+one exactly, so a document served from the right host cannot name another
+issuer. The login in progress is stored server-side under the SHA-256 of its
+`state`, with the `nonce` and the PKCE verifier, and is deleted when the
+callback takes it, whatever happens next: a state is good for one try. A
+short-lived cookie scoped to `/auth` holds a second random value whose hash is
+stored with the login, and the callback refuses a login without it. Without
+that binding, an attacker could start a login, sign in as themselves at the
+provider and send the victim the callback link, signing the victim into the
+attacker's account (login CSRF). The login lives in the database rather than
+in a signed cookie so any API process can finish a login another started, and
+a replay finds nothing.
+
+**Verifying the ID token.** PyJWT does the JOSE parsing and signature
+checks; writing those by hand is how verification bugs happen. evalkit
+decides what is acceptable: only asymmetric algorithms (an HMAC would be keyed
+with the client secret, which evalkit also holds, and `none` proves nothing),
+and only those the provider advertises; a JWK that names an algorithm only
+verifies that one. Issuer and audience are checked, `azp` must be evalkit when
+there are several audiences, the nonce must be the login's (compared in
+constant time), and the times are checked against evalkit's clock with a
+minute of leeway, including an `iat` no older than a login may last. The
+token is taken straight from the token endpoint over TLS, but it is verified
+anyway: it is the only thing that says who signed in, and checking it costs
+one cached key lookup.
+
+**Caching the provider.** The discovery document and the JWKS are cached
+for an hour (`metadata_seconds`). An ID token whose key id the cache lacks
+fetches the JWKS again, so a rotation is followed at once, but at most once a
+minute, so tokens with made-up key ids cannot turn into a fetch each. Every
+fetch follows no redirects, ignores proxy variables, has a timeout and reads
+at most 1 MiB. The issuer and the endpoints must be HTTPS except on a loopback
+host, or with `allow_insecure_http` for a provider on a private network.
+
+**Users.** A person is linked to `(issuer, sub)`, the only stable name the
+specification promises; an email can change or be reassigned at the
+provider. A first sign-in links to an existing person only through an email
+the provider marks verified, otherwise anyone who could set their email at the
+provider could take over that person here. By default an unverified email is
+refused outright (`require_verified_email`).
+
+**Groups to roles.** The provider is the source of truth for the projects
+the mapping names, and only for those: at each sign-in the role there becomes
+the highest any of the person's groups give, and a person no group maps is
+removed. Projects the mapping does not name keep the roles admins give in
+evalkit, so a deployment can manage some projects from the provider and
+others by hand. The last admin of a project is kept and the skip is logged,
+the same rule member management follows. Roles change at sign-in, not on
+every request: evalkit does not see group changes in between, which bounds
+how long a removed person keeps their role to the session's lifetime (12
+hours by default); disabling the user stops them at once.
+
+**Sessions.** Server-side rows, not self-contained tokens, so signing out
+and disabling a user take effect on the next request. The cookie,
+`es_<id>_<secret>`, works like an API key: only the SHA-256 of the 256-bit
+secret is stored and one primary-key read checks it. It is HttpOnly (page
+scripts cannot read it), SameSite=Lax (other sites' subrequests do not carry
+it) and Secure when evalkit is served over HTTPS. Lax still sends it on a
+top-level navigation from another site, so any request that changes something
+must also carry an `Origin` equal to evalkit's own, which a browser sets and a
+page cannot forge. A session belongs to a person rather than a project, like
+the person themselves, and takes the role from the request's project at that
+moment; a demotion applies on the next request. It ends after 12 hours, or 2
+hours idle; `last_seen_at` is written at most once a minute.
+
 ## Third-party packages
 
 Each pinned to an exact version released at least two weeks before the lock
@@ -3416,6 +3490,7 @@ allowed newer versions because `pip-audit` flagged the older ones.
 | `regex` | Per-match time limits; the standard `re` module has none. |
 | `jsonschema`, `referencing` | Draft 2020-12 validation without remote reference retrieval. |
 | `prometheus-client` | Standard metrics exposition. |
+| `pyjwt[crypto]` (with `cryptography`) | Verifying OIDC ID tokens: JOSE parsing and RSA, ECDSA and EdDSA signatures are not worth writing ourselves. |
 | `evalkit-trace` (the tracing SDK in `sdk/python`) | Nothing: standard library only, so adding it to a service cannot conflict with that service's pins. |
 | dev: `pytest`, `hypothesis`, `testcontainers`, `ruff`, `mypy`, `pip-audit` | Tests, property tests, real PostgreSQL, S3 and the image itself in tests, lint and format, types, vulnerability audit. |
 

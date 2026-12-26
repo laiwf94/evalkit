@@ -82,8 +82,17 @@ def seed(s: Session, name: str = "d", run_id: str = "r1") -> tuple[Dataset, Run]
 
 def test_every_table_but_the_shared_ones_belongs_to_a_project() -> None:
     tables = set(Base.metadata.tables)
-    # A person belongs to several projects, through a membership in each.
-    assert tables - OWNED_TABLES == {"projects", "rate_limits", "users"}
+    # A person belongs to several projects, through a membership in each, and
+    # so do their sign-in identities and browser sessions; a login in progress
+    # belongs to nobody yet (evalkit.oidc).
+    assert tables - OWNED_TABLES == {
+        "projects",
+        "rate_limits",
+        "users",
+        "oidc_identities",
+        "oidc_logins",
+        "web_sessions",
+    }
     for name in OWNED_TABLES:
         column = Base.metadata.tables[name].c.project_id
         assert not column.nullable

@@ -108,11 +108,12 @@ class IssuedKey:
 
 @dataclass(frozen=True)
 class Identity:
-    """Who a request with a valid key acts as, in which project and role.
-    ``role`` is None when the user is no longer a member of the project."""
+    """Who a request with a valid key, or a signed-in browser
+    (``evalkit.oidc``, ``key`` None), acts as, in which project and role.
+    ``role`` is None when the user is not a member of the project."""
 
     user: UserInfo
-    key: KeyInfo
+    key: KeyInfo | None
     project: str
     role: Role | None
 

@@ -1994,6 +1994,56 @@ made. To accept only users' keys, set `EVALKIT_REQUIRE_AUTH=1` instead. On a
 loopback address without either, a request without a token acts as the
 operator, as before, but a key that is sent is always checked.
 
+### Signing in with an identity provider
+
+People can sign in with a browser through any OpenID Connect provider
+(Keycloak, Okta, Entra ID, Google, Dex and so on) instead of holding keys.
+Register evalkit as a client whose redirect URI is evalkit's own address
+ending in `/auth/callback`, and point `EVALKIT_OIDC_FILE` at an `[oidc]`
+table:
+
+```toml
+[oidc]
+issuer = "https://idp.example.com/realms/acme"
+client_id = "evalkit"
+client_secret_env = "EVALKIT_OIDC_CLIENT_SECRET"   # the variable holding the secret
+redirect_uri = "https://evalkit.example.com/auth/callback"
+groups_claim = "groups"            # a dotted path, e.g. "realm_access.roles"
+# client_auth = "client_secret_post"   # or "none" for a public client (PKCE only)
+# session_seconds = 43200   idle_seconds = 7200
+
+[[oidc.roles]]
+group = "ml-platform"
+project = "default"
+role = "admin"
+
+[[oidc.roles]]
+group = "search-team"
+project = "search"
+role = "editor"
+```
+
+`GET /auth/login?next=/v1/runs` sends the browser to the provider and
+`/auth/callback` brings it back signed in, with an HttpOnly session cookie.
+The flow is the authorization code flow with PKCE, a one-time `state` tied to
+the browser and a `nonce`; the ID token's signature is checked against the
+provider's published keys (cached, and fetched again when the provider rotates
+them), along with its issuer, audience, times and nonce. A person is linked by
+the provider's subject; the first time, a verified email that evalkit already
+knows links to that person, so you can add someone by email before they sign
+in. Each `[[oidc.roles]]` entry gives a group a role in a project: at every
+sign-in the person's role in the projects the entries name follows their
+groups (the highest role wins; no matching group removes them, except a
+project's last admin), and other projects keep the roles given in evalkit.
+Someone who ends up a member of no project is refused.
+
+A session works in whichever project the `Evalkit-Project` header names, with
+the person's role there. It lasts 12 hours, ends after 2 hours without a
+request, at `POST /auth/logout`, or when the user is disabled. Requests that
+change something with the cookie must carry evalkit's own `Origin`, so another
+site cannot write through a signed-in browser. Setting `EVALKIT_OIDC_FILE`
+turns authentication on; keys and operator tokens keep working alongside it.
+
 Every `/v1` route takes `Authorization: Bearer <token>` (a key or an operator
 token).
 
@@ -2034,6 +2084,7 @@ token).
 | `GET /v1/matrices/{id}[?metric=&latency=p95]` | The matrix report: variants, frontier, paired steps. |
 | `POST /v1/compare` | Paired comparison of two runs (on two versions of a dataset: over the cases both have unchanged, reported in `dataset_change`), and per slice with `slices` (`by`, `min_slice_size`, `require`, `any_slice`); `passed` and `failures` say whether the gate passes. |
 | `POST /v1/traces` | OTLP/HTTP trace export in JSON (`Content-Type: application/json`, optionally gzip). Spans are sampled per trace, redacted and stored once; the answer is OTLP's `ExportTraceServiceResponse`, with `partialSuccess` counting the spans it rejected. 415 for protobuf. |
+| `GET /auth/login?next=`, `GET /auth/callback`, `POST /auth/logout` | Sign in through the OIDC provider (only with `EVALKIT_OIDC_FILE`): redirect to the provider; come back with a session cookie and go to `next`; end the session. |
 | `GET /healthz`, `GET /metrics` | Health (no auth, checks the database) and Prometheus metrics. |
 
 Errors look like `{"error":{"code":"invalid_argument","message":"...","request_id":"..."}}`
@@ -2404,6 +2455,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Projects | `tests/test_projects.py` checks that every table but `projects` and `rate_limits` has a required `project_id` referencing `projects`, and that only the client-keyed tables carry it in their primary keys. Another project's rows are never returned by `get`, a count over `select_from`, a join, a subquery, an alias or a relationship load, and are never changed or deleted by an unfiltered UPDATE or DELETE. Inserts are stamped with the session's project (ORM adds, bulk inserts, multi-row VALUES and upserts). Writing into, moving to or deleting from another project is refused. A session without a project, or a Core statement on a project table, cannot touch the table at all. `ALL_PROJECTS` reads everything and writes only rows that name their project. The same dataset, prompt, queue, monitor and trace names can exist in two projects. Migrations 0026 and 0027 are run on a database holding rows from before projects: the rows are backfilled, a NULL written between the steps is caught by the contract step, nothing is lost in the SQLite rebuilds, a broken reference fails the migration, and the downgrade keeps the rows but is refused while other projects exist. `tests/e2e/test_projects_postgres.py` runs the same migrations on PostgreSQL 16, compares the schema with the models, and ingests the same trace id into two projects through COPY. |
 | Project selection | `tests/test_project_selection.py` checks that sessions take their project from `using`, in the tasks and threads it starts, and that the API server's factory refuses a session outside a project. It runs the API as `evalkit serve` builds it, with an embedded worker and an online evaluator: the same dataset name holds different cases in two projects, a run in each executes in its own, another project's runs are 404 for every read and write, an unknown or oversized header is refused, and one trace id sent to both projects is stored and scored twice, once in each. Online scoring claims every project in one statement and charges each project's budget; drift monitors run per project, and a silence in one project leaves another's alert to be sent, with the project in its body. Cache sweeps called from one project still sweep every project. The CLI's `project create/list`, `--project`, `EVALKIT_PROJECT` and the SDK's project header are covered too. |
 | Users, roles and keys | `tests/test_accounts.py` walks the route table with a key of each role and checks that every route answers 403 exactly when the role lacks its permission, and that the app and the table name the same routes. People are shared across projects with a role in each; service accounts are named within their project and cannot join another. A key is stored only as the SHA-256 of its secret, needs a membership, never carries more than its user's role, and stops when it is revoked, expires (to the second), its user is disabled (and works again when enabled) or leaves the project, which revokes it; a demotion applies on the next request, and `last_used_at` is written at most once a minute. A project keeps its last admin. Inserts that lose a race to another connection are conflicts. Over the API a key works in its own project only, viewers issue and revoke their own keys, admins issue keys for service accounts but not for people, and operator tokens, `EVALKIT_REQUIRE_AUTH` and a server without authentication behave as documented. The CLI's `user`, `member`, `service-account` and `key` commands are covered too. |
+| OIDC sign-in | `tests/test_oidc.py` runs the whole flow against a fake provider (`tests/fake_oidc.py`) that checks the PKCE verifier, the redirect URI and the client's authentication. ID tokens are refused for another audience or issuer, an expired, future, too old or not-yet-valid time, another nonce, a bad signature, `none` and HMAC algorithms, an unknown key id, a JWK naming another algorithm, and a missing `azp` with several audiences. The JWKS is fetched once, not again for a forged key id within a minute, and again for a rotated key. A login is used once, only by the browser that started it, within ten minutes. A subject keeps its user when its email changes; an unverified email never takes over a known person; roles follow groups at each sign-in and keep a project's last admin. Sessions end when expired, idle, signed out or their user is disabled; cookie writes need evalkit's Origin; the header picks the project. |
 | Repeated samples | `tests/test_repeated.py` checks pass@k and pass^k against the binomial formulas in exact fractions for every n up to 12, values worked out by hand (2 passes in 5: pass@2 0.7, pass^2 0.1) and their unbiasedness (the expected estimate over Binomial(n, p) is exactly 1 - (1 - p)^k and p^k, while plugging in c / n is biased), and stays finite at 1,000 samples. Consistency matches a brute-force pair count (Hypothesis) and equals the agreement rate for pass/fail. The two-level bootstrap equals the ordinary one with one sample per case, never mixes samples across cases, and over 300 simulated runs covers the true mean 96.7% of the time for a nominal 95%, where pooling the samples as independent cases covers 78.7%; the paired form covers zero for equal systems and is far narrower than two independent intervals. `tests/test_samples.py` runs `samples = 3` and 4 through the runner: every (case, sample) is executed and saved exactly once, also after a drain and resume and with two runners sharing the run; leases put every first sample before any second; each sample has its own cache entry, a rerun replays all of them and sample 0 keys equal the keys from before samples existed; batch mode sends one request per sample; score arrays and comparisons use per-case means; migration 0020 upgrades and downgrades with data. `tests/test_sample_summary.py` checks that a sampled run's summary equals `evalkit.repeated` over the scores read straight from its result rows, whether completed, still running or recompacted after 0021, and at another resample count; that `evalkit run verify` catches and repairs a tampered sample matrix or summary; that the paired two-level interval in a comparison equals the bootstrap over matrices built from the rows, for two sampled runs, a sampled and a single-sample run, and two dataset versions; that large runs fall back to the case bootstrap and say so; and the CLI, API and migration 0021. |
 | Tournaments | `tests/test_tournament.py` checks the Bradley-Terry fit against values worked out by hand (3 wins in 4 plus the virtual tie: strengths +-log(7/3)/2, and the standard error of their difference 1/sqrt(5 x 0.7 x 0.3)), that it solves the score equations from any start (Hypothesis), and that every accelerated MM cycle increases the likelihood. Batches are dealt evenly over the open pairs, never repeat a case for a pair and skip cases a run has no output for; the budget stop is exact, a cost limit stops with its standings once not one more comparison fits (spending within one comparison of the limit and never past it, one comparison at a time while nothing has cost anything), void verdicts count against it, a pair of equal candidates does not hold up the others, and a tournament stops `exhausted` when its open pairs run out of cases. Over 200 simulated tournaments of six candidates (neighbours 62% to 38%, 10% judge ties, shuffled indexes) all 200 settle in the true order. Over stored runs with a content-aware fake judge it ranks three runs correctly, stores and replays every comparison, reruns free from the verdict cache, ties identical answers without a judge call, and keeps an interrupted tournament's comparisons; the CLI is tested end to end. |
 | Validity suites | `tests/test_validity.py` runs each decision method's Monte Carlo suite and a Hypothesis property twice: on the real method, which must pass, and on a broken variant, which must fail. Planning from an unpaired SD gives 100% power where 80% was promised (the real plan: 81.8% at the planned size, 80.0% at the planned MDE, over 1,000 runs of the real gate); an unpaired interval is 2 to 3.6 times as wide as the difference's real spread (the paired one 1.02, and 1.31 for sampled runs); a gate-run reading a dataset stored by category in file order fails 50.9% of 1,000 equal candidates (random order: 0.2%); plug-in pass@k and pass^k are off by 23 to 52 standard errors (the unbiased estimators within 1.4); ranking a tournament by win rate finds the true order in 23.5% of 200 trials (Bradley-Terry: 100%). See docs/DESIGN.md, "Validity suites". |

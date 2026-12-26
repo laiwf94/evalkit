@@ -183,8 +183,14 @@ ROUTES: Final[Mapping[tuple[str, str], Permission]] = {
     ("DELETE", "/v1/keys/{key_id}"): P.KEYS_OWN,
 }
 
-# Routes anyone may call: liveness, which says nothing about any project.
-PUBLIC: Final = frozenset({("GET", "/healthz")})
+# Sign-in (evalkit.oidc): how a browser gets a session in the first place, so
+# anyone may call them; sign-out ends only the caller's own session. The app
+# serves them only when sign-in is configured.
+SIGN_IN: Final = frozenset(
+    {("GET", "/auth/login"), ("GET", "/auth/callback"), ("POST", "/auth/logout")}
+)
+# Routes anyone may call: liveness, which says nothing about any project, and sign-in.
+PUBLIC: Final = frozenset({("GET", "/healthz")}) | SIGN_IN
 
 
 def permission_for(method: str, path: str) -> Permission | None:
@@ -213,6 +219,7 @@ __all__ = [
     "ROLES",
     "ROLE_PERMISSIONS",
     "ROUTES",
+    "SIGN_IN",
     "Permission",
     "Role",
     "allows",

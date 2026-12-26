@@ -1080,3 +1080,53 @@ class ApiKey(ProjectOwned, Base):
     expires_at: Mapped[datetime] = mapped_column()
     revoked_at: Mapped[datetime | None] = mapped_column(nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+
+class OidcIdentity(Base):
+    """The user an identity provider's subject signs in as (``evalkit.oidc``).
+    ``(issuer, subject)`` is the stable name of a person at their provider;
+    their email can change there without moving their sign-in to another user."""
+
+    __tablename__ = "oidc_identities"
+    __table_args__ = (Index("ix_oidc_identities_user", "user_id"),)
+
+    issuer: Mapped[str] = mapped_column(String(512), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(255), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="RESTRICT"))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    last_login_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class OidcLogin(Base):
+    """A sign-in in progress, from the redirect to the identity provider until
+    its callback, which uses it once. Keyed by the SHA-256 of ``state``;
+    ``binding`` is the SHA-256 of the cookie that ties it to one browser."""
+
+    __tablename__ = "oidc_logins"
+
+    state_digest: Mapped[bytes] = mapped_column(LargeBinary(32), primary_key=True)
+    binding_digest: Mapped[bytes] = mapped_column(LargeBinary(32))
+    nonce: Mapped[str] = mapped_column(String(128))
+    code_verifier: Mapped[str] = mapped_column(String(128))
+    next_path: Mapped[str] = mapped_column(String(2048))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column()
+
+
+class WebSession(Base):
+    """A signed-in browser: a user, not a project, like a person. Only the
+    SHA-256 of the cookie's secret is stored. Ends at ``expires_at``, after
+    ``idle`` without a request, or when revoked (sign-out)."""
+
+    __tablename__ = "web_sessions"
+    __table_args__ = (Index("ix_web_sessions_user", "user_id"),)
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="RESTRICT"))
+    digest: Mapped[bytes] = mapped_column(LargeBinary(32))
+    issuer: Mapped[str] = mapped_column(String(512))
+    subject: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column()
+    last_seen_at: Mapped[datetime] = mapped_column(default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(nullable=True)
