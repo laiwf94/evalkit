@@ -18,7 +18,7 @@ Roles are ordered, each granting everything the one below it grants:
   cases, labels and adjudicates annotation tasks and sends traces.
 * ``admin`` also manages the project's people: adds members and changes
   their roles, creates service accounts, and issues and revokes keys for
-  them.
+  them; and sets the project's run budgets (``evalkit.budget``).
 
 Every role may issue and revoke its own keys (``keys:own``); a key never
 carries more than its holder's role in its project. The operator, who holds a
@@ -75,6 +75,8 @@ class Permission(StrEnum):
     TRACES_WRITE = "traces:write"
     RUNS_READ = "runs:read"
     RUNS_WRITE = "runs:write"
+    BUDGET_READ = "budget:read"
+    BUDGET_ADMIN = "budget:admin"
     MEMBERS_READ = "members:read"
     MEMBERS_ADMIN = "members:admin"
     KEYS_OWN = "keys:own"
@@ -93,6 +95,7 @@ _VIEWER: Final = frozenset(
         P.ANNOTATIONS_READ,
         P.PROMPTS_READ,
         P.RUNS_READ,
+        P.BUDGET_READ,
         P.MEMBERS_READ,
         P.KEYS_OWN,
     }
@@ -105,7 +108,7 @@ _EDITOR: Final = _VIEWER | {
     P.TRACES_WRITE,
     P.RUNS_WRITE,
 }
-_ADMIN: Final = _EDITOR | {P.MEMBERS_ADMIN, P.KEYS_ADMIN}
+_ADMIN: Final = _EDITOR | {P.MEMBERS_ADMIN, P.KEYS_ADMIN, P.BUDGET_ADMIN}
 
 ROLE_PERMISSIONS: Final[Mapping[Role, frozenset[Permission]]] = {
     Role.VIEWER: _VIEWER,
@@ -171,6 +174,10 @@ ROUTES: Final[Mapping[tuple[str, str], Permission]] = {
     ("POST", "/v1/compare"): P.RUNS_READ,
     ("POST", "/v1/plan"): P.RUNS_READ,
     # People and keys
+    # Budgets
+    ("GET", "/v1/budget"): P.BUDGET_READ,
+    ("PUT", "/v1/budget"): P.BUDGET_ADMIN,
+    ("GET", "/v1/runs/{run_id}/budget"): P.BUDGET_READ,
     ("GET", "/v1/members"): P.MEMBERS_READ,
     ("POST", "/v1/members"): P.MEMBERS_ADMIN,
     ("PUT", "/v1/members/{user_id}"): P.MEMBERS_ADMIN,

@@ -66,7 +66,7 @@ JOINABLE = ("queued", "running")
 # over: it is never resumed.
 FINAL = ("completed", "cancelled", "stopped_early")
 # Statuses a resume puts back in the queue.
-REQUEUEABLE = ("pending", "interrupted", "failed")
+REQUEUEABLE = ("pending", "interrupted", "failed", "paused_budget")
 CANDIDATES = 8
 
 

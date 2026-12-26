@@ -115,6 +115,8 @@ def test_keys_people_and_clients_choose_include_the_project() -> None:
         "drift_monitors": ["project_id", "name"],
         "drift_windows": ["project_id", "monitor", "start"],
         "memberships": ["project_id", "user_id"],
+        "project_budgets": ["project_id"],
+        "cost_ledger": ["project_id", "scope", "key"],
     }
 
 

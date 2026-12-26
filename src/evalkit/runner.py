@@ -51,7 +51,7 @@ from sqlalchemy import ColumnElement, case, exists, false, func, or_, select, tr
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from evalkit import aggregates, cache, leases, matrix, metrics, prompts, runqueue
+from evalkit import aggregates, budget, cache, leases, matrix, metrics, prompts, runqueue
 from evalkit.blobs import BlobStore
 from evalkit.config import Settings
 from evalkit.datasets import Case, conversation_of, get_dataset, load_cases
@@ -134,7 +134,7 @@ log = logging.getLogger(__name__)
 WRITE_BATCH = 50
 WRITE_LINGER_SECONDS = 0.2
 MAX_ERROR_CHARS = 2000
-RESUMABLE = ("pending", "queued", "running", "interrupted", "failed")
+RESUMABLE = ("pending", "queued", "running", "interrupted", "failed", "paused_budget")
 STOPPED = ("cancelling", "cancelled")
 MIN_CLAIM = 64
 MAX_CLAIM = 500
@@ -336,6 +336,8 @@ class _Context:
     pending: dict[Unit, Case]
     keys: dict[Unit, str]
     hits: dict[str, Any]
+    # The run's side of the cost ledger, which every model call reserves on.
+    account: budget.RunAccount | None = None
     # Set by the writer after every write, for a feeder waiting on its own results.
     written: asyncio.Event = field(default_factory=asyncio.Event)
     # Set by a worker when the work queue falls to ``low_water``, to wake the feeder.
@@ -367,6 +369,8 @@ class _Control:
     # The status a drain ends in: None for "interrupted", or "stopped_early" when
     # a sequential gate decided the run before its last case.
     stop_as: str | None = None
+    # The error recorded with ``stop_as`` (why a budget paused the run).
+    stop_error: str = ""
     # Called on the event loop with the results of each write that were saved.
     on_written: Callable[[list[CaseResult]], None] | None = None
     # Called on the event loop with each result as a worker finishes it, before
@@ -654,6 +658,18 @@ class Runner:
         control.draining.set()
         return True
 
+    @staticmethod
+    def _pause(control: _Control, refusal: budget.Refusal) -> None:
+        """Drain the run because a budget refused a call, and record it as
+        ``paused_budget`` (unless a sequential gate already decided it)."""
+        if control.stop_as is None:
+            control.stop_as = "paused_budget"
+            then = (
+                "raise it, or wait for the next month," if refusal.scope == "month" else "raise it"
+            )
+            control.stop_error = f"paused: {refusal.message()}; {then} and resume the run"
+        control.draining.set()
+
     async def execute(self, run_id: str) -> ExecutionReport:
         """Execute ``run_id`` until it completes, is cancelled or drained."""
         return await self.execute_watched(run_id, None)
@@ -701,7 +717,9 @@ class Runner:
                 status = report.status
                 if status != "completed":
                     stop_as = control.stop_as or "interrupted"
-                    status = await asyncio.to_thread(self._finish, run_id, stop_as, "", exclusive)
+                    status = await asyncio.to_thread(
+                        self._finish, run_id, stop_as, control.stop_error, exclusive
+                    )
                     report = replace(report, status=status)
             except LeaseLostError:
                 status = "lease_lost"
@@ -736,6 +754,10 @@ class Runner:
     ) -> ExecutionReport:
         ctx, done = await self._prepare(run)
         concurrency = ctx.config.options.concurrency
+
+        def pause(refusal: budget.Refusal) -> None:
+            self._pause(control, refusal)
+
         results: asyncio.Queue[CaseResult | None] = asyncio.Queue(maxsize=WRITE_BATCH * 4)
         work: _WorkQueue = asyncio.Queue()
         unsaved: list[CaseResult] = []
@@ -746,7 +768,9 @@ class Runner:
                 )
                 heartbeat = group.create_task(self._heartbeat(run.id, exclusive))
                 feeder = group.create_task(
-                    self._feed(ctx, run, exclusive, work, results, stop=control.draining)
+                    self._feed(
+                        ctx, run, exclusive, work, results, stop=control.draining, on_refused=pause
+                    )
                 )
                 await asyncio.gather(
                     *(
@@ -757,6 +781,7 @@ class Runner:
                                 results,
                                 draining=control.draining,
                                 on_result=control.on_result,
+                                on_refused=pause,
                             )
                         )
                         for _ in range(concurrency)
@@ -800,6 +825,7 @@ class Runner:
         *,
         draining: asyncio.Event,
         on_result: Callable[[CaseResult], None] | None = None,
+        on_refused: Callable[[budget.Refusal], None] | None = None,
     ) -> None:
         counts = ctx.counts
         while True:
@@ -815,13 +841,24 @@ class Runner:
                 continue
             key = ctx.keys[case.id, sample]
             hit = ctx.hits.get(key)
+            spend = budget.track_case()
             with sampling(sample):
                 if hit is not None:
                     result = await self._from_cache(case, hit, ctx.scorers)
-                    counts["cached"] += 1
                 else:
                     result = await self._run_case(ctx, case, key)
-                    counts["executed"] += 1
+            if spend.refusal is not None:
+                # A call this case needed was refused before it was sent: its
+                # result would be an artefact of the budget, so it is not written.
+                # The case goes back with the unstarted ones, keeping any answer
+                # already paid for in the response cache for the resume.
+                if result.cache_entry is not None:
+                    await asyncio.to_thread(self._keep_cache, [result.cache_entry])
+                ctx.unstarted.append((case.id, sample))
+                if on_refused is not None:
+                    on_refused(spend.refusal)
+                continue
+            counts["cached" if hit is not None else "executed"] += 1
             result.sample = sample
             result.fence = fence
             counts["errors"] += result.status == "error"
@@ -839,6 +876,7 @@ class Runner:
         results: asyncio.Queue[CaseResult | None],
         *,
         stop: asyncio.Event,
+        on_refused: Callable[[budget.Refusal], None] | None = None,
     ) -> None:
         """Claim cases and queue them for the workers until none is left, or until
         ``stop`` is set (drain), when the cases no worker has started go back."""
@@ -848,7 +886,7 @@ class Runner:
             fences = {c.unit: c.fence for c in claims}
             uncached = [c.unit for c in claims if ctx.keys[c.unit] not in ctx.hits]
             handled, failed = await self._run_batch(
-                ctx, run.batch_id, uncached, fences=fences, results=results
+                ctx, run.batch_id, uncached, fences=fences, results=results, on_refused=on_refused
             )
             ctx.counts["batched"] = len(handled) - failed
             ctx.counts["errors"] += failed
@@ -900,8 +938,13 @@ class Runner:
             for c in cases
             if (c.id, sample) not in done
         }
+        # Every model call the run makes, its target's and its judges', is
+        # reserved on the cost ledger first.
+        providers = budget.BudgetedRegistry(
+            self.providers, await asyncio.to_thread(self._account, run.id, config.options)
+        )
         scorers = build_scorers(
-            config.scorers, allow_import_paths=self.allow_import_paths, providers=self.providers
+            config.scorers, allow_import_paths=self.allow_import_paths, providers=providers
         )
         _check_judges(run, scorers)
         if config.options.use_cache:
@@ -932,7 +975,7 @@ class Runner:
                     f"provider {target_spec.provider}'s configuration changed since the run "
                     "was created; start a new run"
                 )
-        target = self._build_target(config)
+        target = self._build_target(config, providers)
         _check_prices(run, target, scorers)
         options = config.options
         limit = options.rate_limit
@@ -1019,6 +1062,7 @@ class Runner:
             keys=keys,
             hits=hits,
             low_water=claim_size(config.options.concurrency) // 2,
+            account=providers.account,
         )
         return ctx, done
 
@@ -1047,6 +1091,7 @@ class Runner:
         *,
         fences: dict[Unit, int],
         results: asyncio.Queue[CaseResult | None],
+        on_refused: Callable[[budget.Refusal], None] | None = None,
     ) -> tuple[set[Unit], int]:
         """Send ``units`` (cases, each with a sample index) through the Message
         Batches API.
@@ -1059,9 +1104,10 @@ class Runner:
         errored, expired or were cancelled are left to the online workers.
         """
         target = ctx.target
-        if not (isinstance(target, PromptTarget) and isinstance(target.client, ClaudeClient)):
+        client = budget.unwrap(target.client) if isinstance(target, PromptTarget) else None
+        if not (isinstance(target, PromptTarget) and isinstance(client, ClaudeClient)):
             raise InvalidInputError("batch mode is only available for Claude prompt targets")
-        client, spec = target.client, target.spec
+        spec = target.spec
         handled: set[Unit] = set()
         failed = 0
         by_custom_id = {batch_custom_id(*unit): unit for unit in units}
@@ -1071,31 +1117,21 @@ class Runner:
                 call, limiter=ctx.limiter, policy=ctx.config.options.retry, stats=RetryStats()
             )
 
+        # The batch's bound, charged in full once it is submitted and refunded
+        # down to what its answers cost once they are read, by this process.
+        charged: tuple[str, int] | None = None
         if batch_id is None:
-            requests = []
-            for custom_id, unit in by_custom_id.items():
-                case = ctx.pending[unit]
-                try:
-                    prompt = target.prompt_for(case)
-                except InvalidInputError as exc:
-                    failure = self._error(case, exc.message, RetryStats(), time.perf_counter())
-                    failure.sample = unit[1]
-                    failure.fence = fences[unit]
-                    await results.put(failure)
-                    handled.add(unit)
-                    failed += 1
-                    continue
-                params = client.request_params(
-                    model=spec.model,
-                    prompt=prompt,
-                    system=spec.system,
-                    max_tokens=spec.max_tokens,
-                    effort=spec.effort,
-                )
-                requests.append({"custom_id": custom_id, "params": params})
+            requests, bound, failed = await self._batch_requests(
+                ctx, target, client, by_custom_id, handled=handled, fences=fences, results=results
+            )
             if not requests:
                 return handled, failed
-            batch = await retried(lambda: client.create_batch(requests))
+            submitted = await self._submit_batch(
+                ctx, client, requests, bound=bound, retried=retried, on_refused=on_refused
+            )
+            if submitted is None:
+                return handled, failed  # refused by a budget: nothing was sent
+            batch, charged = submitted
             batch_id = str(batch.id)
             await asyncio.to_thread(self._set_batch_id, ctx.run_id, batch_id)
             log.info("batch submitted", extra={"batch_id": batch_id, "requests": len(requests)})
@@ -1105,6 +1141,7 @@ class Runner:
                 break
             await self.clock.sleep(ctx.config.options.batch_poll_seconds)
         entries = await retried(lambda: client.batch_results(batch_id))
+        answered_micros = 0
         for entry in entries:
             answered = by_custom_id.get(entry.custom_id)
             if answered is None or answered in handled or entry.result.type != "succeeded":
@@ -1127,15 +1164,95 @@ class Runner:
             _record(result, "batch", target.provider)
             await results.put(result)
             handled.add(answered)
+            answered_micros += budget.to_micros(completion.usage.cost_usd)
+        if charged is not None and ctx.account is not None:
+            month, bound = charged
+            await ctx.account.settle(month, 0, answered_micros - bound)
         log.info("batch results saved", extra={"batch_id": batch_id, "answered": len(handled)})
         return handled, failed
 
-    def _build_target(self, config: StoredRun) -> Target:
+    async def _submit_batch(
+        self,
+        ctx: _Context,
+        client: ClaudeClient,
+        requests: list[dict[str, Any]],
+        *,
+        bound: int | None,
+        retried: Callable[[Callable[[], Any]], Any],
+        on_refused: Callable[[budget.Refusal], None] | None,
+    ) -> tuple[Any, tuple[str, int] | None] | None:
+        """Submit a batch after reserving its bound, and charge the whole bound.
+        Returns the batch and the (month, micro-dollars) charged, or None when a
+        budget refused it, after pausing the run."""
+        account = ctx.account
+        if account is None:
+            return await retried(lambda: client.create_batch(requests)), None
+        try:
+            held = await account.reserve(bound, client.name)
+        except budget.BudgetRefusedError as exc:
+            if on_refused is not None:
+                on_refused(exc.refusal)
+            return None
+        batch: Any = await account.paid_whole(
+            held, lambda: retried(lambda: client.create_batch(requests))
+        )
+        return batch, (held.month, held.micros)
+
+    async def _batch_requests(
+        self,
+        ctx: _Context,
+        target: PromptTarget,
+        client: ClaudeClient,
+        by_custom_id: dict[str, Unit],
+        *,
+        handled: set[Unit],
+        fences: dict[Unit, int],
+        results: asyncio.Queue[CaseResult | None],
+    ) -> tuple[list[dict[str, Any]], int | None, int]:
+        """The batch's requests, the most they can cost in micro-dollars, and
+        how many cases failed before submission (their results are queued and
+        their units added to ``handled``)."""
+        spec = target.spec
+        requests: list[dict[str, Any]] = []
+        bound: int | None = 0
+        failed = 0
+        for custom_id, unit in by_custom_id.items():
+            case = ctx.pending[unit]
+            try:
+                prompt = target.prompt_for(case)
+            except InvalidInputError as exc:
+                failure = self._error(case, exc.message, RetryStats(), time.perf_counter())
+                failure.sample = unit[1]
+                failure.fence = fences[unit]
+                await results.put(failure)
+                handled.add(unit)
+                failed += 1
+                continue
+            params = client.request_params(
+                model=spec.model,
+                prompt=prompt,
+                system=spec.system,
+                max_tokens=spec.max_tokens,
+                effort=spec.effort,
+            )
+            requests.append({"custom_id": custom_id, "params": params})
+            one = budget.call_bound(client.prices, spec.model, prompt, spec.system, spec.max_tokens)
+            bound = None if bound is None or one is None else bound + one
+        return requests, bound, failed
+
+    def _build_target(self, config: StoredRun, providers: ProviderRegistry) -> Target:
         if self._target_factory is not None:
             return self._target_factory(config.target)
         return build_target(
-            config.target, endpoints=self.settings.http_endpoints, providers=self.providers
+            config.target, endpoints=self.settings.http_endpoints, providers=providers
         )
+
+    def _account(self, run_id: str, options: RunOptions) -> budget.RunAccount:
+        """The run's side of the cost ledger, held to the lower of the project's
+        per-run limit and the run's own (read now: a change applies on resume)."""
+        with self.sessions() as session:
+            limit = budget.run_limit(budget.get_limits(session), options.budget_usd)
+        return budget.RunAccount(budget.Ledger(self.sessions), run_id, limit)
 
     async def _run_case(self, ctx: _Context, case: Case, key: str) -> CaseResult:
         stats = RetryStats()
@@ -1595,6 +1712,13 @@ class Runner:
         if into is not None:
             into.extend(r for r in batch if r.unit in accepted)
         return refused
+
+    def _keep_cache(self, cache_entries: list[dict[str, Any]]) -> None:
+        """Store response cache entries without results (a case the budget stopped)."""
+        entries = cache.offload(cache_entries, self.blobs, self.settings.blob_min_bytes)
+        with self._write_turn, self.sessions() as session:
+            cache.store(session, entries)
+            session.commit()
 
     def _metric_names(self, run_id: str) -> list[str]:
         names = self._metrics.get(run_id)

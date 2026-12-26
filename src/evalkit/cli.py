@@ -9,6 +9,8 @@ broken job:
     2  bad input: config, arguments, unknown dataset or run
     3  the run cannot be used: it failed, is incomplete, is being executed by
        another process, or cannot be paired; also any unexpected error
+    4  the run paused because its project's monthly budget or its own budget
+       is spent (raise the limit, then resume it with --resume)
     130 interrupted (the run is saved and can be resumed with --resume)
 
 Configuration comes from the environment (see ``evalkit.config``); the
@@ -37,7 +39,7 @@ from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
-from evalkit import __version__, aggregates, blobs, cache, runqueue
+from evalkit import __version__, aggregates, blobs, budget, cache, runqueue
 from evalkit import alerts as alerting
 from evalkit import drift as drift_mon
 from evalkit import online as online_eval
@@ -195,7 +197,7 @@ from evalkit.report import (
     summarize,
 )
 from evalkit.runner import Runner
-from evalkit.runspec import RunConfig
+from evalkit.runspec import RunConfig, RunOptions
 from evalkit.safety_report import SafetyReport, format_safety, rules_from, safety_report
 from evalkit.scorers.calibration import (
     DEFAULT_FOLDS,
@@ -240,6 +242,7 @@ from evalkit.worker import Worker, listen_url
 
 VERIFY = "verify"
 EXIT_OK, EXIT_REGRESSION, EXIT_INPUT, EXIT_UNUSABLE, EXIT_INTERRUPTED = 0, 1, 2, 3, 130
+EXIT_PAUSED = 4
 MAX_CONFIG_BYTES = 1024 * 1024
 JUDGE_SPEC: TypeAdapter[AnyJudgeSpec] = TypeAdapter(AnyJudgeSpec)
 SIMILARITY_SPEC: TypeAdapter[SemanticSimilaritySpec] = TypeAdapter(SemanticSimilaritySpec)
@@ -416,6 +419,9 @@ async def cmd_run(args: argparse.Namespace, app: App) -> int:
     with app.sessions() as session:
         summary = summarize(session, run_id)
     _emit(app.out, summary, args.json, _format_summary)
+    if summary.status == "paused_budget":
+        _err(f"{summary.error}; resume with: evalkit run --resume {run_id}")
+        return EXIT_PAUSED
     return EXIT_OK if summary.status == "completed" else EXIT_UNUSABLE
 
 
@@ -1582,6 +1588,66 @@ def _format_projects(projects: list[ProjectInfo]) -> str:
         f"{p.slug:<34}{p.created_at.strftime('%Y-%m-%d %H:%M UTC'):<22}{p.name}" for p in projects
     ]
     return "\n".join(lines) + "\n"
+
+
+def _limit_arg(value: str) -> float | None:
+    """A budget in USD, or ``none`` to remove the limit."""
+    if value.strip().lower() == "none":
+        return None
+    try:
+        usd = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r}: a number of USD, or none") from None
+    try:
+        budget.usd_to_limit(usd)  # refuses what the ledger cannot hold
+    except InvalidInputError as exc:
+        raise argparse.ArgumentTypeError(exc.message) from None
+    return usd
+
+
+async def cmd_budget(args: argparse.Namespace, app: App) -> int:
+    """``evalkit budget show|set``: the project's run budgets and this month's spend."""
+    with app.sessions() as session:
+        if args.budget_command == "set":
+            changes = {
+                name: getattr(args, name)
+                for name in ("monthly_usd", "run_usd")
+                if getattr(args, name) is not budget.KEEP
+            }
+            if not changes:
+                raise CliError("give --monthly or --per-run (a number of USD, or none)", EXIT_INPUT)
+            budget.set_limits(session, **changes)
+            session.commit()
+        if args.run:
+            run = session.get(Run, args.run)
+            if run is None:
+                raise NotFoundError(f"run {args.run} not found")
+            own = RunOptions.model_validate(run.options).budget_usd
+            spend = budget.run_spend(session, run.id, own)
+            _emit(app.out, spend.as_json() if args.json else spend, args.json, _format_balance)
+            return EXIT_OK
+        report = budget.project_spend(session, args.month)
+    _emit(app.out, report.as_json() if args.json else report, args.json, _format_budget)
+    return EXIT_OK
+
+
+def _micros(micros: int | None) -> str:
+    return "no limit" if micros is None else f"${micros / budget.MICROS:,.4f}"
+
+
+def _format_balance(b: budget.Balance) -> str:
+    what = f"month {b.key}" if b.scope == "month" else f"run {b.key}"
+    return (
+        f"{what}: {_micros(b.spent_micros)} spent, {_micros(b.reserved_micros)} reserved "
+        f"of {_micros(b.limit_micros)}; {b.calls} calls, {b.refused} refused\n"
+    )
+
+
+def _format_budget(report: budget.ProjectSpend) -> str:
+    return (
+        f"monthly limit  {_micros(report.limits.monthly_micros)}\n"
+        f"per-run limit  {_micros(report.limits.run_micros)}\n" + _format_balance(report.month)
+    )
 
 
 async def cmd_user(args: argparse.Namespace, app: App) -> int:
@@ -2833,6 +2899,32 @@ def _add_project_commands(sub: Any) -> None:
     proj.set_defaults(handler=cmd_project)
 
 
+def _add_budget_commands(sub: Any) -> None:
+    bud = sub.add_parser("budget", help="the project's run budgets and what runs spent")
+    bud_sub = bud.add_subparsers(dest="budget_command", required=True)
+    show = bud_sub.add_parser("show", help="the limits and a month's (or a run's) spend")
+    bset = bud_sub.add_parser("set", help="change the limits; the new ones are shown")
+    for p in (show, bset):
+        p.add_argument("--month", help="YYYY-MM, a UTC month (default: this one)")
+        p.add_argument("--run", help="show this run's spend and limit instead")
+        p.add_argument("--json", action="store_true", help="print JSON instead of text")
+    bset.add_argument(
+        "--monthly",
+        dest="monthly_usd",
+        type=_limit_arg,
+        default=budget.KEEP,
+        help="most all runs may spend in a UTC month, in USD, or none",
+    )
+    bset.add_argument(
+        "--per-run",
+        dest="run_usd",
+        type=_limit_arg,
+        default=budget.KEEP,
+        help="most one run may spend, in USD, or none (a run config may set a lower one)",
+    )
+    bud.set_defaults(handler=cmd_budget)
+
+
 def _add_account_commands(sub: Any) -> None:
     user = sub.add_parser("user", help="add, list, disable and enable users")
     user_sub = user.add_subparsers(dest="user_command", required=True)
@@ -2897,6 +2989,7 @@ def _add_account_commands(sub: Any) -> None:
 def _add_maintenance_commands(sub: Any) -> None:
     _add_project_commands(sub)
     _add_account_commands(sub)
+    _add_budget_commands(sub)
     ds = sub.add_parser("dataset", help="import, edit, diff, log, export or list datasets")
     ds_sub = ds.add_subparsers(dest="dataset_command", required=True)
     imp = ds_sub.add_parser("import")

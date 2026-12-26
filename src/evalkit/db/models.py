@@ -884,6 +884,37 @@ class OnlineBudget(ProjectOwned, Base):
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
+class ProjectBudget(ProjectOwned, Base):
+    """A project's spending limits for runs (``evalkit.budget``), in
+    micro-dollars: per UTC calendar month across all runs, and per run. None is
+    no limit."""
+
+    __tablename__ = "project_budgets"
+    __project_in_key__ = True
+
+    monthly_limit_micros: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    run_limit_micros: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class CostLedger(ProjectOwned, Base):
+    """What runs spent, in micro-dollars: one row per project and UTC month
+    (``scope = "month"``, ``key = "YYYY-MM"``) and one per run (``scope =
+    "run"``, ``key`` the run id). Reserved and settled like ``online_budgets``
+    (``evalkit.budget``)."""
+
+    __tablename__ = "cost_ledger"
+    __project_in_key__ = True
+
+    scope: Mapped[str] = mapped_column(String(8), primary_key=True)
+    key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    spent_micros: Mapped[int] = mapped_column(BigInteger, default=0)
+    reserved_micros: Mapped[int] = mapped_column(BigInteger, default=0)
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    refused: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
 class DriftMonitor(ProjectOwned, Base):
     """One drift monitor's detector state (``evalkit.drift``).
 

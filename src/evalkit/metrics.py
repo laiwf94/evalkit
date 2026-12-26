@@ -128,6 +128,12 @@ ONLINE_REFUSED = Counter(
     ["evaluator"],
     registry=REGISTRY,
 )
+RUN_BUDGET_REFUSALS = Counter(
+    "evalkit_run_budget_refusals_total",
+    "Run model calls not made because a project's monthly or a run's budget could not cover them.",
+    ["scope"],
+    registry=REGISTRY,
+)
 DRIFT_WINDOWS = Counter(
     "evalkit_drift_windows_total",
     "Windows a drift monitor has processed, by the detector's state after each: learning, ok, "

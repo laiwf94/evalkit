@@ -713,3 +713,15 @@ product from week 5 (#26), production traces from week 7 (#28), and red-team sui
   request's project with the user's role there, expire after 12 hours or 2
   idle, end at `POST /auth/logout` or when the user is disabled, and need
   evalkit's own `Origin` for writes. Adds `pyjwt[crypto]`.
+- **Run budgets** (migration 0030, `src/evalkit/budget.py`): a monthly limit
+  for all of a project's runs and a per-run limit (`evalkit budget set
+  --monthly USD --per-run USD`, `PUT /v1/budget`, admin only), and a run's own
+  `[options] budget_usd`. Every model call a run makes reserves its most
+  possible cost in a cost ledger first and is sent only if it fits; it is
+  settled at what it cost. A refused call pauses the run as `paused_budget`
+  (cases in flight are saved, the rest given back, `evalkit run` exits 4),
+  and the run resumes with `--resume` or `POST /v1/runs/{id}/resume` once the
+  limit allows. Batches reserve their whole bound before submission. Under a
+  limit, server-side fallbacks are off. `evalkit budget show`, `GET
+  /v1/budget` and `GET /v1/runs/{id}/budget` report spend, reservations,
+  calls and refusals; a new metric counts refusals.

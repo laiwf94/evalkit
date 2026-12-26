@@ -1891,6 +1891,7 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit member list`, `evalkit member set USER ROLE`, `evalkit member remove USER` | The project's members; add one or change their role (an unknown email adds the person); remove one and revoke their keys. |
 | `evalkit service-account create NAME --role ROLE` | A user for CI and scripts, belonging to the project. |
 | `evalkit key create USER [--days N] [--role ROLE] [--name N]`, `evalkit key list [--user U]`, `evalkit key revoke ID` | Issue an API key for a member of the project (the token is printed once); list keys; revoke one. |
+| `evalkit budget show [--month YYYY-MM] [--run RUN]`, `evalkit budget set [--monthly USD] [--per-run USD]` | The project's run budgets and what runs spent; change them (`none` removes one). |
 | `evalkit serve`, `evalkit db upgrade` | Run the API; migrate PostgreSQL. |
 
 `RUN` is a run id or `label:NAME` for the newest completed run with that
@@ -1898,7 +1899,7 @@ label; `MATRIX` is a matrix id or `label:NAME` for the newest matrix; `REF` is
 `NAME`, `NAME@VERSION` or `NAME@LABEL`. Exit codes: 0 success, 1 regression, 2 bad input, 3 the run cannot be
 used (failed, incomplete, a batch-mode run held by another process, different
 datasets, a changed judge) or any
-other error, 130 interrupted. Commands that print a report take `--json`.
+other error, 4 the run paused at a budget (resume it once the limit allows), 130 interrupted. Commands that print a report take `--json`.
 Every command works in one project: `--project SLUG` before the command, else
 `EVALKIT_PROJECT`, else `default` (exit 2 for a project that does not exist).
 `evalkit worker` serves every project.
@@ -2044,6 +2045,35 @@ change something with the cookie must carry evalkit's own `Origin`, so another
 site cannot write through a signed-in browser. Setting `EVALKIT_OIDC_FILE`
 turns authentication on; keys and operator tokens keep working alongside it.
 
+### Budgets
+
+A project can cap what its runs spend on model calls: per UTC calendar month
+across every run, and per run. A run config can set a lower limit of its own.
+
+```console
+$ evalkit budget set --monthly 200 --per-run 25     # USD; "none" removes a limit
+$ evalkit budget show                                # the limits and this month's spend
+$ evalkit budget show --run 3f2a...                  # one run's spend and limit
+```
+
+```toml
+[options]
+budget_usd = 5     # this run only; the project's per-run limit applies too
+```
+
+Every model call a run makes (its target, judges, simulated users, attackers
+and embedders) first reserves the most it could cost in the project's ledger,
+and is sent only if the reservation fits under both limits; afterwards the
+reservation becomes what the call cost. Concurrent calls, from any number of
+workers, cannot together overspend a limit. When a call does not fit, nothing
+is sent: the cases already in flight finish and are saved, the rest go back,
+and the run stops as `paused_budget` with the limit in its error (`evalkit
+run` exits 4). Raise the limit, or wait for the next month, and resume it
+with `evalkit run --resume RUN` or `POST /v1/runs/{id}/resume`; resuming
+while the budget is still spent pauses again before anything is sent.
+Without limits the ledger still records what every run and month spent.
+Setting limits needs the `admin` role; reading them `viewer`.
+
 Every `/v1` route takes `Authorization: Bearer <token>` (a key or an operator
 token).
 
@@ -2051,6 +2081,8 @@ token).
 |---|---|
 | `GET /v1/projects` | Every project, and the one this request works in (`project`). |
 | `GET /v1/me` | Who the request acts as: the user, the key and the role in the project (or the operator). |
+| `GET /v1/budget[?month=YYYY-MM]`, `PUT /v1/budget` | The project's limits and a month's spend; change the limits (`{"monthly_usd", "run_usd"}` in USD, `null` removes one, a field left out is kept). |
+| `GET /v1/runs/{id}/budget` | What a run spent and has reserved, its calls and refusals, and the limit it is held to. |
 | `GET /v1/members`, `POST /v1/members` | The project's members; add a person by `{"email", "name", "role"}` (or change their role). |
 | `PUT /v1/members/{user_id}`, `DELETE /v1/members/{user_id}` | Change a member's role (`{"role"}`); remove a member and revoke their keys. 412 for the project's last admin. |
 | `POST /v1/service-accounts` | A service account of the project: `{"name", "role"}`. |
@@ -2078,7 +2110,7 @@ token).
 | `GET /v1/runs/{id}/samples?metric=&limit=` | A sampled run's pass@k, pass^k, consistency, two-level interval and unstable cases. |
 | `GET /v1/runs/{id}/results?after=&limit=` | Per-case outputs and scores, paged. |
 | `GET /v1/runs/{id}/results/{case}/trajectory` | One case's result with its agent steps (model replies and tool calls) or conversation turns, in order. |
-| `POST /v1/runs/{id}/resume` | Put an interrupted or failed run back in the queue. |
+| `POST /v1/runs/{id}/resume` | Put an interrupted, failed or budget-paused run back in the queue. |
 | `POST /v1/runs/{id}/cancel` | Cancel a run: `cancelled` at once if nobody is executing it, else `cancelling` until every worker has stopped. 409 for a completed run. |
 | `POST /v1/matrices` | Queue every run of a config with a `matrix`. 202 with the matrix id and run summaries. |
 | `GET /v1/matrices/{id}[?metric=&latency=p95]` | The matrix report: variants, frontier, paired steps. |
@@ -2456,6 +2488,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Project selection | `tests/test_project_selection.py` checks that sessions take their project from `using`, in the tasks and threads it starts, and that the API server's factory refuses a session outside a project. It runs the API as `evalkit serve` builds it, with an embedded worker and an online evaluator: the same dataset name holds different cases in two projects, a run in each executes in its own, another project's runs are 404 for every read and write, an unknown or oversized header is refused, and one trace id sent to both projects is stored and scored twice, once in each. Online scoring claims every project in one statement and charges each project's budget; drift monitors run per project, and a silence in one project leaves another's alert to be sent, with the project in its body. Cache sweeps called from one project still sweep every project. The CLI's `project create/list`, `--project`, `EVALKIT_PROJECT` and the SDK's project header are covered too. |
 | Users, roles and keys | `tests/test_accounts.py` walks the route table with a key of each role and checks that every route answers 403 exactly when the role lacks its permission, and that the app and the table name the same routes. People are shared across projects with a role in each; service accounts are named within their project and cannot join another. A key is stored only as the SHA-256 of its secret, needs a membership, never carries more than its user's role, and stops when it is revoked, expires (to the second), its user is disabled (and works again when enabled) or leaves the project, which revokes it; a demotion applies on the next request, and `last_used_at` is written at most once a minute. A project keeps its last admin. Inserts that lose a race to another connection are conflicts. Over the API a key works in its own project only, viewers issue and revoke their own keys, admins issue keys for service accounts but not for people, and operator tokens, `EVALKIT_REQUIRE_AUTH` and a server without authentication behave as documented. The CLI's `user`, `member`, `service-account` and `key` commands are covered too. |
 | OIDC sign-in | `tests/test_oidc.py` runs the whole flow against a fake provider (`tests/fake_oidc.py`) that checks the PKCE verifier, the redirect URI and the client's authentication. ID tokens are refused for another audience or issuer, an expired, future, too old or not-yet-valid time, another nonce, a bad signature, `none` and HMAC algorithms, an unknown key id, a JWK naming another algorithm, and a missing `azp` with several audiences. The JWKS is fetched once, not again for a forged key id within a minute, and again for a rotated key. A login is used once, only by the browser that started it, within ten minutes. A subject keeps its user when its email changes; an unverified email never takes over a known person; roles follow groups at each sign-in and keep a project's last admin. Sessions end when expired, idle, signed out or their user is disabled; cookie writes need evalkit's Origin; the header picks the project. |
+| Budgets | `tests/test_budget.py` checks the ledger with exact micro-dollar sums: reservations stop at the monthly limit and start again when the UTC month turns, a run's refusal leaves the month untouched, settlements land in the month they were reserved in, each project has its own rows, and an unpriced model is recorded where no limit applies and refused where one does. Failed calls are refunded only when nothing was billed; timeouts, bugs and cancellations keep the reservation. Runs pause at a project per-run limit, at the monthly limit and at their own `budget_usd` with 16 workers, never spending past it and writing every answer they paid for; resuming at the same limit sends nothing, and raising it completes the run with the ledger equal to the results' costs. A case whose judge is refused keeps its paid answer in the cache for the resume, and a batch is not submitted past a budget. The CLI (exit 4) and the API routes are covered too. |
 | Repeated samples | `tests/test_repeated.py` checks pass@k and pass^k against the binomial formulas in exact fractions for every n up to 12, values worked out by hand (2 passes in 5: pass@2 0.7, pass^2 0.1) and their unbiasedness (the expected estimate over Binomial(n, p) is exactly 1 - (1 - p)^k and p^k, while plugging in c / n is biased), and stays finite at 1,000 samples. Consistency matches a brute-force pair count (Hypothesis) and equals the agreement rate for pass/fail. The two-level bootstrap equals the ordinary one with one sample per case, never mixes samples across cases, and over 300 simulated runs covers the true mean 96.7% of the time for a nominal 95%, where pooling the samples as independent cases covers 78.7%; the paired form covers zero for equal systems and is far narrower than two independent intervals. `tests/test_samples.py` runs `samples = 3` and 4 through the runner: every (case, sample) is executed and saved exactly once, also after a drain and resume and with two runners sharing the run; leases put every first sample before any second; each sample has its own cache entry, a rerun replays all of them and sample 0 keys equal the keys from before samples existed; batch mode sends one request per sample; score arrays and comparisons use per-case means; migration 0020 upgrades and downgrades with data. `tests/test_sample_summary.py` checks that a sampled run's summary equals `evalkit.repeated` over the scores read straight from its result rows, whether completed, still running or recompacted after 0021, and at another resample count; that `evalkit run verify` catches and repairs a tampered sample matrix or summary; that the paired two-level interval in a comparison equals the bootstrap over matrices built from the rows, for two sampled runs, a sampled and a single-sample run, and two dataset versions; that large runs fall back to the case bootstrap and say so; and the CLI, API and migration 0021. |
 | Tournaments | `tests/test_tournament.py` checks the Bradley-Terry fit against values worked out by hand (3 wins in 4 plus the virtual tie: strengths +-log(7/3)/2, and the standard error of their difference 1/sqrt(5 x 0.7 x 0.3)), that it solves the score equations from any start (Hypothesis), and that every accelerated MM cycle increases the likelihood. Batches are dealt evenly over the open pairs, never repeat a case for a pair and skip cases a run has no output for; the budget stop is exact, a cost limit stops with its standings once not one more comparison fits (spending within one comparison of the limit and never past it, one comparison at a time while nothing has cost anything), void verdicts count against it, a pair of equal candidates does not hold up the others, and a tournament stops `exhausted` when its open pairs run out of cases. Over 200 simulated tournaments of six candidates (neighbours 62% to 38%, 10% judge ties, shuffled indexes) all 200 settle in the true order. Over stored runs with a content-aware fake judge it ranks three runs correctly, stores and replays every comparison, reruns free from the verdict cache, ties identical answers without a judge call, and keeps an interrupted tournament's comparisons; the CLI is tested end to end. |
 | Validity suites | `tests/test_validity.py` runs each decision method's Monte Carlo suite and a Hypothesis property twice: on the real method, which must pass, and on a broken variant, which must fail. Planning from an unpaired SD gives 100% power where 80% was promised (the real plan: 81.8% at the planned size, 80.0% at the planned MDE, over 1,000 runs of the real gate); an unpaired interval is 2 to 3.6 times as wide as the difference's real spread (the paired one 1.02, and 1.31 for sampled runs); a gate-run reading a dataset stored by category in file order fails 50.9% of 1,000 equal candidates (random order: 0.2%); plug-in pass@k and pass^k are off by 23 to 52 standard errors (the unbiased estimators within 1.4); ranking a tournament by win rate finds the true order in 23.5% of 200 trials (Bradley-Terry: 100%). See docs/DESIGN.md, "Validity suites". |

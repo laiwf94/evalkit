@@ -67,7 +67,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from evalkit import metrics, runqueue
+from evalkit import budget, metrics, runqueue
 from evalkit.accounts import (
     DEFAULT_KEY_DAYS,
     MAX_KEY_DAYS,
@@ -188,7 +188,7 @@ from evalkit.providers.registry import ANTHROPIC, ProviderRegistry
 from evalkit.redaction import Redactor
 from evalkit.report import compare_runs, plan_runs, samples_report, summarize
 from evalkit.runner import Runner
-from evalkit.runspec import RunConfig
+from evalkit.runspec import RunConfig, RunOptions
 from evalkit.traces import Ingestor
 from evalkit.worker import Worker, listen_url
 
@@ -671,6 +671,48 @@ def _committed[T](fn: Callable[[Session], T]) -> Callable[[Session], T]:
         return out
 
     return call
+
+
+class BudgetBody(BaseModel):
+    """``PUT /v1/budget``: limits in USD; null removes one, a field left out keeps it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    monthly_usd: float | None = Field(default=None, gt=0, le=budget.MAX_LIMIT_USD)
+    run_usd: float | None = Field(default=None, gt=0, le=budget.MAX_LIMIT_USD)
+
+
+@router.get("/budget")
+async def get_budget(svc: Svc, month: str | None = None) -> dict[str, Any]:
+    """The project's run budgets and a UTC month's spend (default: this month)."""
+    report = await _in_session(svc, lambda s: budget.project_spend(s, month))
+    return report.as_json()
+
+
+@router.put("/budget")
+async def put_budget(body: BudgetBody, svc: Svc) -> dict[str, Any]:
+    changes = {name: getattr(body, name) for name in body.model_fields_set}
+
+    def change(session: Session) -> dict[str, Any]:
+        budget.set_limits(session, **changes)
+        session.commit()
+        return budget.project_spend(session).as_json()
+
+    return await _in_session(svc, change)
+
+
+@router.get("/runs/{run_id}/budget")
+async def get_run_budget(run_id: str, svc: Svc) -> dict[str, Any]:
+    """What a run spent and reserved, and the limit it is held to."""
+
+    def load(session: Session) -> dict[str, Any]:
+        run = session.get(Run, run_id)
+        if run is None:
+            raise NotFoundError(f"run {run_id} not found")
+        own = RunOptions.model_validate(run.options).budget_usd
+        return budget.run_spend(session, run.id, own).as_json()
+
+    return await _in_session(svc, load)
 
 
 @router.get("/members")

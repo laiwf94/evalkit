@@ -47,6 +47,9 @@ class RunOptions(_Model):
     batch_poll_seconds: float = Field(default=30.0, ge=0.01, le=3600)
     retry: RetryPolicy = RetryPolicy()
     rate_limit: RateLimit = RateLimit()
+    # The most this run may spend on model calls, in USD (``evalkit.budget``);
+    # the project's per-run limit applies too, and the lower one wins.
+    budget_usd: float | None = Field(default=None, gt=0, le=1_000_000)
 
 
 class QueueOptions(_Model):

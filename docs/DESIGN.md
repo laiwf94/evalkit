@@ -3472,6 +3472,60 @@ the person themselves, and takes the role from the request's project at that
 moment; a demotion applies on the next request. It ends after 12 hours, or 2
 hours idle; `last_seen_at` is written at most once a minute.
 
+### Run budgets
+
+**What is limited.** A project's runs per UTC calendar month, and each run
+(the lower of the project's per-run limit and the run's own `budget_usd`).
+Both are hard limits, not targets: the point is that a mistaken config or a
+runaway agent cannot spend past them, however many workers run it.
+
+**Reserve, then settle.** The ledger (`cost_ledger`) holds micro-dollars,
+integers so sums are exact, on one row per project and month and one per run.
+A model call cannot be priced until it returns, so `BudgetedRegistry` wraps
+every provider a run uses (its target's, its judges', its simulated users',
+its attackers' and its embedders'), and each call first moves its most
+possible cost into `reserved` on both rows in one transaction, with UPDATEs
+that succeed only while `spent + reserved + this call` stays within each
+limit. The month row is always updated first, so two transactions never wait
+on each other in opposite orders; a run refusal undoes the month's
+reservation in the same transaction, so no other reservation sees it. After
+the call the reservation becomes what it cost. The bound is the one online
+evaluators use (every input byte a token, priced as cache writes, plus the
+output limit), extended for tool calls to the transcript and the tool
+definitions as canonical JSON. It is the same scheme as the online
+evaluators' daily budgets for the same reasons, and it is tested the same way.
+
+**Fallbacks.** A server-side fallback answer is billed on top of the refused
+one by a model the bound did not price, so under a limit fallbacks are
+switched off and the refusal is the answer. Without any limit they stay as
+the config asks, and the ledger records whatever the call cost.
+
+**Pausing.** A refused call raises a `budget` error before anything is sent
+and marks the case it was made for (a context variable each worker sets per
+case). The runner then writes nothing for that case, because a result graded
+without its judge is an artefact of the budget, not of the model; it keeps
+the case's paid answer in the response cache, gives the case back and drains
+the run: no new claims, cases in flight are finished and saved, the rest are
+returned. The run ends as `paused_budget` with the limit in its error. That
+status is resumable like `interrupted`, but nothing requeues it on its own:
+a person raises the limit or the month turns. A resume while the budget is
+still spent pauses again at the first reservation, having sent nothing. With
+several workers each pauses on its own refusal; the last to stop records the
+status.
+
+**Batches.** A batch is one request for many answers, read hours later. Its
+whole bound is reserved before it is submitted (refused: nothing is
+submitted and the run pauses), charged in full once it exists, and refunded
+down to what its answers cost when they are read. A process that dies in
+between leaves the whole bound charged, which can only under-spend.
+
+**What is not exact.** Reservations of a process that dies between reserving
+and settling stay counted, as for online evaluators: a limit can be
+under-spent, never over-spent. Cached answers and verdicts cost nothing and
+reserve nothing. HTTP targets report no cost evalkit can check beforehand,
+so they are not limited. The per-run limit is read when a process starts the
+run, the monthly limit at every call.
+
 ## Third-party packages
 
 Each pinned to an exact version released at least two weeks before the lock
