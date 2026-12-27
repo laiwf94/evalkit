@@ -77,6 +77,7 @@ from evalkit.accounts import (
     MemberInfo,
     UserInfo,
     add_person,
+    change_role,
     create_service_account,
     find_user,
     get_key,
@@ -86,7 +87,7 @@ from evalkit.accounts import (
     looks_like_key,
     remove_member,
     revoke_key,
-    set_role,
+    role_of,
 )
 from evalkit.accounts import authenticate as authenticate_key
 from evalkit.alerts import Dispatcher
@@ -168,7 +169,7 @@ from evalkit.oidc import (
 from evalkit.online import OnlineScorer
 from evalkit.otlp import OtlpError, parse_export
 from evalkit.power import DEFAULT_POWER, DEFAULT_SIMULATIONS
-from evalkit.projects import list_projects
+from evalkit.projects import ProjectInfo, list_projects
 from evalkit.projects import resolve as resolve_project
 from evalkit.promote import PromoteSpec, PromotionReport, preview, promote
 from evalkit.prompts import (
@@ -596,9 +597,24 @@ def _in_session[T](svc: Services, fn: Callable[[Session], T]) -> Awaitable[T]:
 
 
 @router.get("/projects")
-async def get_projects(svc: Svc, request: Request) -> dict[str, Any]:
-    """Every project, and the one this request works in."""
-    projects = await _in_session(svc, list_projects)
+async def get_projects(svc: Svc, request: Request, principal: Caller) -> dict[str, Any]:
+    """The projects the caller belongs to (every project, for the operator),
+    and the one this request works in. A member of one project never learns
+    the names of the others."""
+
+    def load() -> list[ProjectInfo]:
+        with using(ALL_PROJECTS), svc.sessions() as session:
+            every = list_projects(session)
+            if principal.operator:
+                return every
+            member_of = set(
+                session.scalars(
+                    select(Membership.project_id).where(Membership.user_id == principal.user_id)
+                )
+            )
+            return [p for p in every if p.id in member_of]
+
+    projects = await asyncio.to_thread(load)
     return {
         "project": request.state.project,
         "projects": [asdict(p) | {"created_at": _iso(p.created_at)} for p in projects],
@@ -774,7 +790,8 @@ async def post_member(body: MemberAdd, svc: Svc) -> dict[str, Any]:
 
 @router.put("/members/{user_id}")
 async def put_member(user_id: str, body: RoleBody, svc: Svc) -> dict[str, Any]:
-    member = await _in_session(svc, _committed(lambda s: set_role(s, user_id, body.role)))
+    """Change a member's role; 404 for anyone not a member of this project."""
+    member = await _in_session(svc, _committed(lambda s: change_role(s, user_id, body.role)))
     return _member_json(member)
 
 
@@ -813,6 +830,8 @@ async def post_key(body: KeyRequest, svc: Svc, principal: Caller) -> dict[str, A
         else:
             target = find_user(session, body.user)
             user_id = target.id
+            if role_of(session, user_id) is None:
+                raise NotFoundError(f"user {body.user} is not a member of this project")
             if user_id != principal.user_id and not principal.operator:
                 if not principal.allows(Permission.KEYS_ADMIN):
                     raise PermissionDeniedError("issuing keys for others needs keys:admin")

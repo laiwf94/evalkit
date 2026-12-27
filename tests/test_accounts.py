@@ -238,7 +238,7 @@ def test_keys_need_membership_and_never_exceed_the_role(sessions: sessionmaker[S
                 issue_key(s, ann.id, days=days)
         with pytest.raises(NotFoundError):
             issue_key(s, "f" * 32)
-        with pytest.raises(PreconditionError, match="not a member"):
+        with pytest.raises(NotFoundError, match="not a member"):
             issue_key(s, stranger.id)
         with pytest.raises(InvalidInputError, match="cannot carry admin"):
             issue_key(s, ann.id, role="admin")
@@ -396,6 +396,66 @@ async def test_every_route_allows_exactly_its_roles(
             else:
                 assert r.status_code == 403, (method, path, r.status_code)
                 assert r.json()["error"]["code"] == "permission_denied"
+
+
+def service_key(sessions: sessionmaker[Session], role: str) -> str:
+    with opened(sessions) as s:
+        account = create_service_account(s, f"ci-{role}", role)
+        token = issue_key(s, account.user.id).token
+        s.commit()
+        return token
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("role", authz.ROLES)
+@pytest.mark.parametrize("holder", ["service", "capped"])
+async def test_service_accounts_and_capped_keys_have_exactly_their_roles_permissions(
+    sessions: sessionmaker[Session], role: Role, holder: str
+) -> None:
+    """The role matrix for the other ways a key gets its role: a service
+    account's membership, and an admin's key capped at a lower role."""
+    if holder == "service":
+        token = service_key(sessions, role)
+    else:
+        with opened(sessions) as s:
+            boss = add_person(s, "boss@example.com", "admin")
+            token = issue_key(s, boss.user.id, role=role).token
+            s.commit()
+    allowed = authz.ROLE_PERMISSIONS[role]
+    async with api(sessions) as c:
+        assert (await c.get("/v1/me", headers=bearer(token))).json()["role"] == role
+        for (method, path), permission in sorted(ROUTES.items()):
+            r = await c.request(method, fill(path), headers=bearer(token))
+            if permission in allowed:
+                assert r.status_code not in (401, 403), (method, path, r.text)
+            else:
+                assert r.status_code == 403, (method, path, r.status_code)
+
+
+@pytest.mark.anyio
+async def test_a_role_changes_only_for_a_member_of_the_project(
+    sessions: sessionmaker[Session], other: str
+) -> None:
+    """PUT /v1/members/{id} changes a member's role and never adds anyone: a
+    user of another project is not found, and nothing about them is shown."""
+    admin = key_for(sessions, "admin@example.com", "admin")
+    with opened(sessions, other) as s:
+        outsider = add_person(s, "outsider@example.com", "viewer").user.id
+        account = create_service_account(s, "their-ci", "editor").user.id
+        s.commit()
+    async with api(sessions) as c:
+        for user_id in (outsider, account, "f" * 32):
+            r = await c.put(f"/v1/members/{user_id}", json={"role": "admin"}, headers=bearer(admin))
+            assert r.status_code == 404, r.text
+            assert "outsider@example.com" not in r.text
+            r = await c.post("/v1/keys", json={"user": user_id}, headers=bearer(admin))
+            assert r.status_code == 404, r.text
+    with opened(sessions) as s:
+        assert [m.user.email for m in list_members(s)] == ["admin@example.com"]
+        with pytest.raises(NotFoundError, match="not a member"):
+            accounts.change_role(s, outsider, "viewer")
+    with opened(sessions, other) as s:
+        assert accounts.change_role(s, outsider, "editor").role == "editor"
 
 
 @pytest.mark.anyio
@@ -666,7 +726,8 @@ def test_cli_manages_users_members_and_keys(engine: Engine, tmp_path: Path) -> N
     assert cli(db, "project", "create", "other")[0] == 0
     code, out = cli(db, "--project", "other", "key", "list")
     assert out.splitlines()[1:] == []
-    assert cli(db, "--project", "other", "key", "create", "ann@example.com")[0] == 3
+    # Ann is not a member of "other": not found there, as an unknown user is.
+    assert cli(db, "--project", "other", "key", "create", "ann@example.com")[0] == 2
 
 
 # Races and edges ---------------------------------------------------------------

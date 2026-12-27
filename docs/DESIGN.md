@@ -3265,6 +3265,19 @@ registered on every `Session`, enforce it:
   another project, moves to another project, or is deleted from another
   project is refused at flush.
 
+The guarantee is checked from the outside as well, by walking the route
+table (`tests/test_isolation.py`). One project is filled through the API with
+one of everything a route can name. Then an admin of a second project calls
+every route with the first project's ids and names. Routes that name
+something must answer the handler's 404, not the router's. Listings must show
+nothing of the first project's, and routes that create must create in the
+second project only. Afterwards the first project must serve exactly what it
+served before. Every route has an entry in that test's table, which must
+match `ROUTES`, so a new route cannot ship without a decision on how it keeps
+projects apart. The walk found the two leaks described under
+[Users, roles and API keys](#users-roles-and-api-keys): a user's id is
+not project-owned, so the criteria above do not hide it.
+
 A plain `Session`, with no project, cannot read or write a project-owned table
 at all. Neither can a Core statement that names one (`select(Model.__table__)`),
 because criteria attach only to mapped classes, so evalkit always goes through
@@ -3403,6 +3416,19 @@ keys for yourself, and an admin may also issue them for the project's service
 accounts, but not for other people. An admin who could mint a key for a
 colleague could act as them. The operator may issue a key for anyone, which
 is how the first key of a new deployment is made (`evalkit key create`).
+
+**Other projects' people.** People are shared, so a user id from another
+project is a real row, and a route that took it at face value would leak.
+Every route that names a user acts only on members of the request's project
+and answers 404 for anyone else, exactly as for an unknown id: `PUT
+/v1/members/{id}` changes a member's role and never adds anyone, and `POST
+/v1/keys` refuses a user who is not a member before looking at anything
+else about them (whether they are disabled, a person or a service account).
+An admin therefore cannot pull in, or learn the email of, a user of another
+project by guessing their id. People join a project by email (`POST
+/v1/members`), which says nothing about any other project they are in.
+`GET /v1/projects` lists only the projects the caller is a member of; the
+operator sees every project.
 
 **Turning authentication on.** With operator tokens set, every request must
 carry a token or a key, as before. `EVALKIT_REQUIRE_AUTH=1` does the same for

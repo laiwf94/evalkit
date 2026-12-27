@@ -5,6 +5,7 @@ provider in ``tests/fake_oidc.py``."""
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -903,6 +904,32 @@ async def test_a_bad_or_idle_cookie_is_unauthenticated(sessions: sessionmaker[Se
             row.last_seen_at = utcnow() - timedelta(minutes=5)
             s.commit()
         assert (await c.get("/v1/me")).status_code == 401
+
+
+GROUP_OF = {Role.ADMIN: "ml-admins", Role.EDITOR: "ml-team", Role.VIEWER: "readers"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("role", authz.ROLES)
+async def test_a_signed_in_browser_has_exactly_its_roles_permissions(
+    sessions: sessionmaker[Session], role: Role
+) -> None:
+    """The role matrix for sign-in sessions: the role a group maps to opens
+    exactly the routes the permission table gives it, as it does for keys."""
+    idp = FakeProvider()
+    person = Person(f"sub-{role}", f"{role}@example.com", groups=[GROUP_OF[role]])
+    allowed = authz.ROLE_PERMISSIONS[role]
+    async with api(sessions, idp) as c:
+        assert (await browser_sign_in(c, idp, person)).status_code == 303
+        assert (await c.get("/v1/me")).json()["role"] == role
+        for (method, path), permission in sorted(authz.ROUTES.items()):
+            filled = re.sub(r"\{[^}]+\}", "x", path)
+            r = await c.request(method, filled, headers={"Origin": ORIGIN})
+            if permission in allowed:
+                assert r.status_code not in (401, 403), (method, path, r.text)
+            else:
+                assert r.status_code == 403, (method, path, r.status_code)
+                assert r.json()["error"]["code"] == "permission_denied"
 
 
 def test_with_sign_in_the_app_declares_exactly_the_routes_in_the_table(

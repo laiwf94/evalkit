@@ -743,3 +743,17 @@ product from week 5 (#26), production traces from week 7 (#28), and red-team sui
   project's entries; blobs from before projects are still read, copied into
   the reading project's space and collected once unreferenced. `evalkit cache
   scrub` checks every project's blobs.
+- **Isolation checked route by route** (`tests/test_isolation.py`): an admin
+  of one project calls every route with another project's ids and names and
+  gets 404, empty listings, or new things in their own project only. The walk
+  found three leaks, now fixed. `PUT /v1/members/{user_id}` added any user
+  given by id to the project and returned their email; it now changes only a
+  member's role and is 404 for anyone else. `POST /v1/keys` for a user of
+  another project was 412, which told the caller the id existed; it is now 404
+  (and `evalkit key create` exits 2). `GET /v1/projects` listed every project
+  to every caller; a user now sees only the projects they are a member of.
+- **Race tests for run budgets** (`tests/test_run_budget_races.py`, and on
+  PostgreSQL `tests/e2e/test_run_budget_postgres.py`): 16 workers on one
+  month row, and 16 runs executing at once under a monthly limit. The role
+  matrix now also covers service-account keys, keys capped at a lower role
+  and signed-in browsers.

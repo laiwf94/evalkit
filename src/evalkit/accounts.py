@@ -303,6 +303,19 @@ def set_role(
     return _member_info(member, user)
 
 
+def change_role(
+    session: Session, user_id: str, role: str | Role, now: datetime | None = None
+) -> MemberInfo:
+    """Change the role of a member of the session's project. Unlike
+    :func:`set_role`, never adds anyone: a user who is not a member is not
+    found, whatever other project they belong to, so an admin of one project
+    cannot learn about or pull in a user of another by guessing their id.
+    People join a project by email (:func:`add_person`)."""
+    if session.get(Membership, (project_of(session), user_id)) is None:
+        raise NotFoundError(f"user {user_id} is not a member of this project")
+    return set_role(session, user_id, role, now)
+
+
 def add_person(session: Session, email: str, role: str | Role, name: str = "") -> MemberInfo:
     """Make the person with ``email`` a member with ``role``, adding them as a
     user first if evalkit does not know them yet."""
@@ -382,11 +395,13 @@ def issue_key(
     user = session.get(User, user_id)
     if user is None:
         raise NotFoundError(f"user {user_id} not found")
-    if user.disabled_at is not None:
-        raise PreconditionError(f"user {user_id} is disabled")
     held = role_of(session, user_id)
     if held is None:
-        raise PreconditionError(f"user {user_id} is not a member of this project")
+        # Not found, as for an unknown id: a user of another project is not
+        # this project's to know about, disabled or not.
+        raise NotFoundError(f"user {user_id} is not a member of this project")
+    if user.disabled_at is not None:
+        raise PreconditionError(f"user {user_id} is disabled")
     cap = None if role is None else _role(role)
     if cap is not None and outranks(cap, held):
         raise InvalidInputError(f"a key cannot carry {cap}: the user is {held} in this project")
@@ -481,6 +496,7 @@ __all__ = [
     "UserInfo",
     "add_person",
     "authenticate",
+    "change_role",
     "create_person",
     "create_service_account",
     "find_user",
