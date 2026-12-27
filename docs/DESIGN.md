@@ -621,7 +621,8 @@ recent-results read used).
 ### The response cache
 
 Outputs are cached after redaction, keyed by (target hash,
-canonical input, redaction fingerprint). Cache hits cost nothing in the new run;
+canonical input, redaction fingerprint) within the run's project: the primary
+key is `(project_id, key)`. Cache hits cost nothing in the new run;
 the original usage stays on the cache row. Errors are never cached, and neither
 is an output whose redaction timed out, so a rerun retries both. Judge verdicts
 go in the same table, keyed by the judge configuration and the exact prompt, so
@@ -651,7 +652,11 @@ content-addressed blob store when `EVALKIT_BLOB_URL` names one; the row keeps
 an empty output, the SHA-256 digest and the size. A blob's name is the hash of
 its bytes, so writes are idempotent and two writers of the same output agree on
 its name, and every read is checked against it. Blobs are laid out as
-`sha256/ab/cd/<digest>`.
+`projects/<project>/sha256/ab/cd/<digest>`: the same bytes cached by two
+projects are two blobs. That costs a copy where projects share an output, and
+buys a store whose every blob belongs to one project, so collection, erasure
+and access rules can work on one project's prefix without reasoning about
+another's references.
 
 - **Filesystem** (`file:///path`): written to `tmp/`, fsynced, renamed into
   place and the directory fsynced, so a reader never sees a partial blob.
@@ -668,15 +673,23 @@ is missing or corrupt is deleted on lookup and counts as a miss, so the next
 fresh output replaces it; a store that is unreachable is a miss and keeps the
 row.
 
-Garbage collection (after each sweep, and in `evalkit cache sweep`) lists the
-store a page of 1,000 at a time, asks the database which of the page's digests
-some entry still refers to (index on `output_blob`), and deletes the others
+Blobs written before projects are under `sha256/` directly. Nothing writes
+there any more. A lookup that misses in the project's space reads the old
+path and copies the blob into the project's space, so the old layout drains as
+entries are read or swept.
+
+Garbage collection (after each sweep, and in `evalkit cache sweep`) lists each
+project's space a page of 1,000 at a time, asks the database which of the
+page's digests an entry of that project still refers to (index on
+`output_blob`), then does the same for the old layout against the entries of
+every project (any of them may still read it), and deletes the others
 that were last written before the grace period (`EVALKIT_BLOB_GRACE`, 1 hour).
 A repeated put refreshes a blob's modification time, so a blob that a run is
 about to refer to again is never old enough to collect, and on the filesystem
 the time is checked again just before the delete. Temporary files left by a
 crash are removed after the same grace period. `evalkit cache scrub` reads
-every blob and lists the ones whose bytes no longer match their name.
+every blob, in every project's space and the old layout, and lists the ones
+whose bytes no longer match their name.
 
 ### Rate limits and retries
 
@@ -3220,11 +3233,13 @@ tokens as `/v1`.
 
 ### Projects
 
-Every table but three belongs to a project (`projects`: id, slug, name). The
+Every table but a few belongs to a project (`projects`: id, slug, name). The
 exceptions are `projects` itself, `rate_limits`, because a provider's quota
-belongs to the operator's account and every project's runs draw on it, and
-`users`, because one person can belong to several projects
-([Users, roles and API keys](#users-roles-and-api-keys)). Each
+belongs to the operator's account and every project's runs draw on it,
+`users` and their sign-in rows, because one person can belong to several
+projects ([Users, roles and API keys](#users-roles-and-api-keys)), and
+`audit_log`, because some changes belong to no project
+([The audit log](#the-audit-log)). Each
 project-owned table has a `project_id` that is required and references
 `projects`, and it is the first column. Names that people choose (dataset,
 prompt and annotation queue names, the firing alert of a monitor) are unique
@@ -3233,8 +3248,8 @@ spans, online scores and budgets, drift monitors and their windows) have the
 project at the front of their primary key, so two projects can use the same
 trace id or monitor name without one's spans merging into the other's trace.
 Tables keyed by generated ids keep their keys. The response and embedding
-caches also keep theirs for now; per-project cache keys come with the audit
-log.
+caches are keyed by hashes that two projects can compute alike, so they also
+have the project at the front of their keys (revision 0031).
 
 Isolation does not depend on each query remembering a `WHERE`. Every session
 comes from `src/evalkit/db/scoped.py` and carries one project. Two listeners,
@@ -3299,16 +3314,14 @@ the work starts: one place per entry point.
   every project, applies only silences of the delivery's project, and records
   each result in it. A webhook body names its project.
 - **Cache maintenance** always runs across projects, whoever calls it: the size
-  bound is the operator's, and a blob may be referred to from several
-  projects, so collecting blobs with one project's view could remove one that
-  another project still uses.
+  bound is the operator's. Blob collection then works one project's space at
+  a time, against that project's entries.
 
 The cost of one more process-wide mechanism is that a long-lived object
 must not cache a session across projects, and none does: every method opens
-its own session. Until project-scoped cache keys arrive with the audit log, a
-response cached in one project is not found from another (lookups are
-scoped), and the colliding insert does nothing, so the second project pays
-for its own copy. No project can read another's cached output.
+its own session. A response cached in one project is not found from another,
+and since revision 0031 the second project's answer is stored under its own
+key rather than lost to the first project's row.
 
 The schema change is an expand and a contract, so the code that ran before
 it keeps working between the two steps:
@@ -3525,6 +3538,49 @@ under-spent, never over-spent. Cached answers and verdicts cost nothing and
 reserve nothing. HTTP targets report no cost evalkit can check beforehand,
 so they are not limited. The per-run limit is read when a process starts the
 run, the monthly limit at every call.
+
+### The audit log
+
+**What is recorded.** One entry per transaction that changes something on
+behalf of a caller, in that transaction. The caller and the request are a
+context variable, like the project: the API's authorization dependency sets
+it for every request that is not a GET (after the permission check, so a
+refused request writes nothing), the CLI for every command but `db` and
+`worker`, and sign-in and sign-out set their own. Listeners on every
+`Session` record what each transaction wrote: a flush names each inserted,
+really updated and deleted object by table and primary key, and an ORM
+`insert`/`update`/`delete` statement counts the rows the database reports.
+Just before the commit, a `before_commit` listener flushes what is pending and
+adds the entries, so they are flushed and committed with the change, and a
+rollback discards both. Counts are always complete; keys stop at 20 per table,
+which bounds an entry for a 10,000-case import.
+
+**Why a listener and not a call in each handler.** A handler that forgets the
+call writes an unaudited change, and nothing notices. With the listener, a
+write route is audited because it is a write route, and a new table is audited
+the day it exists. The price is that raw SQL is invisible, so the one raw
+write (trace ingestion's COPY and merge on PostgreSQL) notes its count itself.
+
+**Which project.** A session scoped to one project files everything under it.
+A session scoped to every project files each project-owned row under the row's
+project and the rest (projects, users, statements) under no project, so a
+sign-in that syncs roles in three projects leaves an entry in each. The table
+is not project-owned for that reason, and readers always name the project
+(`evalkit.audit.entries`); the route serves the request's project only.
+
+**What is not audited.** A run's own writes: results, leases and aggregates
+are the consequence of the audited request that created, resumed or cancelled
+it, and auditing them would add a row to every write of every case. The
+runner's execution runs inside `audit.suspended()`, and so does a worker,
+whose loops (online scoring, drift, alert delivery, timed sweeps) act on
+work someone already asked for. Reads are never audited.
+
+**Limits.** An entry says what changed, not the values before and after;
+those stay in the tables that already keep history (dataset versions, prompt
+versions, run configs). Entries can be edited by anyone with database access;
+a hash chain, retention and erasure are later work. Rows changed inside a
+savepoint that is rolled back while the outer transaction commits are still
+counted.
 
 ## Third-party packages
 

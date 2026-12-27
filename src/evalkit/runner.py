@@ -51,7 +51,7 @@ from sqlalchemy import ColumnElement, case, exists, false, func, or_, select, tr
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from evalkit import aggregates, budget, cache, leases, matrix, metrics, prompts, runqueue
+from evalkit import aggregates, audit, budget, cache, leases, matrix, metrics, prompts, runqueue
 from evalkit.blobs import BlobStore
 from evalkit.config import Settings
 from evalkit.datasets import Case, conversation_of, get_dataset, load_cases
@@ -67,6 +67,7 @@ from evalkit.db.models import (
     as_utc,
     utcnow,
 )
+from evalkit.db.scoped import project_of
 from evalkit.embeddings import EmbeddingStore
 from evalkit.errors import (
     ConflictError,
@@ -694,7 +695,9 @@ class Runner:
         control = _Control(asyncio.current_task(), on_written=on_written, on_result=on_result)
         self._active[run_id] = control
         try:
-            return await self._execute(run_id, control)
+            # A run's own writes are not audited: creating or resuming it was.
+            with audit.suspended():
+                return await self._execute(run_id, control)
         finally:
             del self._active[run_id]
 
@@ -1682,6 +1685,7 @@ class Runner:
             (r.cache_entry for r in batch if r.cache_entry is not None),
             self.blobs,
             self.settings.blob_min_bytes,
+            project=self._project(),
         )
         with self._write_turn, self.sessions() as session:
             try:
@@ -1715,10 +1719,18 @@ class Runner:
 
     def _keep_cache(self, cache_entries: list[dict[str, Any]]) -> None:
         """Store response cache entries without results (a case the budget stopped)."""
-        entries = cache.offload(cache_entries, self.blobs, self.settings.blob_min_bytes)
+        entries = cache.offload(
+            cache_entries, self.blobs, self.settings.blob_min_bytes, project=self._project()
+        )
         with self._write_turn, self.sessions() as session:
             cache.store(session, entries)
             session.commit()
+
+    def _project(self) -> str:
+        """The project of the work in progress (a session opens no connection
+        until it is used)."""
+        with self.sessions() as session:
+            return project_of(session)
 
     def _metric_names(self, run_id: str) -> list[str]:
         names = self._metrics.get(run_id)

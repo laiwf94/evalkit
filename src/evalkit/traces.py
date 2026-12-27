@@ -43,6 +43,7 @@ from sqlalchemy import case, func, select, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
 
+from evalkit import audit
 from evalkit.db.models import Trace, TraceSpan
 from evalkit.db.scoped import project_of
 from evalkit.online import OnlineEvaluator, SpanKey, enqueue, queue_rows
@@ -469,7 +470,10 @@ def _copy_and_merge(session: Session, rows: Sequence[dict[str, Any]]) -> set[Spa
                     ]
                 )
         cur.execute(_MERGE)
-        return {(day, trace_id, span_id) for day, trace_id, span_id in cur.fetchall()}
+        new = {(day, trace_id, span_id) for day, trace_id, span_id in cur.fetchall()}
+    # Raw SQL is not seen by the audit listeners either.
+    audit.note(session, "spans", "insert", count=len(new))
+    return new
 
 
 def _redact_value(value: Any, redact: Callable[[str], str]) -> Any:

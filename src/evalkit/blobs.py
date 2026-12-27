@@ -3,7 +3,10 @@
 A blob's name is the SHA-256 of its bytes, so a write can be repeated safely,
 two writers of the same bytes agree on the name, and every read checks that
 the bytes it got hash to the name it asked for (``BlobCorruptError`` if not).
-Blobs live under ``sha256/<2 hex>/<2 hex>/<digest>`` in one of two backends:
+Blobs live under ``projects/<project>/sha256/<2 hex>/<2 hex>/<digest>``
+(``for_project``) in one of two backends; a store opened from the URL, without
+a project, reads and lists the layout from before projects,
+``sha256/<2 hex>/<2 hex>/<digest>``, which nothing writes any more:
 
 - ``FilesystemBlobStore``: a directory. A write goes to a temporary file in
   ``tmp/``, is flushed to disk and renamed into place, so a reader never sees
@@ -27,6 +30,7 @@ that is about to be referenced again is never old enough to collect.
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import hmac
 import logging
@@ -48,6 +52,9 @@ log = logging.getLogger(__name__)
 
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
 NAMESPACE = "sha256"
+PROJECTS = "projects"
+# A project id becomes one path segment or key segment.
+PROJECT_SEGMENT = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 GC_PAGE = 1000
 # A listing page of 1,000 keys is about 300 KB of XML; anything far larger is
 # not a listing.
@@ -99,7 +106,19 @@ class BlobStore(Protocol):
         """Remove writes that never finished and started before ``before``."""
         ...
 
+    def for_project(self, project: str) -> BlobStore:
+        """The same store, laid out under ``projects/<project>/``: what one
+        project writes and lists. Garbage collection and erasure work on one
+        project's blobs without seeing another's."""
+        ...
+
     def close(self) -> None: ...
+
+
+def project_segment(project: str) -> str:
+    if not PROJECT_SEGMENT.fullmatch(project):
+        raise ValueError(f"not a project id that can name a blob path: {project[:80]!r}")
+    return project
 
 
 def digest_of(data: bytes) -> str:
@@ -204,6 +223,9 @@ class FilesystemBlobStore:
             return _from_timestamp(self._path(digest).stat().st_mtime)
         except FileNotFoundError:
             return None
+
+    def for_project(self, project: str) -> FilesystemBlobStore:
+        return type(self)(self.root / PROJECTS / project_segment(project))
 
     def close(self) -> None:
         return
@@ -337,6 +359,7 @@ class S3BlobStore:
         self._client = httpx2.Client(
             timeout=httpx2.Timeout(timeout), transport=transport, follow_redirects=False
         )
+        self._owns_client = True
 
     def _key(self, digest: str) -> str:
         key = blob_key(check_digest(digest))
@@ -460,8 +483,17 @@ class S3BlobStore:
             return
         raise BlobError(f"cannot create bucket {self.bucket}: {_describe(response)}")
 
+    def for_project(self, project: str) -> S3BlobStore:
+        """A view sharing this store's connection pool; closing it closes nothing."""
+        view = copy.copy(self)
+        space = f"{PROJECTS}/{project_segment(project)}"
+        view.prefix = f"{self.prefix}/{space}" if self.prefix else space
+        view._owns_client = False
+        return view
+
     def close(self) -> None:
-        self._client.close()
+        if self._owns_client:
+            self._client.close()
 
 
 def _parse_xml(data: bytes) -> ET.Element:

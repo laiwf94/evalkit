@@ -511,7 +511,8 @@ class CachedResponse(ProjectOwned, Base):
     under ``output_blob``; ``size_bytes`` is the output's UTF-8 size either way."""
 
     __tablename__ = "response_cache"
-    __table_args__ = (Index("ix_response_cache_last_used", "last_used_at", "key"),)
+    __project_in_key__ = True
+    __table_args__ = (Index("ix_response_cache_last_used", "last_used_at", "project_id", "key"),)
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     target_hash: Mapped[str] = mapped_column(String(64), index=True)
@@ -605,7 +606,8 @@ class CachedEmbedding(ProjectOwned, Base):
     1,536-dimension vector is 6 KiB; as JSON it is about 30 KiB)."""
 
     __tablename__ = "embedding_cache"
-    __table_args__ = (Index("ix_embedding_cache_last_used", "last_used_at", "key"),)
+    __project_in_key__ = True
+    __table_args__ = (Index("ix_embedding_cache_last_used", "last_used_at", "project_id", "key"),)
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     embedder_hash: Mapped[str] = mapped_column(String(64), index=True)
@@ -1161,3 +1163,38 @@ class WebSession(Base):
     expires_at: Mapped[datetime] = mapped_column()
     last_seen_at: Mapped[datetime] = mapped_column(default=utcnow)
     revoked_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+
+class AuditEntry(Base):
+    """One audited change (``evalkit.audit``): a transaction committed on behalf
+    of a caller, written in that same transaction.
+
+    Not project-owned, because some changes belong to no project (creating a
+    project, a user, or a cache sweep across every project): ``project_id`` is
+    the project the change was made in, or NULL for those. Reads always name
+    the project (``evalkit.audit.entries``). ``changes`` maps each table the
+    transaction wrote to what it did there: counts of inserts, updates and
+    deletes, and the first keys of the rows it touched."""
+
+    __tablename__ = "audit_log"
+    __table_args__ = (Index("ix_audit_log_project", "project_id", "id"),)
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
+    project_id: Mapped[str | None] = mapped_column(
+        String(32),
+        ForeignKey("projects.id", ondelete="RESTRICT", name="fk_audit_log_project"),
+        nullable=True,
+    )
+    at: Mapped[datetime] = mapped_column(default=utcnow)
+    # operator, person or service
+    actor_kind: Mapped[str] = mapped_column(String(16))
+    actor_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    actor: Mapped[str] = mapped_column(String(254))
+    key_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # api, cli or sign-in
+    via: Mapped[str] = mapped_column(String(16))
+    action: Mapped[str] = mapped_column(String(128))
+    request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    changes: Mapped[dict[str, Any]] = mapped_column()

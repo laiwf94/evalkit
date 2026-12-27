@@ -523,6 +523,8 @@ set) removes entries unused for longer than a maximum age and then the least
 recently used ones above a maximum size. Long outputs can be kept in a
 content-addressed blob store, a directory or any S3-compatible bucket, with
 only the digest in the database; every read checks the bytes against it.
+Entries and blobs belong to a project: two projects never share a cached
+answer, and each project's blobs live under `projects/<project>/`.
 
 Tokens and dollars are counted per case and per run, including prompt cache
 reads and writes and judge calls, and `evalkit estimate` prices a run before
@@ -1892,6 +1894,7 @@ different judge it would refuse (exit 3) unless `--allow-judge-change` is given.
 | `evalkit service-account create NAME --role ROLE` | A user for CI and scripts, belonging to the project. |
 | `evalkit key create USER [--days N] [--role ROLE] [--name N]`, `evalkit key list [--user U]`, `evalkit key revoke ID` | Issue an API key for a member of the project (the token is printed once); list keys; revoke one. |
 | `evalkit budget show [--month YYYY-MM] [--run RUN]`, `evalkit budget set [--monthly USD] [--per-run USD]` | The project's run budgets and what runs spent; change them (`none` removes one). |
+| `evalkit audit [--limit N] [--before ID] [--actor USER] [--table T] [--unowned]` | The project's audit log, newest first: who changed what, how and when (`--unowned`: changes that belong to no project). |
 | `evalkit serve`, `evalkit db upgrade` | Run the API; migrate PostgreSQL. |
 
 `RUN` is a run id or `label:NAME` for the newest completed run with that
@@ -1940,8 +1943,11 @@ and/or `EVALKIT_CACHE_MAX_BYTES` (`20GiB`); workers then sweep every
 of the database, point `EVALKIT_BLOB_URL` at a directory (`file:///var/lib/evalkit/blobs`)
 or a bucket (`s3+https://minio.internal:9000/evalkit/blobs`, with
 `EVALKIT_BLOB_ACCESS_KEY` and `EVALKIT_BLOB_SECRET_KEY`); cached outputs of
-`EVALKIT_BLOB_MIN_BYTES` (64 KiB) or more go there. Unreferenced blobs are
-collected once they are older than `EVALKIT_BLOB_GRACE` (1h).
+`EVALKIT_BLOB_MIN_BYTES` (64 KiB) or more go there, under
+`projects/<project>/sha256/`. Unreferenced blobs are collected once they are
+older than `EVALKIT_BLOB_GRACE` (1h). Blobs written before projects (directly
+under `sha256/`) are still read, copied into the reading project's space, and
+collected once no entry refers to them.
 
 Every row the server stores belongs to a project. An existing database is
 moved into the `default` project by `evalkit db upgrade`: migration 0026 adds
@@ -1959,8 +1965,11 @@ serve every project: they find queued runs, spans to score, drift windows and
 due notifications across projects and handle each in its own, so a project's
 drift monitors watch its own traffic, its online evaluators spend its own
 daily budget, its silences quiet its own alerts, and every alert notification
-names its project. Cache sweeps and blob collection always look at every
-project, because a blob may be shared.
+names its project. Cache entries are keyed per project, so a project that
+makes the same call as another pays for its own answer and never reads the
+other's. Cache sweeps bound the whole cache, across projects, because the size
+limit is the operator's; blob collection checks each project's blobs against
+that project's entries only.
 
 ### Users, roles and API keys
 
@@ -2074,6 +2083,28 @@ while the budget is still spent pauses again before anything is sent.
 Without limits the ledger still records what every run and month spent.
 Setting limits needs the `admin` role; reading them `viewer`.
 
+### The audit log
+
+Every change made through the API, at sign-in or with a CLI command writes an
+entry in the same transaction as the change, so there is no change without its
+entry and no entry for a change that was rolled back. An entry names the
+caller (the operator, a person or a service account, and the key they used),
+how they came (`api`, `cli` or `sign-in`), the route or command, the request
+id, and for each table the number of rows inserted, updated and deleted with
+the first 20 keys.
+
+```console
+$ evalkit audit --limit 3
+     812  2026-12-27 09:14:02  ed@example.com (api)  POST /v1/runs  runs i1
+     811  2026-12-27 09:13:40  operator (alice) (cli)  evalkit budget set  project_budgets u1
+     810  2026-12-27 09:12:55  ci (api)  POST /v1/datasets/{name}  dataset_cases i40, datasets i1
+```
+
+A run is audited when it is created, resumed or cancelled, not row by row as
+it executes, and the background work of workers (scoring, drift, alerts,
+timed sweeps) is not audited: the request that asked for it was. Reads are
+never audited. Every role may read its project's log (`GET /v1/audit`).
+
 Every `/v1` route takes `Authorization: Bearer <token>` (a key or an operator
 token).
 
@@ -2083,6 +2114,7 @@ token).
 | `GET /v1/me` | Who the request acts as: the user, the key and the role in the project (or the operator). |
 | `GET /v1/budget[?month=YYYY-MM]`, `PUT /v1/budget` | The project's limits and a month's spend; change the limits (`{"monthly_usd", "run_usd"}` in USD, `null` removes one, a field left out is kept). |
 | `GET /v1/runs/{id}/budget` | What a run spent and has reserved, its calls and refusals, and the limit it is held to. |
+| `GET /v1/audit[?limit=&before=&actor=&table=]` | The project's audit log, newest first (100 a page, at most 500); `next_before` asks for the next page. |
 | `GET /v1/members`, `POST /v1/members` | The project's members; add a person by `{"email", "name", "role"}` (or change their role). |
 | `PUT /v1/members/{user_id}`, `DELETE /v1/members/{user_id}` | Change a member's role (`{"role"}`); remove a member and revoke their keys. 412 for the project's last admin. |
 | `POST /v1/service-accounts` | A service account of the project: `{"name", "role"}`. |
@@ -2488,6 +2520,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Project selection | `tests/test_project_selection.py` checks that sessions take their project from `using`, in the tasks and threads it starts, and that the API server's factory refuses a session outside a project. It runs the API as `evalkit serve` builds it, with an embedded worker and an online evaluator: the same dataset name holds different cases in two projects, a run in each executes in its own, another project's runs are 404 for every read and write, an unknown or oversized header is refused, and one trace id sent to both projects is stored and scored twice, once in each. Online scoring claims every project in one statement and charges each project's budget; drift monitors run per project, and a silence in one project leaves another's alert to be sent, with the project in its body. Cache sweeps called from one project still sweep every project. The CLI's `project create/list`, `--project`, `EVALKIT_PROJECT` and the SDK's project header are covered too. |
 | Users, roles and keys | `tests/test_accounts.py` walks the route table with a key of each role and checks that every route answers 403 exactly when the role lacks its permission, and that the app and the table name the same routes. People are shared across projects with a role in each; service accounts are named within their project and cannot join another. A key is stored only as the SHA-256 of its secret, needs a membership, never carries more than its user's role, and stops when it is revoked, expires (to the second), its user is disabled (and works again when enabled) or leaves the project, which revokes it; a demotion applies on the next request, and `last_used_at` is written at most once a minute. A project keeps its last admin. Inserts that lose a race to another connection are conflicts. Over the API a key works in its own project only, viewers issue and revoke their own keys, admins issue keys for service accounts but not for people, and operator tokens, `EVALKIT_REQUIRE_AUTH` and a server without authentication behave as documented. The CLI's `user`, `member`, `service-account` and `key` commands are covered too. |
 | OIDC sign-in | `tests/test_oidc.py` runs the whole flow against a fake provider (`tests/fake_oidc.py`) that checks the PKCE verifier, the redirect URI and the client's authentication. ID tokens are refused for another audience or issuer, an expired, future, too old or not-yet-valid time, another nonce, a bad signature, `none` and HMAC algorithms, an unknown key id, a JWK naming another algorithm, and a missing `azp` with several audiences. The JWKS is fetched once, not again for a forged key id within a minute, and again for a rotated key. A login is used once, only by the browser that started it, within ten minutes. A subject keeps its user when its email changes; an unverified email never takes over a known person; roles follow groups at each sign-in and keep a project's last admin. Sessions end when expired, idle, signed out or their user is disabled; cookie writes need evalkit's Origin; the header picks the project. |
+| Audit log and per-project caches | `tests/test_audit.py`: a committed change and its entry land together, with the caller, key, route and request id; a rolled-back or failed commit leaves neither; reads, work outside a context and suspended work (a run executing after its creation) write none. Statement counts come from the database, raw SQL is noted by hand, keys are capped at 20 while counts stay complete, and a session across projects files each row under its own project. API writes are audited with their caller, refused and invalid ones are not, and each project lists only its own log, paged and filtered; CLI commands are audited and listed. Two projects cache the same key separately, sweeps delete by project and key, embeddings are per project, blobs live under `projects/<project>/` on both backends and are collected per project, blobs from before projects are read, copied and collected once unreferenced, and migration 0031 keeps entries and refuses to downgrade while two projects share a key. |
 | Budgets | `tests/test_budget.py` checks the ledger with exact micro-dollar sums: reservations stop at the monthly limit and start again when the UTC month turns, a run's refusal leaves the month untouched, settlements land in the month they were reserved in, each project has its own rows, and an unpriced model is recorded where no limit applies and refused where one does. Failed calls are refunded only when nothing was billed; timeouts, bugs and cancellations keep the reservation. Runs pause at a project per-run limit, at the monthly limit and at their own `budget_usd` with 16 workers, never spending past it and writing every answer they paid for; resuming at the same limit sends nothing, and raising it completes the run with the ledger equal to the results' costs. A case whose judge is refused keeps its paid answer in the cache for the resume, and a batch is not submitted past a budget. The CLI (exit 4) and the API routes are covered too. |
 | Repeated samples | `tests/test_repeated.py` checks pass@k and pass^k against the binomial formulas in exact fractions for every n up to 12, values worked out by hand (2 passes in 5: pass@2 0.7, pass^2 0.1) and their unbiasedness (the expected estimate over Binomial(n, p) is exactly 1 - (1 - p)^k and p^k, while plugging in c / n is biased), and stays finite at 1,000 samples. Consistency matches a brute-force pair count (Hypothesis) and equals the agreement rate for pass/fail. The two-level bootstrap equals the ordinary one with one sample per case, never mixes samples across cases, and over 300 simulated runs covers the true mean 96.7% of the time for a nominal 95%, where pooling the samples as independent cases covers 78.7%; the paired form covers zero for equal systems and is far narrower than two independent intervals. `tests/test_samples.py` runs `samples = 3` and 4 through the runner: every (case, sample) is executed and saved exactly once, also after a drain and resume and with two runners sharing the run; leases put every first sample before any second; each sample has its own cache entry, a rerun replays all of them and sample 0 keys equal the keys from before samples existed; batch mode sends one request per sample; score arrays and comparisons use per-case means; migration 0020 upgrades and downgrades with data. `tests/test_sample_summary.py` checks that a sampled run's summary equals `evalkit.repeated` over the scores read straight from its result rows, whether completed, still running or recompacted after 0021, and at another resample count; that `evalkit run verify` catches and repairs a tampered sample matrix or summary; that the paired two-level interval in a comparison equals the bootstrap over matrices built from the rows, for two sampled runs, a sampled and a single-sample run, and two dataset versions; that large runs fall back to the case bootstrap and say so; and the CLI, API and migration 0021. |
 | Tournaments | `tests/test_tournament.py` checks the Bradley-Terry fit against values worked out by hand (3 wins in 4 plus the virtual tie: strengths +-log(7/3)/2, and the standard error of their difference 1/sqrt(5 x 0.7 x 0.3)), that it solves the score equations from any start (Hypothesis), and that every accelerated MM cycle increases the likelihood. Batches are dealt evenly over the open pairs, never repeat a case for a pair and skip cases a run has no output for; the budget stop is exact, a cost limit stops with its standings once not one more comparison fits (spending within one comparison of the limit and never past it, one comparison at a time while nothing has cost anything), void verdicts count against it, a pair of equal candidates does not hold up the others, and a tournament stops `exhausted` when its open pairs run out of cases. Over 200 simulated tournaments of six candidates (neighbours 62% to 38%, 10% judge ties, shuffled indexes) all 200 settle in the true order. Over stored runs with a content-aware fake judge it ranks three runs correctly, stores and replays every comparison, reruns free from the verdict cache, ties identical answers without a judge call, and keeps an interrupted tournament's comparisons; the CLI is tested end to end. |
@@ -2629,6 +2662,7 @@ src/evalkit/promote.py     trace promotion: a recursive descent filter language,
 src/evalkit/api.py         HTTP API
 src/evalkit/accounts.py    users, memberships, service accounts, hashed expiring API keys
 src/evalkit/authz.py       roles, permissions and the one permission every route needs
+src/evalkit/audit.py       the audit log: an entry in the same transaction as each change
 src/evalkit/cli.py         command line
 src/evalkit/db/            SQLAlchemy models, Alembic migrations, and scoped.py: sessions that
                            read and write one project

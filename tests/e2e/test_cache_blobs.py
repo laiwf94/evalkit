@@ -124,7 +124,9 @@ def test_sweep_and_blob_collection_on_postgres(
     now = datetime.now(UTC)
     with pg_sessions() as s:
         for i in range(30):
-            ready = cache.offload([entry(f"k{i:02d}", f"{i:02d}" * 50)], store, 50)
+            ready = cache.offload(
+                [entry(f"k{i:02d}", f"{i:02d}" * 50)], store, 50, project="default"
+            )
             cache.store(s, ready, now=now - timedelta(days=i))
         s.commit()
     with pg_sessions() as s:
@@ -149,7 +151,7 @@ def test_sweep_and_blob_collection_on_postgres(
     assert done.sweep.kept_bytes == 500
     assert done.blobs is not None
     assert done.blobs.removed == 25
-    assert sorted(b.digest for b in store.list()) == sorted(
+    assert sorted(b.digest for b in store.for_project("default").list()) == sorted(
         r.output_blob or "" for r in left.values()
     )
     store.close()

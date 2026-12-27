@@ -114,7 +114,9 @@ def test_verdicts_are_marked_used(sessions: sessionmaker[Session]) -> None:
 def test_long_outputs_go_to_the_blob_store(sessions: sessionmaker[Session], tmp_path: Path) -> None:
     store = FilesystemBlobStore(tmp_path / "blobs")
     long, short = "x" * 100 + "é", "short"
-    ready = cache.offload([entry("long", long), entry("short", short)], store, min_bytes=100)
+    ready = cache.offload(
+        [entry("long", long), entry("short", short)], store, min_bytes=100, project="default"
+    )
     put(sessions, *ready)
     stored = rows(sessions)
     digest = blobs.digest_of(long.encode())
@@ -134,19 +136,30 @@ def test_offload_keeps_output_inline_when_the_store_fails(
         def put(self, data: bytes) -> str:
             raise BlobError("disk full")
 
-    ready = cache.offload([entry("a", "x" * 10)], Broken("/nonexistent"), min_bytes=1)
+    ready = cache.offload(
+        [entry("a", "x" * 10)], Broken("/nonexistent"), min_bytes=1, project="default"
+    )
     assert ready[0]["output"] == "x" * 10
     assert "output_blob" not in ready[0]
     assert "caching inline" in caplog.text
-    assert cache.offload([entry("b", "")], Broken("/x"), min_bytes=0)[0]["output"] == ""
+    assert (
+        cache.offload([entry("b", "")], Broken("/x"), min_bytes=0, project="default")[0]["output"]
+        == ""
+    )
 
 
 def test_unusable_blob_drops_the_entry(sessions: sessionmaker[Session], tmp_path: Path) -> None:
     store = FilesystemBlobStore(tmp_path)
-    put(sessions, *cache.offload([entry("gone", "a" * 50), entry("bad", "b" * 50)], store, 10))
+    put(
+        sessions,
+        *cache.offload(
+            [entry("gone", "a" * 50), entry("bad", "b" * 50)], store, 10, project="default"
+        ),
+    )
     stored = rows(sessions)
-    store.delete(stored["gone"].output_blob or "")
-    (tmp_path / blobs.blob_key(stored["bad"].output_blob or "")).write_bytes(b"tampered")
+    store.for_project("default").delete(stored["gone"].output_blob or "")
+    own = tmp_path / "projects" / "default"
+    (own / blobs.blob_key(stored["bad"].output_blob or "")).write_bytes(b"tampered")
     with sessions() as s:
         assert cache.lookup(s, ["gone", "bad"], store) == {}
         s.commit()
@@ -157,7 +170,7 @@ def test_unreadable_blob_is_a_miss_but_kept(
     sessions: sessionmaker[Session], tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     store = FilesystemBlobStore(tmp_path)
-    put(sessions, *cache.offload([entry("a", "a" * 50)], store, 10))
+    put(sessions, *cache.offload([entry("a", "a" * 50)], store, 10, project="default"))
 
     class Down(FilesystemBlobStore):
         def get(self, digest: str) -> bytes:
@@ -186,7 +199,7 @@ def test_runner_round_trips_long_outputs_through_the_blob_store(
     assert first.executed == 12
     stored = rows(sessions)
     assert all(r.output_blob and r.output == "" for r in stored.values())
-    assert len(list(runner.blobs.list())) == 12
+    assert len(list(runner.blobs.for_project("default").list())) == 12
     second = asyncio.run(runner.execute(runner.create_run(config).id))
     assert (second.executed, second.cached) == (0, 12)
 
@@ -314,11 +327,15 @@ def test_sweep_then_collect_removes_the_blobs_of_swept_entries(
     sessions: sessionmaker[Session], tmp_path: Path
 ) -> None:
     store = FilesystemBlobStore(tmp_path)
-    put(sessions, *cache.offload([entry("old", "o" * 40)], store, 10), now=T0 - timedelta(days=60))
-    put(sessions, *cache.offload([entry("new", "n" * 40)], store, 10), now=T0)
+    put(
+        sessions,
+        *cache.offload([entry("old", "o" * 40)], store, 10, project="default"),
+        now=T0 - timedelta(days=60),
+    )
+    put(sessions, *cache.offload([entry("new", "n" * 40)], store, 10, project="default"), now=T0)
     old_blob = blobs.digest_of(b"o" * 40)
     stamp = (T0 - timedelta(days=60)).timestamp()
-    os.utime(tmp_path / blobs.blob_key(old_blob), (stamp, stamp))
+    os.utime(tmp_path / "projects" / "default" / blobs.blob_key(old_blob), (stamp, stamp))
     done = cache.maintain(
         sessions,
         store,
@@ -331,7 +348,9 @@ def test_sweep_then_collect_removes_the_blobs_of_swept_entries(
     assert done.sweep.removed == 1
     assert done.blobs is not None
     assert (done.blobs.scanned, done.blobs.removed, done.blobs.referenced) == (2, 1, 1)
-    assert [b.digest for b in store.list()] == [blobs.digest_of(b"n" * 40)]
+    assert list(store.list()) == []
+    own = store.for_project("default")
+    assert [b.digest for b in own.list()] == [blobs.digest_of(b"n" * 40)]
 
 
 def test_referenced_blobs(sessions: sessionmaker[Session]) -> None:
@@ -357,7 +376,7 @@ def test_migration_0006_fills_in_last_use_and_size(tmp_path: Path) -> None:
         )
     upgrade(engine)
     with make_session_factory(engine)() as s:
-        row = s.get_one(CachedResponse, "k")
+        row = s.get_one(CachedResponse, ("default", "k"))
         assert row.size_bytes == len("héllo ✓".encode())
         assert row.last_used_at == row.created_at
         assert row.output_blob is None

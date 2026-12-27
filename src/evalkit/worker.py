@@ -53,7 +53,7 @@ from psycopg import sql
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
-from evalkit import cache, metrics, runqueue
+from evalkit import audit, cache, metrics, runqueue
 from evalkit.alerts import Dispatcher
 from evalkit.db.models import utcnow
 from evalkit.db.scoped import ALL_PROJECTS, using
@@ -139,7 +139,9 @@ class Worker:
         """Execute queued runs until ``stop`` is set, then drain."""
         # Everything started from here inherits the scope; each run's task
         # narrows it to the run's project.
-        with using(ALL_PROJECTS):
+        # A worker's own work (runs, scoring, sweeps) is not audited: the
+        # request that queued each item was.
+        with using(ALL_PROJECTS), audit.suspended():
             await self._serve(stop)
 
     async def _serve(self, stop: asyncio.Event) -> None:

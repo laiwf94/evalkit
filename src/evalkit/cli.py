@@ -39,7 +39,7 @@ from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
-from evalkit import __version__, aggregates, blobs, budget, cache, runqueue
+from evalkit import __version__, aggregates, audit, blobs, budget, cache, runqueue
 from evalkit import alerts as alerting
 from evalkit import drift as drift_mon
 from evalkit import online as online_eval
@@ -123,6 +123,7 @@ from evalkit.datasets import (
 )
 from evalkit.db import make_engine, make_session_factory, upgrade
 from evalkit.db.models import DEFAULT_PROJECT, Matrix, Run, utcnow
+from evalkit.db.scoped import ALL_PROJECTS, project_of, using
 from evalkit.embeddings import EmbeddingStore
 from evalkit.errors import (
     ConflictError,
@@ -827,7 +828,12 @@ async def cmd_cache(args: argparse.Namespace, app: App) -> int:
         if args.cache_command == "scrub":
             if store is None:
                 raise CliError("no blob store is configured (EVALKIT_BLOB_URL)", EXIT_INPUT)
-            scrubbed = await asyncio.to_thread(blobs.scrub, store)
+
+            def scrub_all() -> blobs.ScrubReport:
+                with using(ALL_PROJECTS), app.sessions() as session:
+                    return cache.scrub_blobs(session, store)
+
+            scrubbed = await asyncio.to_thread(scrub_all)
             _emit(app.out, scrubbed, args.json, _format_scrub)
             return EXIT_UNUSABLE if scrubbed.corrupt else EXIT_OK
         max_age = _option(args.max_age, parse_duration, "--max-age")
@@ -1571,7 +1577,8 @@ def chosen_project(args: argparse.Namespace) -> str:
 async def cmd_project(args: argparse.Namespace, app: App) -> int:
     """``evalkit project create|list``."""
     if args.project_command == "create":
-        with app.sessions() as session:
+        # A project belongs to no project, and neither does its audit entry.
+        with using(ALL_PROJECTS), app.sessions() as session:
             created = create_project(session, args.slug, args.name)
             session.commit()
         _emit(app.out, created, args.json, lambda p: f"created project {p.slug} ({p.name})\n")
@@ -1629,6 +1636,43 @@ async def cmd_budget(args: argparse.Namespace, app: App) -> int:
         report = budget.project_spend(session, args.month)
     _emit(app.out, report.as_json() if args.json else report, args.json, _format_budget)
     return EXIT_OK
+
+
+async def cmd_audit(args: argparse.Namespace, app: App) -> int:
+    """``evalkit audit``: the project's audit log, newest first."""
+    if not 1 <= args.limit <= 500:
+        raise CliError("--limit is 1 to 500", EXIT_INPUT)
+    with app.sessions() as session:
+        project = None if args.unowned else project_of(session)
+        found = audit.entries(
+            session,
+            project,
+            before=args.before,
+            limit=args.limit,
+            actor_id=args.actor,
+            table=args.table,
+        )
+    if args.json:
+        app.out.write(json.dumps([e.json() for e in found], indent=2) + "\n")
+    else:
+        app.out.write(_format_audit(found))
+    return EXIT_OK
+
+
+def _format_audit(found: list[audit.EntryInfo]) -> str:
+    if not found:
+        return "no audited changes\n"
+    lines = []
+    for e in found:
+        changed = ", ".join(
+            f"{table} " + " ".join(f"{op[0]}{c[op]}" for op in audit.OPS if c[op])
+            for table, c in sorted(e.changes.items())
+        )
+        lines.append(
+            f"{e.id:>8}  {e.at.strftime('%Y-%m-%d %H:%M:%S')}  {e.actor} ({e.via})  "
+            f"{e.action}  {changed}"
+        )
+    return "\n".join(lines) + "\n"
 
 
 def _micros(micros: int | None) -> str:
@@ -2925,6 +2969,21 @@ def _add_budget_commands(sub: Any) -> None:
     bud.set_defaults(handler=cmd_budget)
 
 
+def _add_audit_commands(sub: Any) -> None:
+    aud = sub.add_parser("audit", help="who changed what in the project")
+    aud.add_argument("--limit", type=int, default=50, help="most entries to show (1 to 500)")
+    aud.add_argument("--before", type=int, help="only entries older than this entry id")
+    aud.add_argument("--actor", help="only changes made by this user id")
+    aud.add_argument("--table", help="only changes to this table")
+    aud.add_argument(
+        "--unowned",
+        action="store_true",
+        help="changes that belong to no project (projects, users, cache sweeps) instead",
+    )
+    aud.add_argument("--json", action="store_true", help="print JSON instead of text")
+    aud.set_defaults(handler=cmd_audit)
+
+
 def _add_account_commands(sub: Any) -> None:
     user = sub.add_parser("user", help="add, list, disable and enable users")
     user_sub = user.add_subparsers(dest="user_command", required=True)
@@ -2990,6 +3049,7 @@ def _add_maintenance_commands(sub: Any) -> None:
     _add_project_commands(sub)
     _add_account_commands(sub)
     _add_budget_commands(sub)
+    _add_audit_commands(sub)
     ds = sub.add_parser("dataset", help="import, edit, diff, log, export or list datasets")
     ds_sub = ds.add_subparsers(dest="dataset_command", required=True)
     imp = ds_sub.add_parser("import")
@@ -3107,10 +3167,26 @@ async def _dispatch(args: argparse.Namespace, settings: Settings, out: TextIO) -
         # work outside any; every other command works in one.
         if args.command not in ("db", "project", "worker"):
             app.use_project(chosen_project(args))
-        code: int = await handler(args, app)
-        return code
+        if args.command in ("db", "worker"):
+            # Migrations run before the audit log exists; a worker's own work
+            # is audited where it was asked for.
+            code: int = await handler(args, app)
+            return code
+        with audit.acting(audit.Context(audit.local_operator(), "cli", _action(args))):
+            return int(await handler(args, app))
     finally:
         await app.aclose()
+
+
+def _action(args: argparse.Namespace) -> str:
+    """The command as typed, without its arguments: ``evalkit dataset push``."""
+    words = ["evalkit", args.command]
+    words += [
+        str(value)
+        for name, value in sorted(vars(args).items())
+        if name.endswith("_command") and isinstance(value, str)
+    ]
+    return " ".join(words)
 
 
 def _read_bytes(path: Path) -> bytes:

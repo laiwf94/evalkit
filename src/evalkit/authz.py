@@ -11,7 +11,8 @@ without a decision about who may call it.
 Roles are ordered, each granting everything the one below it grants:
 
 * ``viewer`` reads everything in the project: datasets, runs and their
-  results, prompts, generations, annotation queues, members and keys' names.
+  results, prompts, generations, annotation queues, members and keys' names,
+  and the audit log of who changed what (``evalkit.audit``).
   Comparing and planning are reads, though they are POSTs.
 * ``editor`` also writes: imports and edits datasets, starts, resumes and
   cancels runs, pushes prompts and moves their labels, reviews generated
@@ -77,6 +78,7 @@ class Permission(StrEnum):
     RUNS_WRITE = "runs:write"
     BUDGET_READ = "budget:read"
     BUDGET_ADMIN = "budget:admin"
+    AUDIT_READ = "audit:read"
     MEMBERS_READ = "members:read"
     MEMBERS_ADMIN = "members:admin"
     KEYS_OWN = "keys:own"
@@ -98,6 +100,7 @@ _VIEWER: Final = frozenset(
         P.BUDGET_READ,
         P.MEMBERS_READ,
         P.KEYS_OWN,
+        P.AUDIT_READ,
     }
 )
 _EDITOR: Final = _VIEWER | {
@@ -178,6 +181,8 @@ ROUTES: Final[Mapping[tuple[str, str], Permission]] = {
     ("GET", "/v1/budget"): P.BUDGET_READ,
     ("PUT", "/v1/budget"): P.BUDGET_ADMIN,
     ("GET", "/v1/runs/{run_id}/budget"): P.BUDGET_READ,
+    # The audit log
+    ("GET", "/v1/audit"): P.AUDIT_READ,
     ("GET", "/v1/members"): P.MEMBERS_READ,
     ("POST", "/v1/members"): P.MEMBERS_ADMIN,
     ("PUT", "/v1/members/{user_id}"): P.MEMBERS_ADMIN,

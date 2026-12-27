@@ -215,10 +215,10 @@ def test_lookup_marks_rows_used_at_most_once_an_hour(sessions: sessionmaker[Sess
         session.commit()
         assert set(lookup_vectors(session, ["k", "missing"], now=T0 + timedelta(minutes=30)))
         session.commit()
-        assert session.get(CachedEmbedding, "k").last_used_at.replace(tzinfo=UTC) == T0  # type: ignore[union-attr]
+        assert session.get(CachedEmbedding, ("default", "k")).last_used_at.replace(tzinfo=UTC) == T0  # type: ignore[union-attr]
         lookup_vectors(session, ["k"], now=T0 + timedelta(hours=2))
         session.commit()
-        row = session.get(CachedEmbedding, "k")
+        row = session.get(CachedEmbedding, ("default", "k"))
         assert row is not None
         assert row.last_used_at.replace(tzinfo=UTC) == T0 + timedelta(hours=2)
         # A second writer of the same key keeps the first row.

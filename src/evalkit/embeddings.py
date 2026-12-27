@@ -165,7 +165,7 @@ def store_vectors(
         session.execute(
             insert(CachedEmbedding)
             .values(rows[start : start + _LOOKUP_CHUNK])
-            .on_conflict_do_nothing(index_elements=["key"])
+            .on_conflict_do_nothing(index_elements=["project_id", "key"])
         )
 
 

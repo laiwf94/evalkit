@@ -685,7 +685,7 @@ product from week 5 (#26), production traces from week 7 (#28), and red-team sui
   scoring claims spans of every project and spends each project's own budget,
   drift monitors run per project, silences quiet only their project's alerts,
   and alert notifications name their project. Drift metrics gain a `project`
-  label. Cache sweeps and blob collection always cover every project.
+  label. Cache sweeps always cover every project.
 - **Users, roles and API keys** (migration 0028, `src/evalkit/accounts.py`,
   `src/evalkit/authz.py`): people (shared across projects, named by email)
   and service accounts (one project's, for CI), memberships with the roles
@@ -725,3 +725,21 @@ product from week 5 (#26), production traces from week 7 (#28), and red-team sui
   limit, server-side fallbacks are off. `evalkit budget show`, `GET
   /v1/budget` and `GET /v1/runs/{id}/budget` report spend, reservations,
   calls and refusals; a new metric counts refusals.
+- **Audit log** (migration 0031, `src/evalkit/audit.py`): every change made
+  through the API (any request that is not a GET), at sign-in or sign-out, or
+  with a CLI command writes an `audit_log` entry in the same transaction: the
+  caller (operator, person or service account, and the key), how they came,
+  the route or command, the request id, and per table the rows inserted,
+  updated and deleted with the first 20 keys. Listeners on every session record
+  the changes, so a new route or table is audited without code of its own. A
+  run is audited when created, resumed or cancelled, not while it executes;
+  worker loops are not audited. `GET /v1/audit` (every role, a new
+  `audit:read` permission) and `evalkit audit` list a project's entries.
+- **Per-project caches and blobs** (migration 0031): the response and
+  embedding caches have the project at the front of their primary keys, so a
+  second project's answer to the same call is stored instead of dropped, and
+  sweeps delete by project and key. Blobs are written under
+  `projects/<project>/sha256/` and collected per project against that
+  project's entries; blobs from before projects are still read, copied into
+  the reading project's space and collected once unreferenced. `evalkit cache
+  scrub` checks every project's blobs.

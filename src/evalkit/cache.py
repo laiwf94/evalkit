@@ -12,6 +12,11 @@ entries unused for longer than a maximum age, then the least recently used
 ones until the total size is under a maximum. Outputs of ``blob_min_bytes`` or
 more can live in a content-addressed blob store (``blobs.py``) with only the
 digest in the row; ``collect_blobs`` then removes blobs no entry refers to.
+
+Every entry belongs to a project: the primary key is ``(project_id, key)``, so
+two projects that make the same call each have their own entry, and one
+project's entries (and blobs, under ``projects/<project>/``) can be listed,
+swept or erased without touching another's.
 """
 
 from __future__ import annotations
@@ -23,15 +28,15 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select, text, update
+from sqlalchemy import and_, delete, func, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from evalkit import blobs, metrics
 from evalkit.datasets import canonical_json, sha256_hex
-from evalkit.db.models import CachedEmbedding, CachedResponse, utcnow
-from evalkit.db.scoped import ALL_PROJECTS, using
+from evalkit.db.models import CachedEmbedding, CachedResponse, Project, utcnow
+from evalkit.db.scoped import ALL_PROJECTS, project_of, using
 from evalkit.targets.base import Usage
 
 log = logging.getLogger(__name__)
@@ -86,6 +91,7 @@ def lookup(
     now = now or utcnow()
     found: dict[str, Hit] = {}
     broken: list[str] = []
+    project = project_of(session)
     for start in range(0, len(keys), _LOOKUP_CHUNK):
         chunk = keys[start : start + _LOOKUP_CHUNK]
         rows = session.execute(
@@ -100,7 +106,7 @@ def lookup(
             if blob is None:
                 found[key] = Hit(output, stop_reason)
                 continue
-            text = _read_blob(store, key, blob)
+            text = _read_blob(store, project, key, blob)
             if text is _BROKEN:
                 broken.append(key)
             elif text is not None:
@@ -123,12 +129,12 @@ def lookup(
 _BROKEN = object()
 
 
-def _read_blob(store: blobs.BlobStore | None, key: str, digest: str) -> object:
+def _read_blob(store: blobs.BlobStore | None, project: str, key: str, digest: str) -> object:
     if store is None:
         log.warning("cache entry is in the blob store, but none is configured", extra={"key": key})
         return None
     try:
-        return store.get(digest).decode("utf-8")
+        return _get_blob(store, project, digest).decode("utf-8")
     except (blobs.BlobNotFoundError, blobs.BlobCorruptError, UnicodeDecodeError) as exc:
         log.warning("cache entry's blob is unusable; dropping it", extra={"key": key, "error": exc})
         metrics.BLOB_FAILURES.labels("unusable").inc()
@@ -139,19 +145,50 @@ def _read_blob(store: blobs.BlobStore | None, key: str, digest: str) -> object:
         return None
 
 
+def _get_blob(store: blobs.BlobStore, project: str, digest: str) -> bytes:
+    """A project's blob, from its own space, else from the layout before
+    projects. A blob found only there is copied into the project's space, so
+    once every entry has been read or swept the old layout holds nothing
+    referenced and garbage collection empties it."""
+    try:
+        own = store.for_project(project)
+    except ValueError:  # an id no blob path can hold: nothing was written for it
+        return store.get(digest)
+    try:
+        return own.get(digest)
+    except blobs.BlobNotFoundError:
+        data = store.get(digest)
+    try:
+        own.put(data)
+    except blobs.BlobError:
+        log.warning("cannot copy a blob into its project's space", exc_info=True)
+    return data
+
+
 def offload(
-    entries: Iterable[dict[str, Any]], store: blobs.BlobStore | None, min_bytes: int
+    entries: Iterable[dict[str, Any]],
+    store: blobs.BlobStore | None,
+    min_bytes: int,
+    *,
+    project: str,
 ) -> list[dict[str, Any]]:
     """Entries ready for ``store``: each gets its size, and outputs of
-    ``min_bytes`` or more are written to the blob store first, leaving the
-    digest in the entry. If the blob store fails, the output stays inline."""
+    ``min_bytes`` or more are written to ``project``'s space in the blob store
+    first, leaving the digest in the entry. If the blob store fails, the output
+    stays inline."""
     ready = []
+    own = None
+    if store is not None:
+        try:
+            own = store.for_project(project)
+        except ValueError:
+            log.warning("project id cannot name a blob path; caching inline")
     for entry in entries:
         data = entry["output"].encode("utf-8")
         row = {**entry, "size_bytes": len(data)}
-        if store is not None and len(data) >= min_bytes and data:
+        if own is not None and len(data) >= min_bytes and data:
             try:
-                row["output_blob"] = store.put(data)
+                row["output_blob"] = own.put(data)
                 row["output"] = ""
             except blobs.BlobError:
                 log.warning("cannot write to the blob store; caching inline", exc_info=True)
@@ -174,7 +211,9 @@ def store(session: Session, rows: Iterable[dict[str, Any]], *, now: datetime | N
     dialect = session.get_bind().dialect.name
     insert = pg_insert if dialect == "postgresql" else sqlite_insert
     session.execute(
-        insert(CachedResponse).values(values).on_conflict_do_nothing(index_elements=["key"])
+        insert(CachedResponse)
+        .values(values)
+        .on_conflict_do_nothing(index_elements=["project_id", "key"])
     )
 
 
@@ -199,31 +238,36 @@ def sweep(
     """Delete entries unused for longer than ``max_age``, then the least
     recently used ones until the rest add up to at most ``max_bytes``.
 
-    Deletes go in chunks of ``chunk`` keys, each in its own transaction, so a
-    large sweep never holds many locks. A chunk only deletes entries whose
+    Deletes go in chunks of ``chunk`` entries, each in its own transaction, so
+    a large sweep never holds many locks. A chunk only deletes entries whose
     last use is no newer than when the sweep saw them, so an entry that a run
-    uses meanwhile survives."""
+    uses meanwhile survives. Entries are named by ``(project_id, key)``: in a
+    session scoped to every project the sweep bounds the whole cache, in one
+    scoped to a project only that project's entries."""
     now = now or utcnow()
     report = SweepReport(dry_run=dry_run)
+    entry = tuple_(CachedResponse.project_id, CachedResponse.key)
     if max_age is not None:
         cutoff = now - max_age
         while True:
             rows = session.execute(
-                select(CachedResponse.key, CachedResponse.size_bytes)
+                select(CachedResponse.project_id, CachedResponse.key, CachedResponse.size_bytes)
                 .where(CachedResponse.last_used_at < cutoff)
-                .order_by(CachedResponse.last_used_at, CachedResponse.key)
+                .order_by(
+                    CachedResponse.last_used_at, CachedResponse.project_id, CachedResponse.key
+                )
                 .offset(report.removed if dry_run else 0)
                 .limit(chunk)
             ).all()
             if not rows:
                 break
             report.removed += len(rows)
-            report.removed_bytes += sum(size for _, size in rows)
+            report.removed_bytes += sum(size for _, _, size in rows)
             if not dry_run:
-                keys = [key for key, _ in rows]
+                names = [(project, key) for project, key, _ in rows]
                 session.execute(
                     delete(CachedResponse).where(
-                        CachedResponse.key.in_(keys), CachedResponse.last_used_at < cutoff
+                        entry.in_(names), CachedResponse.last_used_at < cutoff
                     )
                 )
                 session.commit()
@@ -257,22 +301,23 @@ def sweep_embeddings(
     cutoff = now - max_age
     report = SweepReport(dry_run=dry_run)
     size = func.length(CachedEmbedding.vector)
+    entry = tuple_(CachedEmbedding.project_id, CachedEmbedding.key)
     while True:
         rows = session.execute(
-            select(CachedEmbedding.key, size)
+            select(CachedEmbedding.project_id, CachedEmbedding.key, size)
             .where(CachedEmbedding.last_used_at < cutoff)
-            .order_by(CachedEmbedding.last_used_at, CachedEmbedding.key)
+            .order_by(CachedEmbedding.last_used_at, CachedEmbedding.project_id, CachedEmbedding.key)
             .offset(report.removed if dry_run else 0)
             .limit(chunk)
         ).all()
         if not rows:
             break
         report.removed += len(rows)
-        report.removed_bytes += sum(int(n) for _, n in rows)
+        report.removed_bytes += sum(int(n) for _, _, n in rows)
         if not dry_run:
             session.execute(
                 delete(CachedEmbedding).where(
-                    CachedEmbedding.key.in_([key for key, _ in rows]),
+                    entry.in_([(project, key) for project, key, _ in rows]),
                     CachedEmbedding.last_used_at < cutoff,
                 )
             )
@@ -290,20 +335,24 @@ def _sweep_size(
     if dry_run:
         total -= report.removed_bytes
     excess = total - max_bytes
+    entry = tuple_(CachedResponse.project_id, CachedResponse.key)
     # Keyset pagination in least-recently-used order; in a dry run the age
     # phase's entries come first in that order and are skipped by position.
-    position: tuple[datetime, str] | None = None
+    position: tuple[datetime, str, str] | None = None
     skip = report.removed if dry_run else 0
     while excess > 0:
         query = select(
-            CachedResponse.key, CachedResponse.size_bytes, CachedResponse.last_used_at
-        ).order_by(CachedResponse.last_used_at, CachedResponse.key)
+            CachedResponse.project_id,
+            CachedResponse.key,
+            CachedResponse.size_bytes,
+            CachedResponse.last_used_at,
+        ).order_by(CachedResponse.last_used_at, CachedResponse.project_id, CachedResponse.key)
         if position is not None:
-            used, key = position
+            used, project, key = position
             query = query.where(
                 or_(
                     CachedResponse.last_used_at > used,
-                    and_(CachedResponse.last_used_at == used, CachedResponse.key > key),
+                    and_(CachedResponse.last_used_at == used, entry > tuple_(project, key)),
                 )
             )
         elif skip:
@@ -312,31 +361,34 @@ def _sweep_size(
         if not rows:
             break
         victims = []
-        for key, size, used in rows:
+        for project, key, size, used in rows:
             if excess <= 0:
                 break
-            victims.append(key)
+            victims.append((project, key))
             excess -= size
             report.removed += 1
             report.removed_bytes += size
-            position = (used, key)
+            position = (used, project, key)
         if not dry_run and position is not None:
             session.execute(
                 delete(CachedResponse).where(
-                    CachedResponse.key.in_(victims), CachedResponse.last_used_at <= position[0]
+                    entry.in_(victims), CachedResponse.last_used_at <= position[0]
                 )
             )
             session.commit()
 
 
-def referenced_blobs(session: Session, digests: Sequence[str]) -> set[str]:
+def referenced_blobs(
+    session: Session, digests: Sequence[str], project: str | None = None
+) -> set[str]:
+    """Which of ``digests`` an entry refers to: an entry of ``project``, or,
+    with no project, an entry of any project the session can see."""
     if not digests:
         return set()
-    return set(
-        session.scalars(
-            select(CachedResponse.output_blob).where(CachedResponse.output_blob.in_(digests))
-        )
-    )
+    query = select(CachedResponse.output_blob).where(CachedResponse.output_blob.in_(digests))
+    if project is not None:
+        query = query.where(CachedResponse.project_id == project)
+    return set(session.scalars(query))
 
 
 def collect_blobs(
@@ -347,18 +399,53 @@ def collect_blobs(
     now: datetime | None = None,
     dry_run: bool = False,
 ) -> blobs.GarbageReport:
-    """Remove blobs that no cache entry refers to and that are older than ``grace``."""
+    """Remove blobs that no cache entry refers to and that are older than
+    ``grace``: each project's space, checked against that project's entries,
+    then the layout from before projects, checked against every project's
+    (an entry there may be read by any project that has not copied it yet).
+    The session must be scoped to every project."""
     now = now or utcnow()
+    total = blobs.GarbageReport(dry_run=dry_run)
+    projects = list(session.scalars(select(Project.id).order_by(Project.id)))
+    session.rollback()
+    spaces: list[tuple[blobs.BlobStore, str | None]] = [
+        (store.for_project(p), p) for p in projects if blobs.PROJECT_SEGMENT.fullmatch(p)
+    ]
+    spaces.append((store, None))
+    for space, project in spaces:
 
-    def used(digests: Sequence[str]) -> set[str]:
-        found = referenced_blobs(session, digests)
-        session.rollback()  # end the read transaction between pages
-        return found
+        def used(digests: Sequence[str], project: str | None = project) -> set[str]:
+            found = referenced_blobs(session, digests, project)
+            session.rollback()  # end the read transaction between pages
+            return found
 
-    report = blobs.collect_garbage(store, used, before=now - grace, dry_run=dry_run)
+        report = blobs.collect_garbage(space, used, before=now - grace, dry_run=dry_run)
+        for name in (
+            "scanned",
+            "referenced",
+            "recent",
+            "removed",
+            "removed_bytes",
+            "incomplete_removed",
+        ):
+            setattr(total, name, getattr(total, name) + getattr(report, name))
     if not dry_run:
-        metrics.BLOBS_COLLECTED.inc(report.removed)
-    return report
+        metrics.BLOBS_COLLECTED.inc(total.removed)
+    return total
+
+
+def scrub_blobs(session: Session, store: blobs.BlobStore) -> blobs.ScrubReport:
+    """Read every blob, in every project's space and the layout from before
+    projects, and check it against its digest."""
+    projects = list(session.scalars(select(Project.id).order_by(Project.id)))
+    session.rollback()
+    total = blobs.ScrubReport()
+    spaces = [store.for_project(p) for p in projects if blobs.PROJECT_SEGMENT.fullmatch(p)]
+    for space in [*spaces, store]:
+        report = blobs.scrub(space)
+        total.scanned += report.scanned
+        total.corrupt.extend(report.corrupt)
+    return total
 
 
 # Session-level advisory lock id on PostgreSQL: one sweeper at a time per database.

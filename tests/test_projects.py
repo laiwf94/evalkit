@@ -84,8 +84,10 @@ def test_every_table_but_the_shared_ones_belongs_to_a_project() -> None:
     tables = set(Base.metadata.tables)
     # A person belongs to several projects, through a membership in each, and
     # so do their sign-in identities and browser sessions; a login in progress
-    # belongs to nobody yet (evalkit.oidc).
+    # belongs to nobody yet (evalkit.oidc). The audit log names its project, or
+    # none for changes such as creating a project (evalkit.audit).
     assert tables - OWNED_TABLES == {
+        "audit_log",
         "projects",
         "rate_limits",
         "users",
@@ -117,6 +119,8 @@ def test_keys_people_and_clients_choose_include_the_project() -> None:
         "memberships": ["project_id", "user_id"],
         "project_budgets": ["project_id"],
         "cost_ledger": ["project_id", "scope", "key"],
+        "response_cache": ["project_id", "key"],
+        "embedding_cache": ["project_id", "key"],
     }
 
 

@@ -67,7 +67,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from evalkit import budget, metrics, runqueue
+from evalkit import audit, budget, metrics, runqueue
 from evalkit.accounts import (
     DEFAULT_KEY_DAYS,
     MAX_KEY_DAYS,
@@ -555,11 +555,29 @@ async def authorize(request: Request, principal: Caller) -> None:
     if permission is None:  # check_routes makes this unreachable
         raise PermissionDeniedError(f"{request.method} {route} has no permission")
     if principal.allows(permission):
+        if request.method not in SAFE_METHODS:
+            # Every transaction the handler commits gets an audit entry in it.
+            audit.enter(
+                audit.Context(
+                    _actor(principal),
+                    "api",
+                    f"{request.method} {route}",
+                    _request_id(request.scope),
+                )
+            )
         return
     identity = cast(Identity, principal.identity)  # the operator is allowed everything
     if identity.role is None:
         raise PermissionDeniedError(f"you are not a member of project {identity.project}")
     raise PermissionDeniedError(f"{permission} is not granted to {identity.role}")
+
+
+def _actor(principal: Principal) -> audit.Actor:
+    if principal.identity is None:
+        return audit.OPERATOR
+    user = principal.identity.user
+    key = principal.identity.key
+    return audit.Actor(user.kind, user.email or user.name, user.id, None if key is None else key.id)
 
 
 Svc = Annotated[Services, Depends(services)]
@@ -713,6 +731,30 @@ async def get_run_budget(run_id: str, svc: Svc) -> dict[str, Any]:
         return budget.run_spend(session, run.id, own).as_json()
 
     return await _in_session(svc, load)
+
+
+@router.get("/audit")
+async def get_audit(
+    svc: Svc,
+    request: Request,
+    *,
+    before: Annotated[int | None, Query(ge=1)] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    actor: Annotated[str | None, Query(max_length=32)] = None,
+    table: Annotated[str | None, Query(max_length=64)] = None,
+) -> dict[str, Any]:
+    """The project's audit log, newest first; ``next_before`` pages back."""
+    project = request.state.project
+    found = await _in_session(
+        svc,
+        lambda s: audit.entries(
+            s, project, before=before, limit=limit, actor_id=actor, table=table
+        ),
+    )
+    return {
+        "entries": [e.json() for e in found],
+        "next_before": found[-1].id if len(found) == limit else None,
+    }
 
 
 @router.get("/members")
@@ -1741,7 +1783,9 @@ async def auth_callback(
         failed = _error(401, "unauthenticated", str(exc), request_id)
         failed.delete_cookie(LOGIN_COOKIE, path="/auth", **_cookie_options(config))
         return failed
-    signed = await asyncio.to_thread(sign_in, svc.sessions, config, claims)
+    who = audit.Actor("person", claims.email or f"{claims.issuer} {claims.subject}")
+    with audit.acting(audit.Context(who, "sign-in", "sign in", request_id)):
+        signed = await asyncio.to_thread(sign_in, svc.sessions, config, claims)
     log.info("signed in", extra={"user": signed.user.id, "session": signed.session.id})
     response = RedirectResponse(pending.next_path, status_code=303)
     response.headers["Cache-Control"] = "no-store"
@@ -1769,7 +1813,13 @@ async def auth_logout(request: Request, svc: Svc) -> Response:
             session.commit()
             return done
 
-        with using(ALL_PROJECTS):
+        context = audit.Context(
+            audit.Actor("person", "session holder"),
+            "sign-in",
+            "sign out",
+            _request_id(request.scope),
+        )
+        with using(ALL_PROJECTS), audit.acting(context):
             ended = await _in_session(svc, end)
     response = JSONResponse({"signed_out": ended})
     response.delete_cookie(SESSION_COOKIE, path="/", **_cookie_options(config))

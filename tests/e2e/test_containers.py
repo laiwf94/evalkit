@@ -411,7 +411,7 @@ def a_killed_worker_loses_nothing(scene: Scene, killed: str) -> None:
     assert len(digests) == (1600 + 800) // LONG_EVERY
     assert len(set(digests)) == 1600 // LONG_EVERY
     store = S3BlobStore(scene.s3_endpoint, BUCKET, access_key=ACCESS, secret_key=SECRET)
-    assert set(digests) <= {b.digest for b in store.list()}
+    assert set(digests) <= {b.digest for b in store.for_project("default").list()}
     verified = scene.fleet.once(["run", "verify", run_id, "--json"])
     assert verified.returncode == 0, verified.stdout + verified.stderr
     scrubbed = scene.fleet.once(["cache", "scrub", "--json"])
