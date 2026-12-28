@@ -9,7 +9,8 @@ and the API.
 The first version: an evaluation and regression-testing harness, the
 scale-out work of week 1 of the roadmap (#22), providers and prompts from
 week 2 (#23), agents and conversations from week 3 (#24), datasets as a
-product from week 5 (#26), production traces from week 7 (#28), and red-team suites from week 8 (#29).
+product from week 5 (#26), production traces from week 7 (#28), red-team suites from week 8 (#29),
+and teams from week 9 (#30).
 
 ### Evaluating and gating
 
@@ -650,7 +651,7 @@ product from week 5 (#26), production traces from week 7 (#28), and red-team sui
   saved by the canary shortcut and the verdict cache, and that the workflow
   and the demo agree.
 
-### Teams (#30, in progress)
+### Teams (#30)
 
 - **Projects** (migrations 0026 and 0027): a `projects` table with a `default`
   project, and a required `project_id` that references it on every table but
@@ -762,3 +763,13 @@ product from week 5 (#26), production traces from week 7 (#28), and red-team sui
   month row, and 16 runs executing at once under a monthly limit. The role
   matrix now also covers service-account keys, keys capped at a lower role
   and signed-in browsers.
+- **Teams end to end against a real identity provider**
+  (`tests/e2e/test_teams_e2e.py`): Keycloak in a container, `evalkit serve`
+  on PostgreSQL and a priced fake model server. Three people sign in through
+  Keycloak's login form into two projects (one whose roles follow groups, one
+  managed in evalkit). The test covers replayed and stolen callbacks, the
+  Origin check, an admin's role changes, a group removed at the provider, a
+  key outliving sign-out and dying with the membership, a disabled user's
+  session, a 40-case run paused by the monthly budget and resumed with no case
+  paid twice, and each project's audit log. It found that re-enabling a user
+  revived their sessions (#104, fixed above).

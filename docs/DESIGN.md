@@ -3515,6 +3515,20 @@ the person themselves, and takes the role from the request's project at that
 moment; a demotion applies on the next request. It ends after 12 hours, or 2
 hours idle; `last_seen_at` is written at most once a minute.
 
+**Checked against a real provider.** `tests/fake_oidc.py` is written from the
+same reading of the specification as `evalkit.oidc`, so it cannot catch a
+misreading shared by both. `tests/e2e/test_teams_e2e.py` therefore signs
+people in through Keycloak, run from its published image: its own login form,
+cookies, PKCE enforcement, RS256 keys and group mapper. Keycloak was chosen
+because it is the provider teams most often run themselves and it implements
+every part of the flow. A lighter mock provider was tried first. With PKCE in
+its interactive login it leaves `nonce` out of the ID token, and evalkit
+refused the sign-in, which is the right answer and the reason not to use it.
+The test's browser sends `Secure` cookies to `127.0.0.1` over plain HTTP, as
+browsers do for loopback addresses (they are secure contexts). Keycloak marks
+every cookie `Secure`, so without that the test would see a login that no
+browser sees.
+
 ### Run budgets
 
 **What is limited.** A project's runs per UTC calendar month, and each run
