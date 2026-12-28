@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block main %}
+<h1>{{ title }}</h1>
+<p class="notice error" role="alert">{{ message }}</p>
+<p>
+{% if sign_in %}<a href="{{ sign_in }}">Sign in</a>{% else %}<a href="/console">Back to your projects</a>{% endif %}
+</p>
+{% if request_id %}<p class="muted">Request <code>{{ request_id }}</code> · status {{ status }}</p>{% endif %}
+{% endblock %}

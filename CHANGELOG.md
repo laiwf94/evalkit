@@ -10,7 +10,7 @@ The first version: an evaluation and regression-testing harness, the
 scale-out work of week 1 of the roadmap (#22), providers and prompts from
 week 2 (#23), agents and conversations from week 3 (#24), datasets as a
 product from week 5 (#26), production traces from week 7 (#28), red-team suites from week 8 (#29),
-and teams from week 9 (#30).
+teams from week 9 (#30), and the web console from week 10 (#31, in progress).
 
 ### Evaluating and gating
 
@@ -773,3 +773,26 @@ and teams from week 9 (#30).
   session, a 40-case run paused by the monthly budget and resumed with no case
   paid twice, and each project's audit log. It found that re-enabling a user
   revived their sessions (#104, fixed above).
+
+### Web console (#31, in progress)
+
+- **Console foundation** (`src/evalkit/console`): `evalkit serve` serves a
+  web console at `/console`, rendered on the server from Jinja2 templates
+  (a new dependency, for autoescaping) and working without JavaScript. It
+  lists the caller's projects with their role, and `/console/p/<project>`
+  shows a project's datasets, runs, prompts, annotation queues and traces
+  as counts, and what the caller's role allows. A project the caller cannot
+  see is 404, as in the API; errors under `/console` are HTML pages.
+- htmx 2.0.11 is vendored unmodified (`static/htmx-2.0.11.min.js`, with its
+  licence), pinned by SHA-384, served with Subresource Integrity and cached
+  by digest; only the listed static files are served.
+- Every console response has a strict Content Security Policy (nothing
+  inline, no `eval`, no framing, forms to evalkit only), `nosniff`, a
+  same-origin referrer and opener policy, and pages are `no-store`.
+- Changes need a CSRF token (an HMAC of the session cookie, or of a console
+  cookie before sign-in) and evalkit's own origin by `Origin` and Fetch
+  Metadata. The console uses OIDC sessions: no session sends the browser to
+  sign in and back (htmx requests get `HX-Redirect`), and its sign-out
+  revokes the session and is audited. Console pages have their permissions
+  in `authz.CONSOLE_ROUTES`, checked against the app at start-up like the
+  API's.

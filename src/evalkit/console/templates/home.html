@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Projects{% endblock %}
+{% block main %}
+<h1>Projects</h1>
+{% if projects %}
+<div class="table-wrap">
+<table>
+  <caption class="muted">{% if viewer.operator %}Every project on this server.{% else %}The projects you are a member of.{% endif %}</caption>
+  <thead><tr><th scope="col">Project</th><th scope="col">Slug</th><th scope="col">Your role</th></tr></thead>
+  <tbody>
+  {% for p in projects %}
+    <tr>
+      <td><a href="{{ p.url }}">{{ p.name or p.slug }}</a></td>
+      <td><code>{{ p.slug }}</code></td>
+      <td>{{ p.role }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="notice">You are not a member of any project yet. Ask a project admin to add you.</p>
+{% endif %}
+{% endblock %}

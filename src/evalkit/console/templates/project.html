@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}{{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<h1>{{ project.name or project.slug }}</h1>
+<dl class="facts">
+  <dt>Slug</dt><dd><code>{{ project.slug }}</code></dd>
+  <dt>Id</dt><dd><code>{{ project.id }}</code></dd>
+  <dt>Your role</dt><dd>{{ project.role }}</dd>
+</dl>
+<h2>What it holds</h2>
+<ul class="counts">
+  <li><span class="n">{{ counts.datasets }}</span> datasets <span class="muted">({{ counts.dataset_versions }} versions)</span></li>
+  <li><span class="n">{{ counts.runs }}</span> runs <span class="muted">({{ counts.active_runs }} active)</span></li>
+  <li><span class="n">{{ counts.prompts }}</span> prompts</li>
+  <li><span class="n">{{ counts.queues }}</span> annotation queues</li>
+  <li><span class="n">{{ counts.traces }}</span> traces</li>
+</ul>
+<h2>What your role allows</h2>
+<ul>
+{% for p in permissions %}
+  <li><code>{{ p }}</code></li>
+{% endfor %}
+</ul>
+{% endblock %}

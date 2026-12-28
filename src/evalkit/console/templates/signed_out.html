@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Signed out{% endblock %}
+{% block main %}
+<h1>Signed out</h1>
+<p class="notice">{% if ended %}You are signed out of evalkit in this browser.{% else %}This browser was not signed in.{% endif %}</p>
+<p><a href="/auth/login?next=%2Fconsole">Sign in again</a></p>
+{% endblock %}

@@ -3626,6 +3626,74 @@ a hash chain, retention and erasure are later work. Rows changed inside a
 savepoint that is rolled back while the outer transaction commits are still
 counted.
 
+## The web console
+
+**Rendered on the server.** The console is HTML from Jinja2 templates in
+`src/evalkit/console/templates`, served by the same FastAPI app as the API,
+with htmx for in-place updates. A single-page app would need a JavaScript
+toolchain, a build step and a second copy of every permission decision in
+the browser. Server pages reuse the scoped sessions, the permission table
+and the audit log as they are, and work without JavaScript, which the
+week 10 "done when" requires. Jinja2 is added for this: it autoescapes
+every template (turned on for the whole environment, not per file), has
+template inheritance and is the templating library FastAPI and Starlette
+already document. Writing an escaping template engine ourselves would be
+small but is exactly where cross-site scripting bugs come from.
+`StrictUndefined` makes a misspelt name an error rather than an empty
+string.
+
+**htmx is vendored.** `htmx-2.0.11.min.js` is the file from the npm package,
+unmodified (checked against the registry's package integrity when it was
+added), with its 0BSD licence beside it. It is served from evalkit itself
+because the Content Security Policy allows scripts from evalkit's origin
+only, a console on a network without internet access still works, and the
+bytes cannot change under us; `evalkit.console.assets` refuses to load other
+bytes and the pages reference it with Subresource Integrity anyway. Static
+files are served from memory by exact name from a fixed list, so no path
+can reach outside the package, and their URLs carry a digest so browsers can
+keep them for a year.
+
+**Content Security Policy.** `default-src 'none'`, then `'self'` for
+scripts, styles, images (and `data:` images) and requests, `form-action
+'self'`, `frame-ancestors 'none'`, `base-uri 'none'` and `object-src
+'none'`. No inline script or style is allowed, so an injected tag cannot run
+even if escaping were ever missed. htmx is configured (a `htmx-config` meta
+tag) so it never needs more: `allowEval` off (no `hx-on` or `js:` values),
+no injected indicator `<style>`, no script tags in swapped content, and
+requests to evalkit only. Pages are `no-store`, so a shared cache or the
+back button after sign-out does not show project data.
+
+**CSRF.** The sign-in cookie is SameSite=Lax, which already stops another
+site's form POST in current browsers, but not every browser or every
+same-site subdomain. Every change from the console therefore needs three
+things: a token, evalkit's own `Origin` when the browser sends one, and no
+`Sec-Fetch-Site` of `cross-site` or `same-site`. The token is an HMAC-SHA256
+of the browser's own secret (the session cookie when signed in, otherwise a
+random HttpOnly, SameSite=Strict `evalkit_csrf` cookie the console sets) over
+a fixed context string. Another page can neither read the secret nor compute
+the token, and checking it needs no stored state, so any replica can. Forms
+carry it as a hidden field; htmx sends it as `X-CSRF-Token` from
+`hx-headers` on `<body>`.
+
+**The project is in the path.** API requests name their project in a header,
+but a link cannot send a header, so console pages are
+`/console/p/<slug or id>/...`. A project the viewer is not a member of
+answers exactly as one that does not exist does. Each page's permission is
+in `authz.CONSOLE_ROUTES`, next to the API's table and checked by the same
+`check_routes` at start-up, and is the same permission as the API route it
+shows, so a role sees the same things in a browser as through the API.
+Errors under `/console` are pages, not JSON, through the app's existing
+exception handlers.
+
+**Who can use it.** The console reads the sign-in session cookie and nothing
+else: a browser cannot attach an operator token or an API key to a link. A
+loopback server without authentication treats the browser as the operator,
+as it does an API request without a token; a server with tokens but no
+sign-in answers 401 and says how to turn sign-in on. A browser without a
+session is redirected to `/auth/login` with the page as `next`; an htmx
+request instead gets `HX-Redirect`, since it cannot follow a redirect to the
+identity provider.
+
 ## Third-party packages
 
 Each pinned to an exact version released at least two weeks before the lock
@@ -3644,6 +3712,7 @@ allowed newer versions because `pip-audit` flagged the older ones.
 | `regex` | Per-match time limits; the standard `re` module has none. |
 | `jsonschema`, `referencing` | Draft 2020-12 validation without remote reference retrieval. |
 | `prometheus-client` | Standard metrics exposition. |
+| `jinja2` (with `markupsafe`) | Console pages: autoescaping templates with inheritance. An escaping template engine of our own is where cross-site scripting bugs would come from. |
 | `pyjwt[crypto]` (with `cryptography`) | Verifying OIDC ID tokens: JOSE parsing and RSA, ECDSA and EdDSA signatures are not worth writing ourselves. |
 | `evalkit-trace` (the tracing SDK in `sdk/python`) | Nothing: standard library only, so adding it to a service cannot conflict with that service's pins. |
 | dev: `pytest`, `hypothesis`, `testcontainers`, `ruff`, `mypy`, `pip-audit` | Tests, property tests, real PostgreSQL, S3 and the image itself in tests, lint and format, types, vulnerability audit. |

@@ -26,6 +26,10 @@ carries more than its holder's role in its project. The operator, who holds a
 token from ``EVALKIT_API_TOKENS`` or calls a server without authentication on
 a loopback address, has every permission in every project, including the ones
 no role grants (``metrics:read``, the process-wide Prometheus metrics).
+
+The web console's pages (``evalkit.console``) are in :data:`CONSOLE_ROUTES`,
+with the same permissions as the API routes they show, so a role sees the
+same things in a browser as through the API.
 """
 
 from __future__ import annotations
@@ -201,12 +205,29 @@ ROUTES: Final[Mapping[tuple[str, str], Permission]] = {
 SIGN_IN: Final = frozenset(
     {("GET", "/auth/login"), ("GET", "/auth/callback"), ("POST", "/auth/logout")}
 )
+# The web console (evalkit.console). A page that shows one project names it in
+# its path, and needs a permission in it, like the API route it mirrors.
+CONSOLE_ROUTES: Final[Mapping[tuple[str, str], Permission]] = {
+    ("GET", "/console/p/{project}"): P.PROJECT_READ,
+}
+# Console pages that need a signed-in caller but no project: the list of the
+# caller's own projects.
+CONSOLE_SIGNED_IN: Final = frozenset({("GET", "/console")})
+# The console's static files, which hold no data, and its sign-out, which
+# ends only the caller's own session (served only when sign-in is configured).
+CONSOLE_PUBLIC: Final = frozenset(
+    {("GET", "/console/static/{name}"), ("POST", "/console/sign-out")}
+)
 # Routes anyone may call: liveness, which says nothing about any project, and sign-in.
-PUBLIC: Final = frozenset({("GET", "/healthz")}) | SIGN_IN
+PUBLIC: Final = frozenset({("GET", "/healthz")}) | SIGN_IN | CONSOLE_PUBLIC
 
 
 def permission_for(method: str, path: str) -> Permission | None:
     return ROUTES.get((method.upper(), path))
+
+
+def console_permission_for(method: str, path: str) -> Permission | None:
+    return CONSOLE_ROUTES.get((method.upper(), path))
 
 
 def allows(role: Role, permission: Permission) -> bool:
@@ -214,18 +235,21 @@ def allows(role: Role, permission: Permission) -> bool:
 
 
 def check_routes(routes: Iterable[tuple[str, str]]) -> None:
-    """Refuse an app whose routes and :data:`ROUTES` disagree: a route with no
+    """Refuse an app whose routes and the tables disagree: a route with no
     permission, or a permission for a route that does not exist."""
     declared = {(m.upper(), p) for m, p in routes if m.upper() != "HEAD"}
-    missing = sorted(declared - ROUTES.keys() - PUBLIC)
+    missing = sorted(declared - ROUTES.keys() - CONSOLE_ROUTES.keys() - CONSOLE_SIGNED_IN - PUBLIC)
     if missing:
         raise RuntimeError(f"routes without a permission in evalkit.authz.ROUTES: {missing}")
-    stale = sorted(ROUTES.keys() - declared)
+    stale = sorted((ROUTES.keys() | CONSOLE_ROUTES.keys() | CONSOLE_SIGNED_IN) - declared)
     if stale:
-        raise RuntimeError(f"evalkit.authz.ROUTES names routes the app does not have: {stale}")
+        raise RuntimeError(f"evalkit.authz names routes the app does not have: {stale}")
 
 
 __all__ = [
+    "CONSOLE_PUBLIC",
+    "CONSOLE_ROUTES",
+    "CONSOLE_SIGNED_IN",
     "OPERATOR_PERMISSIONS",
     "PUBLIC",
     "ROLES",
@@ -237,6 +261,7 @@ __all__ = [
     "allows",
     "at_most",
     "check_routes",
+    "console_permission_for",
     "outranks",
     "parse_role",
     "permission_for",

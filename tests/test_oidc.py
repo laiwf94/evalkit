@@ -980,7 +980,9 @@ def test_with_sign_in_the_app_declares_exactly_the_routes_in_the_table(
     settings = Settings.from_env({"EVALKIT_MAX_ACTIVE_RUNS": "0"})
     settings = settings.model_copy(update={"oidc": config()})
     app = create_app(settings, sessions=sessions, claude=FakeAnthropic().client())
-    assert set(_declared_routes(app)) == set(authz.ROUTES) | set(authz.PUBLIC)
+    assert set(_declared_routes(app)) == (
+        set(authz.ROUTES) | set(authz.CONSOLE_ROUTES) | authz.CONSOLE_SIGNED_IN | authz.PUBLIC
+    )
 
 
 @pytest.mark.anyio

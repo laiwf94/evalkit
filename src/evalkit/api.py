@@ -67,7 +67,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from evalkit import audit, budget, metrics, runqueue
+from evalkit import audit, budget, console, metrics, runqueue
 from evalkit.accounts import (
     DEFAULT_KEY_DAYS,
     MAX_KEY_DAYS,
@@ -1875,9 +1875,12 @@ async def request_context(
     return response
 
 
-async def _evalkit_error(request: Request, exc: Exception) -> JSONResponse:
+async def _evalkit_error(request: Request, exc: Exception) -> Response:
     err = cast(EvalkitError, exc)
-    return _error(STATUS_OF.get(err.code, 500), err.code, err.message, _request_id(request.scope))
+    status = STATUS_OF.get(err.code, 500)
+    if console.wants_page(request):
+        return console.error_page(request, status, err.message)
+    return _error(status, err.code, err.message, _request_id(request.scope))
 
 
 async def _unauthenticated(request: Request, exc: Exception) -> JSONResponse:
@@ -1888,16 +1891,18 @@ async def _unauthenticated(request: Request, exc: Exception) -> JSONResponse:
     return response
 
 
-async def _invalid(request: Request, exc: Exception) -> JSONResponse:
+async def _invalid(request: Request, exc: Exception) -> Response:
     errors = cast(RequestValidationError, exc).errors()
     first = errors[0]
     where = ".".join(str(p) for p in first.get("loc", ()) if p != "body") or "body"
     more = f" (and {len(errors) - 1} more)" if len(errors) > 1 else ""
     message = f"{where}: {first.get('msg', 'invalid')}{more}"
+    if console.wants_page(request):
+        return console.error_page(request, 400, message)
     return _error(400, "invalid_argument", message, _request_id(request.scope))
 
 
-async def _http_error(request: Request, exc: Exception) -> JSONResponse:
+async def _http_error(request: Request, exc: Exception) -> Response:
     http = cast(StarletteHTTPException, exc)
     codes = {
         404: "not_found",
@@ -1906,11 +1911,15 @@ async def _http_error(request: Request, exc: Exception) -> JSONResponse:
         415: "unsupported_media_type",
     }
     code = codes.get(http.status_code, "invalid_argument")
+    if console.wants_page(request):
+        return console.error_page(request, http.status_code, str(http.detail))
     return _error(http.status_code, code, str(http.detail), _request_id(request.scope))
 
 
-async def _internal(request: Request, exc: Exception) -> JSONResponse:
+async def _internal(request: Request, exc: Exception) -> Response:
     log.error("unhandled error", exc_info=exc)
+    if console.wants_page(request):
+        return console.error_page(request, 500, "evalkit could not show this page.")
     return _error(500, "internal", "internal error", _request_id(request.scope))
 
 
@@ -1990,6 +1999,7 @@ def create_app(
         _add_auth_routes(app)
     app.add_api_route("/metrics", prometheus, methods=["GET"], dependencies=[Depends(authorize)])
     app.include_router(router)
+    console.install(app, sign_in=sign_in_client is not None)
     check_routes(_declared_routes(app))
     return app
 

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content='{{ htmx_config|tojson }}'>
+<title>{% block title %}{% endblock %} · evalkit</title>
+<link rel="stylesheet" href="{{ assets['console.css'].url }}" integrity="{{ assets['console.css'].integrity }}">
+<script src="{{ htmx.url }}" integrity="{{ htmx.integrity }}" defer></script>
+</head>
+<body hx-boost="true" hx-headers='{{ {"X-CSRF-Token": csrf}|tojson }}'>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="brand" href="/console">evalkit</a>
+  {% if project %}
+  <nav aria-label="{{ project.slug }}">
+    <ul>
+      <li><a href="{{ project.url }}"{% if page == "overview" %} aria-current="page"{% endif %}>{{ project.name or project.slug }}</a></li>
+    </ul>
+  </nav>
+  {% endif %}
+  {% if viewer %}
+  <div class="who">
+    <span>{{ viewer.display }}{% if project %} · {{ project.role }}{% endif %}</span>
+    {% if can_sign_out %}
+    <form class="inline" method="post" action="/console/sign-out">
+      <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+      <button type="submit">Sign out</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+</header>
+<main id="main">
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>

@@ -95,7 +95,13 @@ def test_roles_are_ordered_and_nested() -> None:
 
 
 def test_check_routes_refuses_gaps_both_ways() -> None:
-    every = [*ROUTES, *authz.PUBLIC, ("HEAD", "/healthz")]
+    every = [
+        *ROUTES,
+        *authz.CONSOLE_ROUTES,
+        *authz.CONSOLE_SIGNED_IN,
+        *authz.PUBLIC,
+        ("HEAD", "/healthz"),
+    ]
     check_routes(every)
     with pytest.raises(RuntimeError, match=r"without a permission.*'/v1/new'"):
         check_routes([*every, ("POST", "/v1/new")])
@@ -110,9 +116,15 @@ def test_the_app_declares_exactly_the_routes_in_the_table(engine: Engine) -> Non
     from evalkit.api import _declared_routes
 
     declared = {(m, p) for m, p in _declared_routes(app)}
-    # The sign-in routes are served only with EVALKIT_OIDC_FILE
-    # (tests/test_oidc.py checks the app with them).
-    assert declared == set(ROUTES) | (set(authz.PUBLIC) - set(authz.SIGN_IN))
+    # The sign-in routes, and the console's sign-out, are served only with
+    # EVALKIT_OIDC_FILE (tests/test_oidc.py checks the app with them).
+    with_sign_in = set(authz.SIGN_IN) | {("POST", "/console/sign-out")}
+    assert declared == (
+        set(ROUTES)
+        | set(authz.CONSOLE_ROUTES)
+        | authz.CONSOLE_SIGNED_IN
+        | (set(authz.PUBLIC) - with_sign_in)
+    )
 
 
 # People, members, service accounts -------------------------------------------
