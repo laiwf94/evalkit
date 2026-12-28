@@ -713,6 +713,11 @@ product from week 5 (#26), production traces from week 7 (#28), and red-team sui
   request's project with the user's role there, expire after 12 hours or 2
   idle, end at `POST /auth/logout` or when the user is disabled, and need
   evalkit's own `Origin` for writes. Adds `pyjwt[crypto]`.
+- **Fixed: re-enabling a user brought their sessions back** (#104).
+  `evalkit user disable` refused a user's session cookies but left the
+  sessions open, so `evalkit user enable` revived every one of them. Disabling
+  now revokes the user's open sessions in the same transaction (and the audit
+  entry counts them); enabling restores keys only.
 - **Run budgets** (migration 0030, `src/evalkit/budget.py`): a monthly limit
   for all of a project's runs and a per-run limit (`evalkit budget set
   --monthly USD --per-run USD`, `PUT /v1/budget`, admin only), and a run's own

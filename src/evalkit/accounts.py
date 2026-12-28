@@ -36,12 +36,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from evalkit.authz import Role, at_most, outranks, parse_role
-from evalkit.db.models import ApiKey, Membership, User, as_utc, utcnow
+from evalkit.db.models import ApiKey, Membership, User, WebSession, as_utc, utcnow
 from evalkit.db.scoped import project_of, scope_of
 from evalkit.errors import ConflictError, InvalidInputError, NotFoundError, PreconditionError
 
@@ -228,11 +228,18 @@ def list_users(session: Session) -> list[UserInfo]:
 def set_disabled(
     session: Session, ref: str, disabled: bool, now: datetime | None = None
 ) -> UserInfo:
-    """Disable a user, which stops every key of theirs at once, or enable them
-    again (their keys that have not expired or been revoked work again)."""
+    """Disable a user, which stops every key of theirs at once and ends their
+    sign-in sessions for good, or enable them again (their keys that have not
+    expired or been revoked work again; their sessions do not, so a browser
+    signs in again)."""
     user = find_user(session, ref)
     if disabled and user.disabled_at is None:
-        user.disabled_at = now or utcnow()
+        user.disabled_at = stamp = now or utcnow()
+        session.execute(
+            update(WebSession)
+            .where(WebSession.user_id == user.id, WebSession.revoked_at.is_(None))
+            .values(revoked_at=stamp)
+        )
     elif not disabled:
         user.disabled_at = None
     session.flush()

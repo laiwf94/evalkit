@@ -3379,7 +3379,11 @@ projects, or a service account, which belongs to one project and is named
 within it, for CI and scripts. A membership gives a user one role in one
 project: `viewer`, `editor` or `admin`, each granting everything the one below
 it does. Users are never deleted, so a later audit log can still say who did
-something; a disabled user's keys all stop at once.
+something; a disabled user's keys all stop at once, and their sign-in sessions
+end. Enabling the user again restores the keys but not the sessions: a key was
+issued on purpose and is listed in its project, while a session is only a
+browser that once signed in, and disabling someone usually means a lost laptop,
+a leaked cookie or someone leaving, none of which should come back.
 
 **One permission table.** `src/evalkit/authz.py` lists every route with the
 one permission it needs, and every role with the permissions it grants.

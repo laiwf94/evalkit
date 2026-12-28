@@ -2994,7 +2994,7 @@ def _add_account_commands(sub: Any) -> None:
     listing = user_sub.add_parser("list", help="every user")
     listing.add_argument("--json", action="store_true", help="print JSON instead of a table")
     for action, text in (
-        ("disable", "stop every key of a user at once"),
+        ("disable", "stop every key of a user and end their sign-in sessions"),
         ("enable", "let a disabled user's keys work again"),
     ):
         p = user_sub.add_parser(action, help=text)

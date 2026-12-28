@@ -21,12 +21,12 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from evalkit import authz
+from evalkit import audit, authz
 from evalkit.accounts import add_person, create_person, role_of, set_disabled, set_role
 from evalkit.api import create_app
 from evalkit.authz import Role
 from evalkit.config import ConfigError, Settings
-from evalkit.db.models import OidcIdentity, OidcLogin, WebSession, utcnow
+from evalkit.db.models import AuditEntry, OidcIdentity, OidcLogin, WebSession, utcnow
 from evalkit.db.scoped import ALL_PROJECTS, Scope, using
 from evalkit.errors import PermissionDeniedError
 from evalkit.oidc import (
@@ -686,18 +686,58 @@ def test_a_session_ends_when_expired_idle_revoked_or_its_user_is_disabled(
         set_disabled(s, again.user.id, True)
         s.commit()
         assert authenticate_session(s, again.token, cfg) is None
+        # Enabling the user again does not bring the session back: it ended.
         set_disabled(s, again.user.id, False)
         s.commit()
-        assert authenticate_session(s, again.token, cfg) is not None
-        assert revoke_session(s, again.token)
-        assert not revoke_session(s, again.token)
-        s.commit()
         assert authenticate_session(s, again.token, cfg) is None
+        assert not revoke_session(s, again.token)
         third = sign_in(sessions, cfg, claims_for(ANN))
-        # The first session is still open too.
-        assert revoke_user_sessions(s, third.user.id) == 2
+        assert authenticate_session(s, third.token, cfg) is not None
+        assert revoke_session(s, third.token)
+        assert not revoke_session(s, third.token)
         s.commit()
         assert authenticate_session(s, third.token, cfg) is None
+        fourth = sign_in(sessions, cfg, claims_for(ANN))
+        fifth = sign_in(sessions, cfg, claims_for(ANN))
+        assert revoke_user_sessions(s, fifth.user.id) == 2
+        s.commit()
+        assert authenticate_session(s, fourth.token, cfg) is None
+        assert authenticate_session(s, fifth.token, cfg) is None
+
+
+def test_disabling_a_user_ends_every_open_session_and_is_audited(
+    sessions: sessionmaker[Session],
+) -> None:
+    cfg = config()
+    first = sign_in(sessions, cfg, claims_for(ANN))
+    second = sign_in(sessions, cfg, claims_for(ANN))
+    other = sign_in(
+        sessions, cfg, claims_for(Person("sub-bob", "bob@example.com", groups=["ml-admins"]))
+    )
+    with (
+        audit.acting(audit.Context(audit.OPERATOR, "cli", "evalkit user disable", None)),
+        opened(sessions, ALL_PROJECTS) as s,
+    ):
+        set_disabled(s, first.user.id, True)
+        s.commit()
+    with opened(sessions, ALL_PROJECTS) as s:
+        rows = {r.id: r for r in s.scalars(select(WebSession))}
+        assert rows[first.session.id].revoked_at is not None
+        assert rows[second.session.id].revoked_at is not None
+        assert rows[other.session.id].revoked_at is None
+        # Disabling twice changes nothing more.
+        stamp = rows[first.session.id].revoked_at
+        set_disabled(s, first.user.id, True)
+        s.commit()
+        assert s.get(WebSession, first.session.id).revoked_at == stamp  # type: ignore[union-attr]
+    with opened(sessions, ALL_PROJECTS) as s:
+        entries = list(
+            s.scalars(select(AuditEntry).where(AuditEntry.action == "evalkit user disable"))
+        )
+        assert len(entries) == 1  # the second disable wrote nothing
+        assert entries[0].project_id is None
+        assert entries[0].changes["web_sessions"]["update"] == 2
+        assert entries[0].changes["users"]["update"] == 1
 
 
 # The API ---------------------------------------------------------------------

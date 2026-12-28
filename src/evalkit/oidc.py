@@ -52,9 +52,10 @@ do nothing.
 request with its cookie works in the project its ``Evalkit-Project`` header
 names (``default`` without one), with the user's role there at that moment.
 It ends after ``session_seconds``, after ``idle_seconds`` without a request,
-at sign-out, or when the user is disabled. Requests that change something
-with a cookie must come from evalkit's own origin (their ``Origin`` header),
-so another site cannot make a signed-in browser write.
+at sign-out, or when the user is disabled (``accounts.set_disabled`` revokes
+it, so enabling the user again does not bring it back). Requests that change
+something with a cookie must come from evalkit's own origin (their ``Origin``
+header), so another site cannot make a signed-in browser write.
 """
 
 from __future__ import annotations
