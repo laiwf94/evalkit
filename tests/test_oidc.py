@@ -539,7 +539,7 @@ def test_first_sign_in_creates_a_person_with_the_mapped_role(
         assert role_of(s, signed.user.id) is Role.ADMIN
         row = s.get(WebSession, signed.session.id)
         assert row is not None
-        assert signed.token.split("_")[2].encode() not in row.digest
+        assert signed.token.split("_", 2)[2].encode() not in row.digest
 
 
 def test_a_subject_keeps_its_user_when_its_email_changes(sessions: sessionmaker[Session]) -> None:
