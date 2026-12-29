@@ -29,7 +29,8 @@ Errors under ``/console`` are pages, not JSON (:func:`error_page`).
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -43,6 +44,7 @@ from sqlalchemy.orm import Session
 
 from evalkit import audit
 from evalkit.accounts import UserInfo
+from evalkit.annotation import ANNOTATOR_PATTERN
 from evalkit.authz import (
     OPERATOR_PERMISSIONS,
     ROLE_PERMISSIONS,
@@ -51,7 +53,7 @@ from evalkit.authz import (
     console_permission_for,
 )
 from evalkit.console import charts, diffs
-from evalkit.console.assets import FILES, HTMX_FILE, Asset
+from evalkit.console.assets import FILES, HTMX_FILE, SCRIPT_FILE, Asset
 from evalkit.console.security import (
     CSRF_COOKIE,
     CSRF_FIELD,
@@ -109,6 +111,13 @@ HTMX_CONFIG: Final[Mapping[str, Any]] = {
     "selfRequestsOnly": True,
     "historyCacheSize": 0,
     "refreshOnHistoryMiss": True,
+    # A 4xx or 5xx page is still a page: swap it in, as a browser without
+    # htmx would show it, rather than leave the old page looking current.
+    "responseHandling": [
+        {"code": "204", "swap": False},
+        {"code": "[23]..", "swap": True},
+        {"code": "[45]..", "swap": True, "error": True},
+    ],
 }
 
 env = Environment(
@@ -121,6 +130,7 @@ env = Environment(
 )
 env.globals["assets"] = FILES
 env.globals["htmx"] = FILES[HTMX_FILE]
+env.globals["script"] = FILES[SCRIPT_FILE]
 env.globals["htmx_config"] = HTMX_CONFIG
 env.globals["charts"] = charts
 env.globals["diff_limit"] = diffs.MAX_CHARS
@@ -330,6 +340,54 @@ def _permissions(project: ProjectView) -> frozenset[Permission]:
     return ROLE_PERMISSIONS[Role(project.role)]
 
 
+def can(project: ProjectView, permission: Permission) -> bool:
+    """Whether the viewer's role in ``project`` grants ``permission``: what a
+    page uses to decide which forms to offer. The route still checks."""
+    return permission in _permissions(project)
+
+
+def annotator_of(viewer: Viewer) -> str:
+    """The name the viewer's labels are recorded under: the operator is
+    ``operator``, a person their e-mail address (the name they would give the
+    API), or ``user-<id>`` when they have no address an annotator name allows."""
+    if viewer.user is None:
+        return "operator"
+    email = viewer.user.email or ""
+    if ANNOTATOR_PATTERN.fullmatch(email):
+        return email
+    return f"user-{viewer.user.id}"[:128]
+
+
+def actor_of(viewer: Viewer) -> audit.Actor:
+    if viewer.user is None:
+        return audit.OPERATOR
+    user = viewer.user
+    return audit.Actor(user.kind, user.email or user.name, user.id)
+
+
+@contextmanager
+def changing(request: Request, viewer: Viewer) -> Iterator[None]:
+    """Audit every transaction committed inside as the viewer's, made in the
+    console by this route."""
+    route = getattr(request.scope.get("route"), "path", request.url.path)
+    context = audit.Context(
+        actor_of(viewer),
+        "console",
+        f"{request.method} {route}",
+        str(getattr(request.state, "request_id", "")),
+    )
+    with audit.acting(context):
+        yield
+
+
+def see_other(url: str) -> Response:
+    """After a change, send the browser to the page that shows it (303), so a
+    reload or the back button never repeats the change."""
+    response = RedirectResponse(url, status_code=303)
+    response.headers["Cache-Control"] = "no-store"
+    return harden(response)
+
+
 async def open_project(request: Request, viewer: Viewer, ref: str) -> ProjectView:
     """The project in the page's path, checked against the route's permission.
     Unknown, and not a member, are both 404: a page never says whether a
@@ -359,13 +417,19 @@ async def open_project(request: Request, viewer: Viewer, ref: str) -> ProjectVie
 async def read_form(request: Request, viewer: Viewer) -> dict[str, str]:
     """The fields of a change, after the CSRF and origin checks. Each field
     keeps its first value."""
+    return {name: values[0] for name, values in (await read_form_lists(request, viewer)).items()}
+
+
+async def read_form_lists(request: Request, viewer: Viewer) -> dict[str, list[str]]:
+    """The fields of a change, after the CSRF and origin checks, with every
+    value of a field that repeats (a list of checkboxes)."""
     svc = _services(request)
     if not same_origin(request.headers, _own_origin(svc, request)):
         raise _Page(error_page(request, 403, "This change did not come from evalkit's own pages."))
     body = await request.body()
     if len(body) > MAX_FORM_BYTES:
         raise _Page(error_page(request, 413, "This form is larger than any console form."))
-    fields: dict[str, str] = {}
+    fields: dict[str, list[str]] = {}
     if body:
         kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if kind != "application/x-www-form-urlencoded":
@@ -376,9 +440,10 @@ async def read_form(request: Request, viewer: Viewer) -> dict[str, str]:
             )
         except (UnicodeDecodeError, ValueError):
             raise _Page(error_page(request, 400, "This form could not be read.")) from None
-        fields = {name: values[0] for name, values in parsed.items()}
+        fields = dict(parsed)
     secret, _ = _csrf_secret(request, viewer)
-    token = fields.pop(CSRF_FIELD, None) or request.headers.get(CSRF_HEADER)
+    given = fields.pop(CSRF_FIELD, None)
+    token = (given[0] if given else None) or request.headers.get(CSRF_HEADER)
     if not csrf_valid(secret, token):
         raise _Page(
             error_page(
@@ -535,10 +600,17 @@ __all__ = [
     "Overview",
     "ProjectView",
     "Viewer",
+    "actor_of",
+    "annotator_of",
+    "can",
+    "changing",
     "error_page",
     "harden",
     "overview",
+    "read_form",
+    "read_form_lists",
     "render",
+    "see_other",
     "viewer_of",
     "wants_page",
 ]

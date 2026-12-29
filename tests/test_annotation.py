@@ -482,6 +482,53 @@ def test_lapsed_claims_are_taken_over_or_still_count(sessions: sessionmaker[Sess
         assert claim_next(s, "q", "w", now=expired) is None
 
 
+def test_reading_what_an_annotator_holds_and_could_claim(
+    sessions: sessionmaker[Session],
+) -> None:
+    """``held``, ``claimable`` and ``labelled_by`` read without claiming or
+    extending anything, and agree with what ``claim_next`` then does."""
+    t0 = utcnow()
+    with sessions() as s:
+        dataset(s, 3)
+        create_queue(s, spec(overlap=1, claim_timeout="5m"))
+        assert annotation.held(s, "q", "a") is None
+        assert annotation.claimable(s, "q", "a", now=t0) == 3
+        assert s.scalar(select(AnnotationAssignment.id)) is None
+        first = claim_next(s, "q", "a", now=t0)
+        assert first is not None
+        seen = annotation.held(s, "q", "a")
+        assert seen is not None
+        assert (seen.case_id, seen.slot, seen.expires_at) == ("c01", 0, first.expires_at)
+        # Reading it again later does not extend the claim.
+        again = annotation.held(s, "q", "a")
+        assert again is not None
+        assert again.expires_at == first.expires_at
+        # a holds c01, so b may claim the other two; a, holding one, two more.
+        assert annotation.claimable(s, "q", "b", now=t0) == 2
+        assert annotation.claimable(s, "q", "a", now=t0) == 2
+        # A lapsed claim frees its slot for others, but still counts as a's.
+        lapsed = t0 + timedelta(minutes=6)
+        assert annotation.claimable(s, "q", "b", now=lapsed) == 3
+        still = annotation.held(s, "q", "a")
+        assert still is not None
+        assert still.case_id == "c01"
+        assert annotation.labelled_by(s, "q", "a") == 0
+        submit(s, "q", "a", "c01", "good", now=t0)
+        assert annotation.held(s, "q", "a") is None
+        assert annotation.labelled_by(s, "q", "a") == 1
+        assert annotation.claimable(s, "q", "a", now=t0) == 2
+        # Skipping takes an item out of what a could claim.
+        nxt = claim_next(s, "q", "a", now=t0)
+        assert nxt is not None
+        annotation.skip(s, "q", "a", nxt.case_id, now=t0)
+        assert annotation.claimable(s, "q", "a", now=t0) == 1
+        assert annotation.claimable(s, "q", "b", now=t0) == 2
+        with pytest.raises(InvalidInputError, match="annotator must be"):
+            annotation.held(s, "q", "bad name")
+        with pytest.raises(NotFoundError):
+            annotation.claimable(s, "nowhere", "a")
+
+
 def test_statuses_changes_and_adjudication(sessions: sessionmaker[Session]) -> None:
     with sessions() as s:
         dataset(s, 2)

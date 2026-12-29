@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Drafts · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<h1>Draft cases</h1>
+{% if listing.generations %}
+<div class="table-wrap">
+<table>
+  <caption class="muted">Newest first. Drafts wait here until someone approves them into the dataset or rejects them.</caption>
+  <thead><tr>
+    <th scope="col">Generation</th><th scope="col">Dataset</th><th scope="col">Kind</th>
+    <th scope="col" class="num">Pending</th><th scope="col" class="num">Duplicates</th>
+    <th scope="col" class="num">Approved</th><th scope="col" class="num">Rejected</th><th scope="col">Created</th>
+  </tr></thead>
+  <tbody>
+  {% for g in listing.generations %}
+    <tr>
+      <td><a href="{{ g.url }}"><code>{{ g.info.id }}</code></a></td>
+      <td>{{ g.info.dataset }}</td>
+      <td>{{ g.kind }}</td>
+      <td class="num">{{ g.info.statuses["pending"] }}</td>
+      <td class="num">{{ g.info.statuses["duplicate"] }}</td>
+      <td class="num">{{ g.info.statuses["approved"] }}</td>
+      <td class="num">{{ g.info.statuses["rejected"] }}</td>
+      <td>{{ g.created }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if listing.page > 1 or listing.has_more %}
+<nav class="pager" aria-label="Pages of generations">
+  {% if listing.page > 1 %}<a href="{{ project.url }}/generations?page={{ listing.page - 1 }}" rel="prev">Newer</a>{% endif %}
+  <span>Page {{ listing.page }}</span>
+  {% if listing.has_more %}<a href="{{ project.url }}/generations?page={{ listing.page + 1 }}" rel="next">Older</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+<p class="notice">No drafts yet. Generate cases with <code>evalkit generate</code>, or promote traces with <code>evalkit promote</code>.</p>
+{% endif %}
+{% endblock %}

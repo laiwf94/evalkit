@@ -2081,11 +2081,56 @@ p-value and the smallest effect the pairs could detect. With "Slice by"
 `evalkit compare --by` gives them. Below are the cases whose score
 moved (or those that got worse, or all of them), biggest drop first, each
 with a word diff of the two outputs. The numbers are the ones `evalkit
-compare` and `POST /v1/compare` give, from the same code. Datasets, traces
-and the playground come next (#31).
+compare` and `POST /v1/compare` give, from the same code.
+
+**Datasets.** `/console/p/<slug>/datasets` lists the project's datasets with
+their newest versions. A dataset's page lists its versions, newest first,
+with each one's parent, origin, note and how many cases it added, changed
+and removed, and a form to compare any two. A version's page shows its cases
+a page at a time, filtered by part of the id, split and tag. The diff page
+(`/datasets/<name>/diff?from=1&to=2`, or the newest version against its
+parent without them) counts the cases added, removed, changed and
+unchanged, and lists each kind a page at a time: a changed case field by
+field, with a word diff of changed text, as `evalkit dataset diff` gives it.
+
+**Labelling.** `/console/p/<slug>/queues` lists the annotation queues with
+their progress. A queue's page shows its settings, Krippendorff's alpha so
+far, how often each annotator matches the final labels, and its items by
+status with every label given; a disputed item has a form to adjudicate it.
+"Label items" opens the workspace, which hands out one item at a time, as
+`evalkit annotate next` does. The labels are buttons, numbered for the
+keyboard:
+
+| Key | Does |
+|---|---|
+| `1` to `9` | give that label and go to the next item |
+| `s` | skip the item; it is not offered to you again |
+| `n` | write a note with the label (`Esc` leaves the note) |
+
+After each label the page shows the one you gave, with buttons to change it
+until the item is adjudicated. Labels are recorded under your e-mail address
+(the operator's as `operator`), with the same rules as the API: one label per
+person per item, `overlap` people per item, claims that lapse. Showing the
+workspace claims nothing; each label claims the next item in the same request.
+
+**Reviewing drafts.** `/console/p/<slug>/generations` lists generated cases
+and traces promoted to drafts. A generation's page lists its drafts by status,
+each with its source and any case it repeats, with checkboxes: "Approve
+selected" adds the ticked drafts to the dataset as one new version, "Reject
+selected" rejects them with an optional note, and "Approve all pending"
+approves every pending draft that does not repeat a case now in the dataset,
+like `evalkit drafts approve --all`. With JavaScript, `x` ticks every draft
+on the page.
+
+Viewing needs the same permission as the matching API routes
+(`datasets:read`, `annotations:read`, `generations:read`); the workspace and
+adjudication need `annotations:write`, and reviewing `generations:review`.
+Every change made in the console is in the audit log with `via` `console`.
+Traces and the playground come next (#31).
 
 Pages are rendered on the server and work without JavaScript; htmx 2.0.11,
-vendored and pinned by digest, only swaps pages in place. Every response has
+vendored and pinned by digest, only swaps pages in place, and a small script
+of evalkit's own (`console.js`) adds the keyboard shortcuts and "select all". Every response has
 a strict Content Security Policy (scripts, styles and requests from evalkit
 only, nothing inline, no `eval`, no framing), and every change made from the
 console needs a CSRF token and evalkit's own origin. The sign-out button ends
@@ -2596,6 +2641,7 @@ tests compare the bodies they received with the exact bodies expected.
 | OIDC sign-in | `tests/test_oidc.py` runs the whole flow against a fake provider (`tests/fake_oidc.py`) that checks the PKCE verifier, the redirect URI and the client's authentication. ID tokens are refused for another audience or issuer, an expired, future, too old or not-yet-valid time, another nonce, a bad signature, `none` and HMAC algorithms, an unknown key id, a JWK naming another algorithm, and a missing `azp` with several audiences. The JWKS is fetched once, not again for a forged key id within a minute, and again for a rotated key. A login is used once, only by the browser that started it, within ten minutes. A subject keeps its user when its email changes; an unverified email never takes over a known person; roles follow groups at each sign-in and keep a project's last admin. Sessions end when expired, idle, signed out or their user is disabled, and stay ended when the user is enabled again; cookie writes need evalkit's Origin; the header picks the project. A signed-in browser of each role walks the route table and gets 403 exactly where its role lacks the permission. |
 | Web console | `tests/test_console.py` checks that the vendored htmx is byte for byte the pinned 2.0.11 release and that only the listed static files are served (traversal attempts are 404), cached for a year only under their current digest. Every page is parsed: no inline script, style or event handler, every script and stylesheet from evalkit with an integrity digest, the exact security headers, and `no-store`. A project name and a user name full of markup come out escaped, and no template turns escaping off. Without a session a page redirects to sign-in and back to itself (an htmx request gets `HX-Redirect`); signed in, a user sees only their own projects, another project is the same 404 as one that does not exist, and the page lists exactly their role's permissions. Sign-out is refused without the token, with another browser's token, from another origin, `null` or a cross-site or same-site fetch, and for oversized, non-form or undecodable bodies; with the token (as a field or the htmx header) it revokes the session, audits it and clears the cookie. A real Chromium loaded the console under its policy with no violations. |
 | Console run pages | `tests/test_console_runs.py` builds two runs of the fake target with one seed and two accuracies, so the cases each gets right are known exactly. The runs list filters by label and status, pages through 53 runs and escapes a hostile label. A run's page shows each metric's mean and interval in the chart's label, its cases in case order, and exactly the cases below full marks (and, for a failing target, the errors, scored 0). The comparison's verdicts, differences and intervals equal `compare_runs`; the changed cases are exactly those the candidate lost, worst first, and their diffs mark the right answer removed and the wrong one added, escaped. Slices get the report's verdicts, a bad slice key, a run that is not completed and a missing run each come back on the form with the reason; across dataset versions only unchanged cases are listed; another project's run is 404; a role without `runs:read` is refused every page. Chart geometry, scales and ticks are checked by value, the diff rebuilds both sides exactly (property test) and stays under 0.5 s on its worst inputs. Every page passes the same no-inline-script, integrity and header checks as the foundation's. A real Chromium showed every page at 1440 and 390 px without horizontal scrolling or policy violations. |
+| Console datasets, labelling and review | `tests/test_console_review.py`. Datasets: the list with each newest version, a version log with change counts, a version's cases paged and filtered by id, split and tag, and a diff whose counts and changed cases equal `diff_versions`, with a word diff of changed text (escaped) and key-by-key object changes; the pages of a 60-case diff list exactly the API's changes in order. Labelling: the workspace claims nothing until asked, numbers the label buttons `1` to `3` with `data-key` and `aria-keyshortcuts`, records each label under the right annotator (a number label as a number), changes the last label, skips, and says when nothing is left; bad tokens, origins, labels, items and actions change nothing and come back on the page with 400, 403, 404 or 409. A queue's page shows the agreement and statuses `agreement` gives, and adjudicates only disputed items. A signed-in editor labels as their e-mail; a viewer is refused the workspace and sees no forms. Review: approving ticked drafts makes one new version, rejecting records the note, approving all pending takes the rest, and refusals (an approved draft rejected, nothing ticked, an unknown draft or generation) come back with the reason. Every change is audited with `via` `console`. A role without the permission is refused every page. A real Chromium labelled with `1`, `2`, `s` and `n` (typing in the note labels nothing), ticked every draft with `x`, and showed every page at 1440 and 390 px without horizontal scrolling. |
 | Audit log and per-project caches | `tests/test_audit.py`: a committed change and its entry land together, with the caller, key, route and request id; a rolled-back or failed commit leaves neither; reads, work outside a context and suspended work (a run executing after its creation) write none. Statement counts come from the database, raw SQL is noted by hand, keys are capped at 20 while counts stay complete, and a session across projects files each row under its own project. API writes are audited with their caller, refused and invalid ones are not, and each project lists only its own log, paged and filtered; CLI commands are audited and listed. Two projects cache the same key separately, sweeps delete by project and key, embeddings are per project, blobs live under `projects/<project>/` on both backends and are collected per project, blobs from before projects are read, copied and collected once unreferenced, and migration 0031 keeps entries and refuses to downgrade while two projects share a key. |
 | Budgets | `tests/test_budget.py` checks the ledger with exact micro-dollar sums: reservations stop at the monthly limit and start again when the UTC month turns, a run's refusal leaves the month untouched, settlements land in the month they were reserved in, each project has its own rows, and an unpriced model is recorded where no limit applies and refused where one does. Failed calls are refunded only when nothing was billed; timeouts, bugs and cancellations keep the reservation. Runs pause at a project per-run limit, at the monthly limit and at their own `budget_usd` with 16 workers, never spending past it and writing every answer they paid for; resuming at the same limit sends nothing, and raising it completes the run with the ledger equal to the results' costs. A case whose judge is refused keeps its paid answer in the cache for the resume, and a batch is not submitted past a budget. The CLI (exit 4) and the API routes are covered too. `tests/test_run_budget_races.py` has 16 worker threads, each with its own ledger and connections, reserve and settle on one month row until it refuses them. Half the runs also have their own limit, so run refusals that undo the month's reservation race with month reservations. Calls are charged in full, in part or refunded. A sampler reading every row throughout never finds one over its limit. Afterwards nothing is reserved, each row's spend, calls and refusals are exactly what the workers recorded, and the month refuses one micro-dollar more than is left. Then 16 runs of one project execute at once, each in its own thread and event loop, under a monthly limit of 40 answers: every run pauses or completes, spend stays within the limit, and every paid call has its result. `tests/e2e/test_run_budget_postgres.py` runs both on PostgreSQL. |
 | Teams end to end | `tests/e2e/test_teams_e2e.py`: Keycloak in a container, two projects, three people signing in through Keycloak's login form, an admin's role changes, a group removed at the provider, a key outliving sign-out and dying with the membership, a disabled user's session staying ended, a 40-case run paused by the monthly budget and resumed with no case paid twice, and each project's audit log ([Teams end to end](#teams-end-to-end)). |
@@ -2739,8 +2785,10 @@ src/evalkit/promote.py     trace promotion: a recursive descent filter language,
 src/evalkit/api.py         HTTP API
 src/evalkit/console/       the web console: Jinja2 templates, the vendored htmx and stylesheet,
                            the Content Security Policy and CSRF tokens (security.py), run and
-                           comparison pages (runs.py), SVG interval charts (charts.py) and
-                           output diffs (diffs.py)
+                           comparison pages (runs.py), dataset versions and diffs
+                           (datasets.py), the labelling workspace (labels.py), draft review
+                           (drafts.py), SVG interval charts (charts.py) and output diffs
+                           (diffs.py)
 src/evalkit/accounts.py    users, memberships, service accounts, hashed expiring API keys
 src/evalkit/authz.py       roles, permissions and the one permission every route needs
 src/evalkit/audit.py       the audit log: an entry in the same transaction as each change

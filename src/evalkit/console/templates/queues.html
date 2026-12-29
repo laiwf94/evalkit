@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Labels · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<h1>Annotation queues</h1>
+{% if queues %}
+<div class="table-wrap">
+<table>
+  <caption class="muted">Newest first. An item is done when its labels agree or it is adjudicated.</caption>
+  <thead><tr>
+    <th scope="col">Queue</th><th scope="col">Source</th><th scope="col">Labels</th>
+    <th scope="col" class="num">Done</th><th scope="col" class="num">Disputed</th><th scope="col" class="num">Items</th>
+    <th scope="col">Created</th>{% if can_label %}<th scope="col"><span class="visually-hidden">Label</span></th>{% endif %}
+  </tr></thead>
+  <tbody>
+  {% for q in queues %}
+    <tr>
+      <td><a href="{{ q.url }}">{{ q.summary.name }}</a></td>
+      <td>{{ q.summary.dataset }} <span class="muted">v{{ q.summary.dataset_version }}</span>{% if q.summary.run %} <span class="muted">· run <code>{{ q.summary.run }}</code></span>{% endif %}</td>
+      <td>{{ q.labels }}</td>
+      <td class="num">{{ q.done }}</td>
+      <td class="num">{{ q.summary.statuses["disputed"] }}</td>
+      <td class="num">{{ q.summary.tasks }}</td>
+      <td>{{ q.summary.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</td>
+      {% if can_label %}<td><a href="{{ q.url }}/label">Label<span class="visually-hidden"> {{ q.summary.name }}</span></a></td>{% endif %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="notice">This project has no annotation queues yet. Create one with <code>evalkit annotate create</code> or <code>POST /v1/annotation-queues</code>.</p>
+{% endif %}
+{% endblock %}

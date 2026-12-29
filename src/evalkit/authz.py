@@ -209,9 +209,22 @@ SIGN_IN: Final = frozenset(
 # its path, and needs a permission in it, like the API route it mirrors.
 CONSOLE_ROUTES: Final[Mapping[tuple[str, str], Permission]] = {
     ("GET", "/console/p/{project}"): P.PROJECT_READ,
+    ("GET", "/console/p/{project}/datasets"): P.DATASETS_READ,
+    ("GET", "/console/p/{project}/datasets/{name}"): P.DATASETS_READ,
+    ("GET", "/console/p/{project}/datasets/{name}/versions/{version}"): P.DATASETS_READ,
+    ("GET", "/console/p/{project}/datasets/{name}/diff"): P.DATASETS_READ,
     ("GET", "/console/p/{project}/runs"): P.RUNS_READ,
     ("GET", "/console/p/{project}/runs/{run_id}"): P.RUNS_READ,
     ("GET", "/console/p/{project}/compare"): P.RUNS_READ,
+    ("GET", "/console/p/{project}/queues"): P.ANNOTATIONS_READ,
+    ("GET", "/console/p/{project}/queues/{queue}"): P.ANNOTATIONS_READ,
+    # The workspace is for labelling, so showing it needs the right to label.
+    ("GET", "/console/p/{project}/queues/{queue}/label"): P.ANNOTATIONS_WRITE,
+    ("POST", "/console/p/{project}/queues/{queue}/label"): P.ANNOTATIONS_WRITE,
+    ("POST", "/console/p/{project}/queues/{queue}/adjudicate"): P.ANNOTATIONS_WRITE,
+    ("GET", "/console/p/{project}/generations"): P.GENERATIONS_READ,
+    ("GET", "/console/p/{project}/generations/{generation_id}"): P.GENERATIONS_READ,
+    ("POST", "/console/p/{project}/generations/{generation_id}/review"): P.GENERATIONS_REVIEW,
 }
 # Console pages that need a signed-in caller but no project: the list of the
 # caller's own projects.

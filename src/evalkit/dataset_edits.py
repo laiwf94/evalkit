@@ -393,7 +393,7 @@ def diff_cases(before: Case, after: Case) -> list[FieldChange]:
     return out
 
 
-def _cases_by_id(session: Session, dataset: Dataset, ids: set[str]) -> dict[str, Case]:
+def cases_by_id(session: Session, dataset: Dataset, ids: set[str]) -> dict[str, Case]:
     if not ids:
         return {}
     out: dict[str, Case] = {}
@@ -426,8 +426,8 @@ def diff_versions(
     new = get_dataset(session, name, to_version)
     before, after = case_hashes(session, old.id), case_hashes(session, new.id)
     changed_ids = {k for k, h in after.items() if k in before and before[k] != h}
-    old_cases = _cases_by_id(session, old, changed_ids)
-    new_cases = _cases_by_id(session, new, changed_ids)
+    old_cases = cases_by_id(session, old, changed_ids)
+    new_cases = cases_by_id(session, new, changed_ids)
     return DatasetDiff(
         name=name,
         from_version=old.version,

@@ -42,7 +42,13 @@ from evalkit.console import (
 )
 from evalkit.db.models import Dataset, DatasetCase, Result, Run, as_utc
 from evalkit.db.scoped import using
-from evalkit.errors import EvalkitError, InvalidInputError, NotFoundError, PreconditionError
+from evalkit.errors import (
+    ConflictError,
+    EvalkitError,
+    InvalidInputError,
+    NotFoundError,
+    PreconditionError,
+)
 from evalkit.report import CompareReport, RunSummary, compare_runs, paired_scores, summarize
 from evalkit.stats import Comparison
 
@@ -58,7 +64,12 @@ ALPHAS: Final = (0.01, 0.05, 0.1)
 RunFilter = Literal["all", "errors", "imperfect"]
 CaseFilter = Literal["changed", "worse", "all"]
 
-_EVALKIT_STATUS: Final = {InvalidInputError: 400, NotFoundError: 404, PreconditionError: 412}
+_EVALKIT_STATUS: Final = {
+    InvalidInputError: 400,
+    NotFoundError: 404,
+    ConflictError: 409,
+    PreconditionError: 412,
+}
 
 Page = Annotated[int, Query(ge=1, le=MAX_PAGE)]
 

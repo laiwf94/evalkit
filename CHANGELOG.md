@@ -805,3 +805,25 @@ teams from week 9 (#30), and the web console from week 10 (#31, in progress).
   word diff of the two outputs (`console/diffs.py`, bounded so a huge or
   repetitive output cannot slow a page). All three need `runs:read`, as the
   API does, and work without JavaScript and at phone width.
+- **Datasets, labelling and draft review in the console**
+  (`console/datasets.py`, `console/labels.py`, `console/drafts.py`): a
+  datasets list; a dataset's versions with parents, notes and change
+  counts; a version's cases filtered by id, split and tag; and a diff of any
+  two versions, counted and listed a page at a time, field by field with
+  word diffs of changed text. Annotation queues with their agreement
+  (Krippendorff's alpha and each annotator's match rate), items by status
+  and adjudication of disputed items; and a labelling workspace with
+  numbered label buttons and keyboard shortcuts (`1`-`9`, `s` to skip, `n`
+  for a note) that labels and claims the next item in one request and can
+  change the last label. Generated and promoted drafts reviewed in bulk:
+  approve or reject the ticked drafts, or approve every pending one.
+  Changes are form POSTs with the CSRF and origin checks, answered with a
+  redirect, and audited with the new `via` value `console`; each page needs
+  the same permission as its API route.
+- `console.js`, the console's own small script for the keyboard shortcuts
+  and "select all", served with Subresource Integrity; every page still
+  works without it. htmx now swaps error pages in as well, so a refused
+  form shows its reason in place.
+- `annotation.held`, `annotation.claimable` and `annotation.labelled_by`
+  read an annotator's held item, how many items they could claim, and how
+  many they have labelled, without claiming anything.

@@ -5,3 +5,4 @@
   {% if cut %}<p class="muted">Cut at {{ "{:,}".format(text|length) }} characters.</p>{% endif %}
 </div>
 {% endmacro %}
+{% macro diff_text(d) %}<pre class="diff">{% for seg in d.segments %}{% if seg.op == "del" %}<del>{{ seg.text }}</del>{% elif seg.op == "ins" %}<ins>{{ seg.text }}</ins>{% elif seg.op == "skip" %}<span class="skip">[{{ seg.text }}]</span>{% else %}{{ seg.text }}{% endif %}{% endfor %}</pre>{% endmacro %}

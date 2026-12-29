@@ -3,7 +3,7 @@
 Work done on behalf of a caller runs inside an audit context (``acting``, or
 ``enter`` for the task an ASGI server runs one request in): the caller (the
 operator, a person or a service account, and the key they used), how they came
-(``api``, ``cli`` or ``sign-in``) and what they asked for (the route, or the
+(``api``, ``cli``, ``sign-in`` or ``console``) and what they asked for (the route, or the
 CLI command). Every session committed while the context is active gets one
 ``audit_log`` row per project it changed, added just before the commit, so the
 entry and the change are committed together or not at all: there is no change
@@ -50,7 +50,7 @@ from evalkit.db.scoped import SCOPE_KEY
 MAX_KEYS: Final = 20
 CHANGES_KEY: Final = "evalkit_audit_changes"
 OPS: Final = ("insert", "update", "delete")
-VIA: Final = ("api", "cli", "sign-in")
+VIA: Final = ("api", "cli", "sign-in", "console")
 
 
 @dataclass(frozen=True)

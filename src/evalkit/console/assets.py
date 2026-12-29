@@ -29,6 +29,10 @@ HTMX_VERSION: Final = "2.0.11"
 HTMX_FILE: Final = f"htmx-{HTMX_VERSION}.min.js"
 HTMX_SHA384: Final = "sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg"
 
+# The console's own script: keyboard shortcuts and "select all". Every page
+# works without it.
+SCRIPT_FILE: Final = "console.js"
+
 STATIC_DIR: Final = Path(__file__).parent / "static"
 
 _TYPES: Final[Mapping[str, str]] = {
@@ -69,11 +73,11 @@ def load(name: str) -> Asset:
 
 
 FILES: Final[Mapping[str, Asset]] = {
-    name: load(name) for name in (HTMX_FILE, "htmx-LICENSE.txt", "console.css")
+    name: load(name) for name in (HTMX_FILE, "htmx-LICENSE.txt", "console.css", SCRIPT_FILE)
 }
 
 if FILES[HTMX_FILE].integrity != HTMX_SHA384:  # pragma: no cover - a corrupted install
     raise RuntimeError(f"{HTMX_FILE} is not the pinned htmx {HTMX_VERSION}")
 
 
-__all__ = ["FILES", "HTMX_FILE", "HTMX_SHA384", "HTMX_VERSION", "Asset"]
+__all__ = ["FILES", "HTMX_FILE", "HTMX_SHA384", "HTMX_VERSION", "SCRIPT_FILE", "Asset"]

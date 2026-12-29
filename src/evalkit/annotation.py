@@ -400,6 +400,40 @@ def _touch(session: Session, task_id: int, *, open_only: bool = False) -> bool:
     return bool(result.rowcount)  # type: ignore[attr-defined]
 
 
+def _claimable(q: AnnotationQueue, annotator: str, now: datetime) -> ColumnElement[bool]:
+    """Tasks ``annotator`` could claim now: open, never theirs (labelled,
+    held or skipped), with fewer than ``overlap`` labelled or live claims."""
+    live = (
+        select(func.count())
+        .where(AnnotationAssignment.task_id == AnnotationTask.id, _live(now))
+        .scalar_subquery()
+    )
+    mine = (
+        select(AnnotationAssignment.id)
+        .where(
+            AnnotationAssignment.task_id == AnnotationTask.id,
+            AnnotationAssignment.annotator == annotator,
+        )
+        .exists()
+    )
+    return and_(
+        AnnotationTask.queue_id == q.id,
+        AnnotationTask.status == "open",
+        ~mine,
+        live < q.overlap,
+    )
+
+
+def claimable(session: Session, ref: str, annotator: str, *, now: datetime | None = None) -> int:
+    """How many items ``annotator`` could claim now, without claiming any."""
+    validate_annotator(annotator)
+    q = get_queue(session, ref)
+    found = session.scalar(
+        select(func.count(AnnotationTask.id)).where(_claimable(q, annotator, now or utcnow()))
+    )
+    return int(found or 0)
+
+
 def claim_next(
     session: Session, ref: str, annotator: str, *, now: datetime | None = None
 ) -> Claim | None:
@@ -433,29 +467,10 @@ def claim_next(
         return Claim(q.name, task.case_id, task.position, dict(task.item), a.slot, now + ttl)
     after = -1
     while True:
-        live = (
-            select(func.count())
-            .where(AnnotationAssignment.task_id == AnnotationTask.id, _live(now))
-            .scalar_subquery()
-        )
-        mine = (
-            select(AnnotationAssignment.id)
-            .where(
-                AnnotationAssignment.task_id == AnnotationTask.id,
-                AnnotationAssignment.annotator == annotator,
-            )
-            .exists()
-        )
         candidates = list(
             session.execute(
                 select(AnnotationTask.id, AnnotationTask.position)
-                .where(
-                    AnnotationTask.queue_id == q.id,
-                    AnnotationTask.status == "open",
-                    AnnotationTask.position > after,
-                    ~mine,
-                    live < q.overlap,
-                )
+                .where(_claimable(q, annotator, now), AnnotationTask.position > after)
                 .order_by(AnnotationTask.position)
                 .limit(CANDIDATES)
             ).all()
@@ -469,6 +484,47 @@ def claim_next(
             if claim is not None:
                 return claim
             after = int(position)
+
+
+def held(session: Session, ref: str, annotator: str) -> Claim | None:
+    """The open item ``annotator`` holds and has not labelled, if any, without
+    claiming or extending anything: what a page shows before the annotator
+    asks for the next item. A lapsed claim still counts until someone takes
+    the slot over, as it does for :func:`submit`."""
+    validate_annotator(annotator)
+    q = get_queue(session, ref)
+    found = session.execute(
+        select(AnnotationAssignment, AnnotationTask)
+        .join(AnnotationTask, AnnotationTask.id == AnnotationAssignment.task_id)
+        .where(
+            AnnotationAssignment.queue_id == q.id,
+            AnnotationAssignment.annotator == annotator,
+            AnnotationAssignment.slot >= 0,
+            AnnotationAssignment.submitted_at.is_(None),
+            AnnotationTask.status == "open",
+        )
+        .order_by(AnnotationTask.position)
+        .limit(1)
+    ).first()
+    if found is None:
+        return None
+    a, task = found
+    return Claim(q.name, task.case_id, task.position, dict(task.item), a.slot, as_utc(a.expires_at))
+
+
+def labelled_by(session: Session, ref: str, annotator: str) -> int:
+    """How many items of the queue ``annotator`` has labelled."""
+    q = get_queue(session, ref)
+    return int(
+        session.scalar(
+            select(func.count()).where(
+                AnnotationAssignment.queue_id == q.id,
+                AnnotationAssignment.annotator == annotator,
+                AnnotationAssignment.submitted_at.is_not(None),
+            )
+        )
+        or 0
+    )
 
 
 def _take_slot(

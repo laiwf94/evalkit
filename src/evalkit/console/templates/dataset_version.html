@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "_pager.html" import pager %}
+{% from "_case.html" import text_block %}
+{% set v = version %}
+{% block title %}{{ v.name }} v{{ v.version }} · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="{{ project.url }}/datasets">Datasets</a> / <a href="{{ v.dataset_url }}">{{ v.name }}</a> /</p>
+<h1>{{ v.name }} <span class="muted">v{{ v.version }}</span></h1>
+{% if v.version != v.latest %}<p class="notice">This is not the newest version: <a href="{{ v.dataset_url }}/versions/{{ v.latest }}">v{{ v.latest }}</a> is.</p>{% endif %}
+<dl class="facts">
+  <dt>Cases</dt><dd>{{ "{:,}".format(v.case_count) }}</dd>
+  <dt>Content hash</dt><dd><code>{{ v.content_hash }}</code></dd>
+  <dt>Created</dt><dd>{{ v.created }}</dd>
+  {% if v.note %}<dt>Note</dt><dd>{{ v.note }}</dd>{% endif %}
+  {% if v.description %}<dt>Description</dt><dd>{{ v.description }}</dd>{% endif %}
+</dl>
+<form class="filters" method="get" action="{{ v.url }}" role="search">
+  <label>Id contains <input type="search" name="q" value="{{ q }}" maxlength="256"></label>
+  <label>Split
+    <select name="split">
+      <option value="">any</option>
+      {% for s in v.splits %}<option value="{{ s }}"{% if s == split %} selected{% endif %}>{{ s }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Tag <input type="search" name="tag" value="{{ tag }}" maxlength="64"></label>
+  <button type="submit">Filter</button>
+  {% if q or split or tag %}<a href="{{ v.url }}">Clear</a>{% endif %}
+</form>
+<p class="muted">{{ "{:,}".format(v.total) }} cases{% if q or split or tag %} match{% endif %}, in dataset order.</p>
+{% for c in v.cases %}
+<details class="case">
+  <summary><code>{{ c.id }}</code>{% if c.split %} <span class="muted">{{ c.split }}</span>{% endif %}{% for t in c.tags %} <span class="tag">{{ t }}</span>{% endfor %}</summary>
+  <div class="blocks">
+    {{ text_block("Input", c.input.text, c.input.cut) }}
+    {{ text_block("Expected", c.expected.text, c.expected.cut) }}
+    {% if c.metadata.text %}{{ text_block("Metadata", c.metadata.text, c.metadata.cut) }}{% endif %}
+  </div>
+</details>
+{% else %}
+<p class="notice">No case matches.</p>
+{% endfor %}
+{{ pager(v.url ~ "?", v.page, v.pages, "Pages of cases", (query ~ "&") if query else "") }}
+{% endblock %}

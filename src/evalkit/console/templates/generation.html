@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% from "_pager.html" import pager %}
+{% from "_case.html" import text_block %}
+{% set i = gen.info %}
+{% block title %}Drafts {{ i.id }} · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="{{ project.url }}/generations">Draft cases</a> /</p>
+<h1>Drafts <code>{{ i.id }}</code></h1>
+{% if problem %}<p class="notice error" role="alert">{{ problem }}</p>{% endif %}
+{% if outcome.any %}
+<p class="notice" role="status">
+  {% if outcome.rejected is not none %}Rejected {{ outcome.rejected }} draft{{ "s" if outcome.rejected != 1 else "" }}.{% endif %}
+  {% if outcome.approved is not none %}{% if outcome.approved %}Approved {{ outcome.approved }} draft{{ "s" if outcome.approved != 1 else "" }} into {{ i.dataset }}{% if outcome.version is not none %} version {{ outcome.version }}{% endif %}.{% else %}No draft was added.{% endif %}
+    {% if outcome.already %} {{ outcome.already }} were already approved.{% endif %}
+    {% if outcome.duplicates %} {{ outcome.duplicates }} now repeat a case in the dataset and were marked duplicate.{% endif %}{% endif %}
+</p>
+{% endif %}
+<dl class="facts">
+  <dt>Dataset</dt><dd>{% if gen.dataset_exists %}<a href="{{ gen.dataset_url }}">{{ i.dataset }}</a>{% else %}{{ i.dataset }} <span class="muted">(created by the first approval)</span>{% endif %}</dd>
+  <dt>Kind</dt><dd>{{ gen.kind }}</dd>
+  <dt>Created</dt><dd>{{ gen.created }}</dd>
+  <dt>Produced</dt><dd>{{ i.generated }} drafts of {{ i.requested }} asked for · {{ i.invalid }} invalid · {{ i.duplicates }} duplicates</dd>
+  {% if i.calls %}<dt>Cost</dt><dd>${{ "%.4f"|format(i.cost_usd) }} · {{ i.calls }} calls ({{ i.cached_calls }} cached)</dd>{% endif %}
+  {% if i.errors %}<dt>Errors</dt><dd>{{ i.errors|length }} calls failed; the rest stands.</dd>{% endif %}
+</dl>
+<nav class="tabs" aria-label="Drafts by status">
+  <ul>
+    {% for st in statuses %}
+    <li><a href="{{ gen.url }}?status={{ st }}"{% if gen.status == st %} aria-current="page"{% endif %}>{{ st|capitalize }} ({{ i.statuses[st] }})</a></li>
+    {% endfor %}
+    <li><a href="{{ gen.url }}?status="{% if not gen.status %} aria-current="page"{% endif %}>All ({{ i.statuses.values()|sum }})</a></li>
+  </ul>
+</nav>
+{% set reviewing = can_review and gen.selectable %}
+{% if reviewing %}
+<form id="review" class="review" method="post" action="{{ gen.url }}/review">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <input type="hidden" name="status" value="{{ gen.status }}">
+  <input type="hidden" name="page" value="{{ gen.page }}">
+  <div class="bulk">
+    <label class="check" hidden><input type="checkbox" data-check-all="id" data-key="x" aria-keyshortcuts="x"> Select all on this page</label>
+    <label>Note <input type="text" name="note" maxlength="{{ max_note }}"></label>
+    <button type="submit" name="action" value="approve">Approve selected</button>
+    <button type="submit" name="action" value="reject">Reject selected</button>
+    {% if i.statuses["pending"] %}<button type="submit" name="action" value="approve_pending">Approve all {{ i.statuses["pending"] }} pending</button>{% endif %}
+  </div>
+{% endif %}
+{% for d in gen.drafts %}
+<div class="draft">
+  {% if reviewing and d.info.status != "approved" %}
+  <label class="check"><input type="checkbox" name="id" value="{{ d.info.id }}"><span class="visually-hidden"> Select {{ d.info.id }}</span></label>
+  {% endif %}
+  <details class="case">
+    <summary><code>{{ d.info.id }}</code> <span class="status status-{{ d.info.status }}">{{ d.info.status }}</span>
+      {% if d.split %}<span class="muted">{{ d.split }}</span>{% endif %}{% for t in d.tags %} <span class="tag">{{ t }}</span>{% endfor %}
+      {% if d.info.duplicate_of %}<span class="muted">repeats <code>{{ d.info.duplicate_of }}</code>{% if d.similarity %} ({{ d.similarity }}){% endif %}</span>{% endif %}
+      {% if d.info.dataset_version is not none %}<span class="muted">in v{{ d.info.dataset_version }}</span>{% endif %}</summary>
+    <div class="blocks">
+      {{ text_block("Input", d.input, d.input_cut) }}
+      {{ text_block("Expected", d.expected, d.expected_cut) }}
+    </div>
+    {% if d.info.source %}<p class="muted">From <code>{{ d.info.source }}</code></p>{% endif %}
+    {% if d.info.note %}<p class="muted">Review note: {{ d.info.note }}{% if d.reviewed %} · {{ d.reviewed }}{% endif %}</p>{% endif %}
+  </details>
+</div>
+{% else %}
+<p class="notice">No draft{% if gen.status %} is {{ gen.status }}{% endif %}.</p>
+{% endfor %}
+{% if reviewing %}
+<p class="muted keys">Without JavaScript, tick drafts one by one. With it, <kbd>x</kbd> selects every draft on the page.</p>
+</form>
+{% endif %}
+{{ pager(gen.url ~ "?", gen.page, gen.pages, "Pages of drafts", "status=" ~ gen.status ~ "&") }}
+{% endblock %}

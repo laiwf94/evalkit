@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% from "_pager.html" import pager %}
+{% from "_case.html" import text_block %}
+{% set s = queue.summary %}
+{% set a = queue.agreement %}
+{% block title %}{{ s.name }} · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="{{ project.url }}/queues">Annotation queues</a> /</p>
+<h1>{{ s.name }}</h1>
+{% if problem %}<p class="notice error" role="alert">{{ problem }}</p>{% endif %}
+{% if can_label %}<p><a class="button" href="{{ queue.url }}/label">Label items</a></p>{% endif %}
+<dl class="facts">
+  <dt>Source</dt><dd>{{ s.dataset }} <span class="muted">v{{ s.dataset_version }}</span>{% if s.run %} · run <code>{{ s.run }}</code>{% endif %}</dd>
+  <dt>Labels</dt><dd>{% for c in queue.choices %}<span class="tag">{{ c.text }}</span> {% endfor %}<span class="muted">({{ s.level }})</span></dd>
+  <dt>Annotators per item</dt><dd>{{ s.overlap }}</dd>
+  <dt>Claims last</dt><dd>{{ s.claim_timeout }}</dd>
+  {% if s.instructions %}<dt>Instructions</dt><dd class="prose">{{ s.instructions }}</dd>{% endif %}
+</dl>
+<h2>Agreement</h2>
+<p>Krippendorff's alpha: {% if queue.alpha %}<strong>{{ queue.alpha }}</strong>{% else %}<span class="muted">not defined yet (it needs two labels on an item, and some variation)</span>{% endif %}
+  <span class="muted">· {{ a.labels }} labels on {{ a.labelled_items }} items</span></p>
+{% if a.annotators %}
+<div class="table-wrap">
+<table class="compact">
+  <caption class="muted">How often each annotator's label matches the item's final label.</caption>
+  <thead><tr><th scope="col">Annotator</th><th scope="col" class="num">Labels</th><th scope="col" class="num">Matched final</th></tr></thead>
+  <tbody>
+  {% for st in a.annotators %}
+    <tr><td>{{ st.annotator }}</td><td class="num">{{ st.submitted }}</td>
+      <td class="num">{% if st.agreement is not none %}{{ st.matched }} of {{ st.compared }} ({{ "%.0f"|format(st.agreement * 100) }}%){% else %}<span class="muted">none final yet</span>{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+<h2 id="items">Items</h2>
+<nav class="tabs" aria-label="Items by status">
+  <ul>
+    <li><a href="{{ queue.url }}#items"{% if not queue.status %} aria-current="page"{% endif %}>All ({{ s.tasks }})</a></li>
+    {% for st in statuses %}
+    <li><a href="{{ queue.url }}?status={{ st }}#items"{% if queue.status == st %} aria-current="page"{% endif %}>{{ st|capitalize }} ({{ s.statuses[st] }})</a></li>
+    {% endfor %}
+  </ul>
+</nav>
+{% for t in queue.tasks %}
+<details class="case"{% if t.info.status == "disputed" %} open{% endif %}>
+  <summary><code>{{ t.info.case_id }}</code> <span class="status status-{{ t.info.status }}">{{ t.info.status }}</span>
+    {% if t.final %}<span>final: <strong>{{ t.final }}</strong></span>{% endif %}
+    <span class="muted">{{ t.labels|length }} of {{ s.overlap }} labels{% if t.pending %} · {{ t.pending }} claimed{% endif %}{% if t.skipped %} · {{ t.skipped }} skipped{% endif %}</span></summary>
+  <div class="blocks">
+    {{ text_block("Input", t.input, t.input_cut) }}
+    {{ text_block("Expected", t.expected, t.expected_cut) }}
+    {% if s.run %}{{ text_block("Output", t.output, t.output_cut) }}{% endif %}
+  </div>
+  {% if t.labels %}
+  <table class="compact">
+    <caption class="visually-hidden">Labels given to {{ t.info.case_id }}</caption>
+    <thead><tr><th scope="col">Annotator</th><th scope="col">Label</th><th scope="col">Note</th><th scope="col">When</th></tr></thead>
+    <tbody>
+    {% for g in t.labels %}<tr><td>{{ g.annotator }}</td><td>{{ g.label }}</td><td>{{ g.note }}</td><td>{{ g.when }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if t.info.adjudicator %}<p class="muted">Adjudicated by {{ t.info.adjudicator }}{% if t.info.note %}: {{ t.info.note }}{% endif %}</p>{% endif %}
+  {% if can_label and t.info.status in ("disputed", "adjudicated") %}
+  <form class="filters" method="post" action="{{ queue.url }}/adjudicate">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+    <input type="hidden" name="case_id" value="{{ t.info.case_id }}">
+    <input type="hidden" name="status" value="{{ queue.status }}">
+    <label>Final label
+      <select name="label">{% for c in queue.choices %}<option value="{{ c.index }}"{% if c.text == t.final %} selected{% endif %}>{{ c.text }}</option>{% endfor %}</select>
+    </label>
+    <label>Note <input type="text" name="note" maxlength="2000"></label>
+    <button type="submit">{% if t.info.status == "adjudicated" %}Change final label{% else %}Adjudicate{% endif %}<span class="visually-hidden"> {{ t.info.case_id }}</span></button>
+  </form>
+  {% endif %}
+</details>
+{% else %}
+<p class="notice">No item{% if queue.status %} is {{ queue.status }}{% endif %}.</p>
+{% endfor %}
+{{ pager(queue.url ~ "?", queue.page, queue.pages, "Pages of items", (query ~ "&") if query else "") }}
+{% endblock %}

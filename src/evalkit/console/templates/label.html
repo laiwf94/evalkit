@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% from "_case.html" import text_block %}
+{% set s = work.summary %}
+{% block title %}Label {{ s.name }} · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="{{ project.url }}/queues">Annotation queues</a> / <a href="{{ work.queue_url }}">{{ s.name }}</a> /</p>
+<h1>Label {{ s.name }}</h1>
+{% if problem %}<p class="notice error" role="alert">{{ problem }}</p>{% endif %}
+<p class="muted">Labelling as <strong>{{ work.annotator }}</strong> · you have labelled {{ work.labelled }} of {{ s.tasks }} items · {{ s.statuses["agreed"] + s.statuses["adjudicated"] }} done, {{ s.statuses["disputed"] }} disputed.</p>
+{% if work.last %}
+<div class="notice" role="status">
+  <p>You labelled <code>{{ work.last.case_id }}</code> <strong>{{ work.last.label }}</strong>. The item is {{ work.last.status }}{% if work.last.final %}, final label {{ work.last.final }}{% endif %}.</p>
+  {% if work.last.changeable %}
+  <form class="choices" method="post" action="{{ work.url }}">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+    <input type="hidden" name="action" value="submit">
+    <input type="hidden" name="case_id" value="{{ work.last.case_id }}">
+    <span class="muted">Change it to</span>
+    {% for c in work.choices %}{% if c.text != work.last.label %}<button type="submit" name="label" value="{{ c.index }}">{{ c.text }}</button>{% endif %}{% endfor %}
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+{% if s.instructions %}
+<details class="instructions"{% if not work.labelled %} open{% endif %}>
+  <summary>Instructions</summary>
+  <p class="prose">{{ s.instructions }}</p>
+</details>
+{% endif %}
+{% if work.item %}
+{% set item = work.item %}
+<section aria-labelledby="item-title">
+  <h2 id="item-title">Item <code>{{ item.case_id }}</code> <span class="muted">({{ item.position + 1 }} of {{ s.tasks }})</span></h2>
+  <p class="muted">Yours until {{ work.expires }}.</p>
+  <div class="blocks">
+    {{ text_block("Input", work.input, work.input_cut) }}
+    {{ text_block("Expected", work.expected, work.expected_cut) }}
+    {% if work.has_output %}{{ text_block("Output", work.output, work.output_cut) }}{% endif %}
+  </div>
+  <form class="labelling" method="post" action="{{ work.url }}">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+    <input type="hidden" name="case_id" value="{{ item.case_id }}">
+    <fieldset>
+      <legend>Label</legend>
+      <div class="choices">
+      {% for c in work.choices %}
+        <button type="submit" name="label" value="{{ c.index }}"{% if c.key %} data-key="{{ c.key }}" aria-keyshortcuts="{{ c.key }}"{% endif %}>{% if c.key %}<kbd>{{ c.key }}</kbd> {% endif %}{{ c.text }}</button>
+      {% endfor %}
+      </div>
+    </fieldset>
+    <input type="hidden" name="action" value="submit">
+    <label class="note">Note <span class="muted">(optional, <kbd>n</kbd>)</span>
+      <textarea name="note" rows="2" maxlength="2000" data-key="n" aria-keyshortcuts="n"></textarea>
+    </label>
+  </form>
+  <form method="post" action="{{ work.url }}">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+    <input type="hidden" name="case_id" value="{{ item.case_id }}">
+    <input type="hidden" name="action" value="skip">
+    <button type="submit" data-key="s" aria-keyshortcuts="s"><kbd>s</kbd> Skip this item</button>
+  </form>
+  <p class="muted keys">Keys: <kbd>1</kbd>&ndash;<kbd>{{ [work.choices|length, 9]|min }}</kbd> label and go to the next item, <kbd>s</kbd> skip, <kbd>n</kbd> write a note, <kbd>Esc</kbd> leave the note.</p>
+</section>
+{% elif work.waiting %}
+<form method="post" action="{{ work.url }}">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <input type="hidden" name="action" value="next">
+  <p>{{ work.waiting }} item{{ "s" if work.waiting != 1 else "" }} waiting for you. Items are handed out one at a time, in dataset order, and each is yours for {{ s.claim_timeout }}.</p>
+  <button type="submit">{% if work.labelled %}Next item{% else %}Start labelling{% endif %}</button>
+</form>
+{% else %}
+<p class="notice" role="status">Nothing is waiting for you: every other item has its labels, is held by someone else, or you have labelled or skipped it.{% if work.labelled %} Thank you.{% endif %}</p>
+{% endif %}
+{% endblock %}

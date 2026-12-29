@@ -7,6 +7,7 @@
 <title>{% block title %}{% endblock %} · evalkit</title>
 <link rel="stylesheet" href="{{ assets['console.css'].url }}" integrity="{{ assets['console.css'].integrity }}">
 <script src="{{ htmx.url }}" integrity="{{ htmx.integrity }}" defer></script>
+<script src="{{ script.url }}" integrity="{{ script.integrity }}" defer></script>
 </head>
 <body hx-boost="true" hx-headers='{{ {"X-CSRF-Token": csrf}|tojson }}'>
 <a class="skip" href="#main">Skip to content</a>
@@ -16,8 +17,11 @@
   <nav aria-label="{{ project.slug }}">
     <ul>
       <li><a href="{{ project.url }}"{% if page == "overview" %} aria-current="page"{% endif %}>{{ project.name or project.slug }}</a></li>
+      <li><a href="{{ project.url }}/datasets"{% if page == "datasets" %} aria-current="page"{% endif %}>Datasets</a></li>
       <li><a href="{{ project.url }}/runs"{% if page == "runs" %} aria-current="page"{% endif %}>Runs</a></li>
       <li><a href="{{ project.url }}/compare"{% if page == "compare" %} aria-current="page"{% endif %}>Compare</a></li>
+      <li><a href="{{ project.url }}/queues"{% if page == "queues" %} aria-current="page"{% endif %}>Labels</a></li>
+      <li><a href="{{ project.url }}/generations"{% if page == "generations" %} aria-current="page"{% endif %}>Drafts</a></li>
     </ul>
   </nav>
   {% endif %}

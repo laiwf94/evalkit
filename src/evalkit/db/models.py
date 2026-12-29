@@ -1193,7 +1193,7 @@ class AuditEntry(Base):
     actor_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     actor: Mapped[str] = mapped_column(String(254))
     key_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    # api, cli or sign-in
+    # api, cli, sign-in or console
     via: Mapped[str] = mapped_column(String(16))
     action: Mapped[str] = mapped_column(String(128))
     request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)

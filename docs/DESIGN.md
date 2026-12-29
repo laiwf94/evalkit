@@ -3726,6 +3726,58 @@ characters. The worst inputs we found (16,000 blank lines, a five-word
 vocabulary) take under 70 ms. Long unchanged stretches are shortened to
 their ends.
 
+**Dataset diffs are read a page at a time.** The diff page needs every
+case id of both versions to count what was added, removed and changed, but
+not every case: it reads each version's (case id, case hash) pairs, which
+the version table indexes, sorts the three lists, and reads in full only the
+25 cases of the page it shows, then diffs them with the same
+`dataset_edits.diff_cases` the API uses. A tag filter on a version's cases
+runs in Python, because tags are a JSON list; it streams (position, tags)
+and keeps only the positions on the page.
+
+**Labelling is the API's queue.** The workspace calls `claim_next`,
+`submit` and `skip` from `evalkit.annotation`, so the console cannot label
+an item twice, exceed `overlap` or take over a live claim, whatever the
+interleaving of browsers and API clients. Showing the page claims nothing
+(`annotation.held` and `annotation.claimable` only read), because a GET
+must be safe: a prefetch, a reload or a crawler following a link must not
+take items from other annotators. Each label is one POST that submits and
+claims the next item, answered with a 303 to the workspace, so a reload
+never repeats it and the next item costs no extra round trip. The page says
+what label was recorded by reading it back (`?last=` names only the item),
+so a crafted link cannot make the page claim a label that was not given.
+The annotator is the signed-in person's e-mail address, the name they would
+give `evalkit annotate`, or `user-<id>` when their address is not a valid
+annotator name; the operator is `operator`.
+
+**Keyboard shortcuts without inline script.** The policy allows no inline
+script, so shortcuts are a small static file, `console.js`, served like htmx
+from the fixed list with Subresource Integrity. It knows no page: an element
+marked `data-key="1"` is clicked (or, for a text field, focused) when `1` is
+pressed, unless the focus is in a text field or a modifier is held, so
+typing a note or using a screen reader's keys never labels anything. The
+buttons say their keys with `aria-keyshortcuts` and a visible `<kbd>`.
+"Select all" on draft review is a checkbox that starts `hidden` and is shown
+by the script, so a page without JavaScript never offers a control that
+does nothing; without it, drafts are ticked one by one.
+
+**Bulk review stays inside one form.** A form has at most 64 fields, so a
+page of drafts (the most one form can name) is 50. "Approve all pending"
+sends no ids at all and approves on the server, so it is not limited by the
+page. After a review the browser is sent back with what the change did in
+the query string, only to say so to the person who did it; everything else
+on the page is read from the database.
+
+**Errors in boosted requests are shown.** htmx's default is to drop a 4xx
+or 5xx response, which would leave a refused form looking as if nothing
+happened. The console's htmx configuration swaps error responses in too, so
+a refusal looks the same with and without JavaScript.
+
+**Console changes are audited as console changes.** Each form runs inside an
+audit context with `via` `console`, the viewer as the actor (the operator,
+or the signed-in person) and the route as the action, so the audit log
+tells a label given in the browser from one given through the API.
+
 ## Third-party packages
 
 Each pinned to an exact version released at least two weeks before the lock

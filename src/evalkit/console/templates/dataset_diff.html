@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% from "_pager.html" import pager %}
+{% from "_case.html" import text_block, diff_text %}
+{% set d = diff %}
+{% block title %}{{ d.name }} v{{ d.from_version }} to v{{ d.to_version }} · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="{{ project.url }}/datasets">Datasets</a> / <a href="{{ d.dataset_url }}">{{ d.name }}</a> /</p>
+<h1>{{ d.name }}: <a href="{{ d.dataset_url }}/versions/{{ d.from_version }}">v{{ d.from_version }}</a> to <a href="{{ d.dataset_url }}/versions/{{ d.to_version }}">v{{ d.to_version }}</a></h1>
+<form class="filters" method="get" action="{{ d.url }}">
+  <label>From version
+    <select name="from">{% for n in d.versions %}<option value="{{ n }}"{% if n == d.from_version %} selected{% endif %}>v{{ n }}</option>{% endfor %}</select>
+  </label>
+  <label>To version
+    <select name="to">{% for n in d.versions %}<option value="{{ n }}"{% if n == d.to_version %} selected{% endif %}>v{{ n }}</option>{% endfor %}</select>
+  </label>
+  <button type="submit">Compare versions</button>
+</form>
+<ul class="counts">
+  <li><span class="n">{{ "{:,}".format(d.added) }}</span> added</li>
+  <li><span class="n">{{ "{:,}".format(d.removed) }}</span> removed</li>
+  <li><span class="n">{{ "{:,}".format(d.changed) }}</span> changed</li>
+  <li><span class="n">{{ "{:,}".format(d.unchanged) }}</span> unchanged</li>
+</ul>
+{% if d.from_hash == d.to_hash %}<p class="notice">The two versions have the same content.</p>{% endif %}
+<nav class="tabs" aria-label="Kinds of change">
+  <ul>
+    {% for kind, n in (("changed", d.changed), ("added", d.added), ("removed", d.removed)) %}
+    <li><a href="{{ d.url }}?{{ d.query(show=kind, page=1) }}"{% if d.show == kind %} aria-current="page"{% endif %}>{{ kind|capitalize }} ({{ "{:,}".format(n) }})</a></li>
+    {% endfor %}
+  </ul>
+</nav>
+{% if d.show == "changed" %}
+{% for c in d.changed_cases %}
+<section class="case-change">
+  <h2><code>{{ c.id }}</code></h2>
+  {% for f in c.fields %}
+  <div class="field-change">
+    <h3><code>{{ f.path }}</code> <span class="muted">{{ f.kind }}</span></h3>
+    {% if f.diff is not none %}
+      {% if f.diff.truncated %}<p class="muted">Only the first {{ "{:,}".format(diff_limit) }} characters of each are compared.</p>{% endif %}
+      {{ diff_text(f.diff) }}
+    {% else %}
+    <div class="blocks">
+      {% if f.kind != "added" %}{{ text_block("Before", f.before.text, f.before.cut) }}{% endif %}
+      {% if f.kind != "removed" %}{{ text_block("After", f.after.text, f.after.cut) }}{% endif %}
+    </div>
+    {% endif %}
+  </div>
+  {% endfor %}
+</section>
+{% else %}
+<p class="notice">No case changed.</p>
+{% endfor %}
+{% else %}
+{% for c in d.cases %}
+<details class="case">
+  <summary><code>{{ c.id }}</code>{% if c.split %} <span class="muted">{{ c.split }}</span>{% endif %}{% for t in c.tags %} <span class="tag">{{ t }}</span>{% endfor %}</summary>
+  <div class="blocks">
+    {{ text_block("Input", c.input.text, c.input.cut) }}
+    {{ text_block("Expected", c.expected.text, c.expected.cut) }}
+    {% if c.metadata.text %}{{ text_block("Metadata", c.metadata.text, c.metadata.cut) }}{% endif %}
+  </div>
+</details>
+{% else %}
+<p class="notice">No case was {{ d.show }}.</p>
+{% endfor %}
+{% endif %}
+{{ pager(d.url ~ "?", d.page, d.pages, "Pages of " ~ d.show ~ " cases", d.query(page=none) ~ "&") }}
+{% endblock %}

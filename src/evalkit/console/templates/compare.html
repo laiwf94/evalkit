@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_charts.html" import interval, axis %}
-{% from "_case.html" import text_block %}
+{% from "_case.html" import text_block, diff_text %}
 {% block title %}Compare · {{ project.name or project.slug }}{% endblock %}
 {% macro run_options(selected) %}
 <option value="">choose a run</option>
@@ -137,7 +137,7 @@
   <div class="block">
     <h4>Output, baseline to candidate</h4>
     {% if c.diff.identical %}<p class="muted">The outputs are the same.</p>{% else %}<p class="muted">{{ "{:,}".format(c.diff.removed) }} characters removed, {{ "{:,}".format(c.diff.added) }} added.{% if c.diff.truncated %} Only the first {{ "{:,}".format(diff_limit) }} characters of each are compared.{% endif %}</p>{% endif %}
-    <pre class="diff">{% for seg in c.diff.segments %}{% if seg.op == "del" %}<del>{{ seg.text }}</del>{% elif seg.op == "ins" %}<ins>{{ seg.text }}</ins>{% elif seg.op == "skip" %}<span class="skip">[{{ seg.text }}]</span>{% else %}{{ seg.text }}{% endif %}{% endfor %}</pre>
+    {{ diff_text(c.diff) }}
   </div>
   <div class="blocks">
     {{ text_block("Input", c.input, c.input_cut) }}
