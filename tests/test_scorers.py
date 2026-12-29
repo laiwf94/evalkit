@@ -208,6 +208,11 @@ def test_numeric_match() -> None:
         assert run(whole, case(1000), text)[1] == "no number in output", text
     for text in ("1_000", "1,2,3", "1234,5", "١٢٣"):
         assert run(NumericMatch("n"), case(text), "7")[0] is None, text
+    for text, extract in (("٣ items, answer 42", "first"), ("answer 42, ٣ items", "last")):
+        assert run(NumericMatch("n", extract=extract), case(42), text)[0] == 1.0, text
+    assert (
+        run(NumericMatch("n", extract="first"), case(4), "\uff14\uff12")[1] == "no number in output"
+    )
     assert run(whole, case(1000), " 1,000 ")[0] == 1.0
     assert run(whole, case(2000), "2e3")[0] == 1.0
     assert run(whole, case(-3), "-3")[0] == 1.0

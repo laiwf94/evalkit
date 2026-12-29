@@ -26,8 +26,11 @@ _PUNCT = str.maketrans("", "", string.punctuation)
 # A sign belongs to a number only when it starts one: "x=-5" is negative, but the
 # hyphen in "pages 2-3" or "2024-05-06" and the plus in "5+3" are not signs.
 _SIGN = r"(?:(?<![\w.])[-+])?"
+# Digits are ASCII only, because _to_float refuses other scripts: a token found here
+# must be one it can read, or "٣ items, answer 42" would stop at the first.
 _NUMBER = re.compile(
-    rf"{_SIGN}(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?|{_SIGN}\.\d+"
+    rf"{_SIGN}(?:[0-9]{{1,3}}(?:,[0-9]{{3}})+|[0-9]+)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?"
+    rf"|{_SIGN}\.[0-9]+"
 )
 # Models write a negative number with U+2212 as often as with a hyphen.
 _MINUS_SIGN = "\N{MINUS SIGN}"
