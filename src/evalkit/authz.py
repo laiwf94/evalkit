@@ -209,6 +209,9 @@ SIGN_IN: Final = frozenset(
 # its path, and needs a permission in it, like the API route it mirrors.
 CONSOLE_ROUTES: Final[Mapping[tuple[str, str], Permission]] = {
     ("GET", "/console/p/{project}"): P.PROJECT_READ,
+    ("GET", "/console/p/{project}/runs"): P.RUNS_READ,
+    ("GET", "/console/p/{project}/runs/{run_id}"): P.RUNS_READ,
+    ("GET", "/console/p/{project}/compare"): P.RUNS_READ,
 }
 # Console pages that need a signed-in caller but no project: the list of the
 # caller's own projects.

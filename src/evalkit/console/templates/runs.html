@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Runs · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<h1>Runs</h1>
+<form class="filters" method="get" action="{{ project.url }}/runs" role="search">
+  <label>Label contains <input type="search" name="label" value="{{ label }}" maxlength="128"></label>
+  <label>Status
+    <select name="status">
+      <option value="">any</option>
+      {% for s in listing.statuses %}<option value="{{ s }}"{% if s == status %} selected{% endif %}>{{ s }}</option>{% endfor %}
+    </select>
+  </label>
+  <button type="submit">Filter</button>
+  {% if label or status %}<a href="{{ project.url }}/runs">Clear</a>{% endif %}
+</form>
+{% if listing.runs %}
+<div class="table-wrap">
+<table>
+  <caption class="muted">Newest first. Open a run for its metrics and cases, or <a href="{{ compare_url }}">compare two runs</a>.</caption>
+  <thead><tr>
+    <th scope="col">Run</th><th scope="col">Label</th><th scope="col">Status</th>
+    <th scope="col">Dataset</th><th scope="col">Target</th><th scope="col" class="num">Cases</th>
+    <th scope="col">Created</th><th scope="col">Finished</th>
+  </tr></thead>
+  <tbody>
+  {% for r in listing.runs %}
+    <tr>
+      <td><a href="{{ r.url }}"><code>{{ r.id }}</code></a></td>
+      <td>{{ r.label }}</td>
+      <td><span class="status status-{{ r.status }}">{{ r.status }}</span></td>
+      <td>{{ r.dataset }} <span class="muted">v{{ r.dataset_version }}</span></td>
+      <td>{{ r.target }}</td>
+      <td class="num">{{ r.cases_total if r.cases_total is not none else "" }}</td>
+      <td>{{ r.created }}</td>
+      <td>{{ r.finished }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% set query = {"label": label, "status": status} %}
+{% if listing.page > 1 or listing.has_more %}
+<nav class="pager" aria-label="Pages of runs">
+  {% if listing.page > 1 %}<a href="{{ project.url }}/runs?{{ query|urlencode }}&amp;page={{ listing.page - 1 }}" rel="prev">Newer</a>{% endif %}
+  <span>Page {{ listing.page }}</span>
+  {% if listing.has_more %}<a href="{{ project.url }}/runs?{{ query|urlencode }}&amp;page={{ listing.page + 1 }}" rel="next">Older</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+<p class="notice">{% if label or status or listing.page > 1 %}No run matches.{% else %}This project has no runs yet. Start one with <code>evalkit run</code> or <code>POST /v1/runs</code>.{% endif %}</p>
+{% endif %}
+{% endblock %}

@@ -3694,6 +3694,38 @@ session is redirected to `/auth/login` with the page as `next`; an htmx
 request instead gets `HX-Redirect`, since it cannot follow a redirect to the
 identity provider.
 
+**Run and comparison pages.** The pages call the same functions as the CLI
+and the API (`summarize`, `compare_runs`), so the browser never shows a
+verdict the gate would not give. The changed cases of a comparison are found
+from the compact score arrays the comparison already pairs (one float64 per
+case per metric), not from the result rows: ranking 100,000 cases is a
+numpy sort, and only the 25 cases on the page are read in full. A case's
+score there is its mean over samples, as in the comparison; the diff is of
+the first sample. Across two dataset versions only the unchanged cases are
+listed, because only they are compared. A run's "below full marks" filter
+has to read scores, which are JSON, so it is one streamed pass over the
+run's (case, status, scores) keeping only the keys on the page.
+
+**Charts are SVG from the server.** Each interval is a small SVG in its own
+table row, on a scale shared by the whole table, with the axis in the column
+header. A single chart for all metrics would shrink its text to nothing at
+phone width; a chart per row keeps the numbers in readable table cells next
+to it, and the table scrolls sideways if it must. Each SVG has `role="img"`
+and a label with the same numbers, so a screen reader loses nothing.
+Colours are CSS classes (the policy allows no inline style), and the
+difference scale is the smallest of ±5, 10, 20, 25, 50 or 100 points that
+holds every interval and the minimum effect, so small changes are not drawn
+as specks.
+
+**Diffs are bounded.** `difflib` is quadratic at worst, so outputs are
+compared in two passes, lines and then words inside a changed block, after
+taking off the common start and end exactly. Lines repeated through a long
+text are junk to the line pass; a changed block of more than 800 words a
+side is shown as removed and added text; each side is cut at 16,000
+characters. The worst inputs we found (16,000 blank lines, a five-word
+vocabulary) take under 70 ms. Long unchanged stretches are shortened to
+their ends.
+
 ## Third-party packages
 
 Each pinned to an exact version released at least two weeks before the lock

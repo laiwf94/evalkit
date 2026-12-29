@@ -554,6 +554,9 @@ def test_console_routes_are_in_the_permission_tables(sessions: sessionmaker[Sess
     assert declared == {
         ("GET", "/console"),
         ("GET", "/console/p/{project}"),
+        ("GET", "/console/p/{project}/runs"),
+        ("GET", "/console/p/{project}/runs/{run_id}"),
+        ("GET", "/console/p/{project}/compare"),
         ("GET", "/console/static/{name}"),
     }
     signed = settings.model_copy(update={"oidc": config()})
@@ -630,7 +633,19 @@ def test_the_policy_allows_nothing_inline_or_foreign() -> None:
 def test_every_template_escapes_and_renders_only_known_names() -> None:
     assert console.env.autoescape is True
     names = sorted(p.name for p in console.TEMPLATES.iterdir())
-    assert names == ["base.html", "error.html", "home.html", "project.html", "signed_out.html"]
+    assert names == [
+        "_case.html",
+        "_charts.html",
+        "_pager.html",
+        "base.html",
+        "compare.html",
+        "error.html",
+        "home.html",
+        "project.html",
+        "run.html",
+        "runs.html",
+        "signed_out.html",
+    ]
     for name in names:
         source = (console.TEMPLATES / name).read_text()
         assert "|safe" not in source.replace(" ", "")

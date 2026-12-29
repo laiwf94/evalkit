@@ -1,0 +1,21 @@
+{# Interval charts drawn on the server (evalkit.console.charts). Colours come
+   from classes in console.css: the policy allows no inline style. #}
+{% macro interval(bar) %}
+<svg class="interval tone-{{ bar.tone }}" viewBox="0 0 {{ charts.WIDTH }} {{ charts.HEIGHT }}" width="{{ charts.WIDTH }}" height="{{ charts.HEIGHT }}" role="img" aria-label="{{ bar.label }}" focusable="false">
+  {% if bar.band %}<rect class="band" x="{{ bar.band[0] }}" y="2" width="{{ bar.band[1] - bar.band[0] }}" height="{{ charts.HEIGHT - 4 }}"/>{% endif %}
+  <line class="track" x1="{{ charts.PAD }}" x2="{{ charts.WIDTH - charts.PAD }}" y1="{{ charts.HEIGHT / 2 }}" y2="{{ charts.HEIGHT / 2 }}"/>
+  {% if bar.zero is not none %}<line class="zero" x1="{{ bar.zero }}" x2="{{ bar.zero }}" y1="1" y2="{{ charts.HEIGHT - 1 }}"/>{% endif %}
+  <line class="ci" x1="{{ bar.x_low }}" x2="{{ bar.x_high }}" y1="{{ charts.HEIGHT / 2 }}" y2="{{ charts.HEIGHT / 2 }}"/>
+  <line class="cap" x1="{{ bar.x_low }}" x2="{{ bar.x_low }}" y1="6" y2="{{ charts.HEIGHT - 6 }}"/>
+  <line class="cap" x1="{{ bar.x_high }}" x2="{{ bar.x_high }}" y1="6" y2="{{ charts.HEIGHT - 6 }}"/>
+  <circle class="point" cx="{{ bar.x }}" cy="{{ charts.HEIGHT / 2 }}" r="4"/>
+</svg>
+{% endmacro %}
+
+{% macro axis(ax, label) %}
+<svg class="axis" viewBox="0 0 {{ charts.WIDTH }} {{ charts.AXIS_HEIGHT }}" width="{{ charts.WIDTH }}" height="{{ charts.AXIS_HEIGHT }}" role="img" aria-label="{{ label }}" focusable="false">
+  {% for tick in ax.ticks %}
+  <text x="{{ tick.x }}" y="{{ charts.AXIS_HEIGHT - 4 }}" text-anchor="{% if loop.first %}start{% elif loop.last %}end{% else %}middle{% endif %}">{{ tick.text }}</text>
+  {% endfor %}
+</svg>
+{% endmacro %}

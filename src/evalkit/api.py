@@ -107,6 +107,7 @@ from evalkit.annotation import (
 )
 from evalkit.authz import Permission, Role, allows, check_routes, permission_for
 from evalkit.config import ConfigError, GateRules, Settings
+from evalkit.console import routes as console_routes
 from evalkit.dataset_edits import (
     DatasetEdit,
     VersionInfo,
@@ -1999,7 +2000,7 @@ def create_app(
         _add_auth_routes(app)
     app.add_api_route("/metrics", prometheus, methods=["GET"], dependencies=[Depends(authorize)])
     app.include_router(router)
-    console.install(app, sign_in=sign_in_client is not None)
+    console_routes.install(app, sign_in=sign_in_client is not None)
     check_routes(_declared_routes(app))
     return app
 

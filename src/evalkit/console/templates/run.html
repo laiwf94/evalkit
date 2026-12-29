@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% from "_charts.html" import interval, axis %}
+{% from "_pager.html" import pager %}
+{% from "_case.html" import text_block %}
+{% set s = run.summary %}
+{% block title %}Run {{ s.run_id }} · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="{{ project.url }}/runs">Runs</a> /</p>
+<h1>Run <code>{{ s.run_id }}</code>{% if s.label %} · {{ s.label }}{% endif %}</h1>
+{% if s.error %}<p class="notice error" role="alert">{{ s.error }}</p>{% endif %}
+<dl class="facts">
+  <dt>Status</dt><dd><span class="status status-{{ s.status }}">{{ s.status }}</span></dd>
+  <dt>Dataset</dt><dd>{{ s.dataset }} <span class="muted">v{{ s.dataset_version }}</span></dd>
+  <dt>Target</dt><dd>{{ s.target_type }} <span class="muted">· <code>{{ s.target_hash[:12] }}</code></span></dd>
+  {% if s.prompt %}<dt>Prompt</dt><dd>{{ s.prompt.get("name", "") }} <span class="muted">v{{ s.prompt.get("version", "") }}</span></dd>{% endif %}
+  {% if s.variant %}<dt>Matrix variant</dt><dd>{{ s.variant }}</dd>{% endif %}
+  <dt>Cases</dt><dd>{{ s.completed }} of {{ s.cases_total * s.samples }} results{% if s.samples > 1 %} ({{ s.cases_total }} cases × {{ s.samples }} samples){% endif %} · {{ s.ok }} ok · {{ s.errors }} errors · {{ s.cached }} cached</dd>
+  <dt>Cost</dt><dd>${{ "%.4f"|format(s.cost_usd) }}{% if s.judge_cost_usd %} <span class="muted">+ ${{ "%.4f"|format(s.judge_cost_usd) }} judging</span>{% endif %}</dd>
+  <dt>Tokens</dt><dd>{{ "{:,}".format(s.input_tokens) }} in · {{ "{:,}".format(s.output_tokens) }} out</dd>
+  <dt>Latency</dt><dd>{% if s.latency_p50_ms is not none %}p50 {{ "%.0f"|format(s.latency_p50_ms) }} ms · p95 {{ "%.0f"|format(s.latency_p95_ms or 0) }} ms{% else %}<span class="muted">none yet</span>{% endif %}</dd>
+  <dt>Created</dt><dd>{{ run.created }}</dd>
+  {% if run.finished %}<dt>Finished</dt><dd>{{ run.finished }}</dd>{% endif %}
+</dl>
+
+<h2 id="metrics">Metrics</h2>
+{% if run.metrics %}
+<div class="table-wrap">
+<table class="metrics">
+  <caption class="muted">Means with 95% intervals. A failed target call scores 0; a case the scorer could not judge is left out.</caption>
+  <thead><tr>
+    <th scope="col">Metric</th><th scope="col" class="num">Mean</th><th scope="col">Interval</th>
+    <th scope="col" class="chart">{{ axis(run.axis, "Scale from 0% to 100%") }}</th>
+    <th scope="col" class="num">Scored</th><th scope="col" class="num">Unscorable</th>
+  </tr></thead>
+  <tbody>
+  {% for m in run.metrics %}
+    <tr>
+      <th scope="row">{{ m.name }}{% if not m.gate %} <span class="muted">(not gated)</span>{% endif %}</th>
+      <td class="num">{{ m.mean }}</td>
+      <td>{{ m.interval }}</td>
+      <td class="chart">{% if m.bar %}{{ interval(m.bar) }}{% endif %}</td>
+      <td class="num">{{ m.n }}</td>
+      <td class="num">{{ m.unscorable }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="muted">This run has no metrics.</p>
+{% endif %}
+
+{% if run.others %}
+<form class="filters" method="get" action="{{ compare_url }}">
+  <input type="hidden" name="candidate" value="{{ s.run_id }}">
+  <label>Compare with baseline
+    <select name="baseline">
+      {% for r in run.others %}<option value="{{ r.id }}">{{ r.id }}{% if r.label %} · {{ r.label }}{% endif %} ({{ r.dataset }} v{{ r.dataset_version }})</option>{% endfor %}
+    </select>
+  </label>
+  <button type="submit">Compare</button>
+</form>
+{% endif %}
+
+<h2 id="cases">Cases</h2>
+<nav class="tabs" aria-label="Which cases">
+  <ul>
+  {% for key, title in [("all", "All"), ("imperfect", "Below full marks"), ("errors", "Errors")] %}
+    <li><a href="{{ run.url }}?show={{ key }}#cases"{% if run.filter == key %} aria-current="true"{% endif %}>{{ title }}</a></li>
+  {% endfor %}
+  </ul>
+</nav>
+<p class="muted">{{ run.cases.total }} {{ "result" if run.cases.total == 1 else "results" }}.</p>
+{% for c in run.cases.cases %}
+<details class="case">
+  <summary>
+    <code>{{ c.case_id }}</code>{% if s.samples > 1 %} <span class="muted">sample {{ c.sample }}</span>{% endif %}
+    {% if c.status != "ok" %}<span class="status status-error">{{ c.status }}</span>{% endif %}
+    {% for sc in c.scores %}<span class="score{% if sc.low %} low{% endif %}">{{ sc.name }} {{ sc.value or "–" }}</span>{% endfor %}
+  </summary>
+  {% if c.error %}<p class="notice error">{{ c.error }}</p>{% endif %}
+  <div class="blocks">
+    {{ text_block("Input", c.input, c.input_cut) }}
+    {{ text_block("Expected", c.expected, c.expected_cut) }}
+    {{ text_block("Output", c.output, c.output_cut) }}
+  </div>
+  <table class="compact">
+    <caption class="muted">{{ "%.0f"|format(c.latency_ms) }} ms · ${{ "%.4f"|format(c.cost_usd) }}{% if c.cached %} · from the cache{% endif %}</caption>
+    <thead><tr><th scope="col">Metric</th><th scope="col" class="num">Score</th><th scope="col">Detail</th></tr></thead>
+    <tbody>
+    {% for sc in c.scores %}<tr><th scope="row">{{ sc.name }}</th><td class="num">{{ sc.value or "unscorable" }}</td><td>{{ sc.detail }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</details>
+{% endfor %}
+{{ pager(run.url ~ "?show=" ~ run.filter ~ "&", run.cases.page, run.cases.pages, "Pages of cases") }}
+{% endblock %}

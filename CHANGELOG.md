@@ -796,3 +796,12 @@ teams from week 9 (#30), and the web console from week 10 (#31, in progress).
   revokes the session and is audited. Console pages have their permissions
   in `authz.CONSOLE_ROUTES`, checked against the app at start-up like the
   API's.
+- **Runs and comparisons in the console** (`console/runs.py`): a runs list
+  filtered by label and status; a run's page with its metrics, their 95%
+  intervals as server-side SVG charts (`console/charts.py`) and its cases,
+  filtered to those below full marks or errors; and a comparison page with
+  the gate's verdict per metric and per slice, difference intervals drawn
+  against zero, and the cases that moved, biggest drop first, each with a
+  word diff of the two outputs (`console/diffs.py`, bounded so a huge or
+  repetitive output cannot slow a page). All three need `runs:read`, as the
+  API does, and work without JavaScript and at phone width.

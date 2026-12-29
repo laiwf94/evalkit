@@ -10,7 +10,7 @@
 <h2>What it holds</h2>
 <ul class="counts">
   <li><span class="n">{{ counts.datasets }}</span> datasets <span class="muted">({{ counts.dataset_versions }} versions)</span></li>
-  <li><span class="n">{{ counts.runs }}</span> runs <span class="muted">({{ counts.active_runs }} active)</span></li>
+  <li><a href="{{ project.url }}/runs"><span class="n">{{ counts.runs }}</span> runs</a> <span class="muted">({{ counts.active_runs }} active)</span></li>
   <li><span class="n">{{ counts.prompts }}</span> prompts</li>
   <li><span class="n">{{ counts.queues }}</span> annotation queues</li>
   <li><span class="n">{{ counts.traces }}</span> traces</li>

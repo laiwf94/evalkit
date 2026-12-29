@@ -174,3 +174,138 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 .htmx-indicator { opacity: 0; }
 .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; }
+
+/* Runs, run detail and comparisons. */
+
+.crumbs { margin: 0; color: var(--muted); }
+
+form.filters, form.compare-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: end;
+  margin: 0.5rem 0 1rem;
+}
+
+form.filters label, form.compare-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+form.compare-form p { flex-basis: 100%; margin: 0; font-size: 0.9rem; }
+
+input, select {
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.25rem 0.4rem;
+  max-width: 100%;
+}
+
+form.compare-form select { max-width: min(26rem, 100%); }
+
+nav.pager, nav.tabs ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+  margin: 1rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+nav.tabs a[aria-current] { font-weight: 700; color: var(--fg); }
+
+.status { font-variant-caps: all-small-caps; letter-spacing: 0.02em; }
+.status-completed { color: var(--good); }
+.status-failed, .status-error, .status-cancelled, .status-lease_lost { color: var(--bad); }
+
+table.metrics th[scope="row"] { font-weight: 600; white-space: nowrap; }
+th.chart, td.chart { padding-right: 0.75rem; }
+td.chart svg, th.chart svg { display: block; }
+
+svg.interval .track { stroke: var(--line); stroke-width: 1; }
+svg.interval .zero { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 2; }
+svg.interval .band { fill: var(--panel); stroke: var(--line); stroke-width: 0.5; }
+svg.interval .ci, svg.interval .cap { stroke: var(--accent); stroke-width: 2; }
+svg.interval .point { fill: var(--accent); }
+svg.interval.tone-worse .ci, svg.interval.tone-worse .cap { stroke: var(--bad); }
+svg.interval.tone-worse .point { fill: var(--bad); }
+svg.interval.tone-better .ci, svg.interval.tone-better .cap { stroke: var(--good); }
+svg.interval.tone-better .point { fill: var(--good); }
+svg.interval.tone-same .ci, svg.interval.tone-same .cap { stroke: var(--muted); }
+svg.interval.tone-same .point { fill: var(--muted); }
+svg.axis text { fill: var(--muted); font-size: 11px; font-family: inherit; }
+
+.verdict { font-weight: 600; }
+.verdict.tone-worse, .score.tone-worse { color: var(--bad); }
+.verdict.tone-better, .score.tone-better { color: var(--good); }
+
+details.case {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin: 0.5rem 0;
+  padding: 0.25rem 0.75rem;
+}
+
+details.case > summary {
+  cursor: pointer;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  align-items: baseline;
+  padding: 0.25rem 0;
+}
+
+details.case > summary code { overflow-wrap: anywhere; }
+
+.score { font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.score.low { color: var(--bad); }
+
+.blocks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 0.75rem;
+}
+
+.block h4 { margin: 0.75rem 0 0.25rem; font-size: 0.95rem; }
+
+pre {
+  margin: 0;
+  padding: 0.5rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 24rem;
+  overflow: auto;
+  font-size: 0.875rem;
+}
+
+pre.diff del {
+  background: color-mix(in srgb, var(--bad) 18%, transparent);
+  color: var(--fg);
+  text-decoration: line-through;
+}
+
+pre.diff ins {
+  background: color-mix(in srgb, var(--good) 18%, transparent);
+  color: var(--fg);
+  text-decoration: none;
+  outline: 1px solid color-mix(in srgb, var(--good) 40%, transparent);
+}
+
+pre.diff .skip { color: var(--muted); font-style: italic; }
+
+table.compact { margin: 0.75rem 0; font-size: 0.9rem; }
+
+/* Long ids and run names wrap rather than widen the page at phone width. */
+h1 code, .notice code, dl.facts dd { overflow-wrap: anywhere; }
+form.filters label, form.compare-form label { min-width: 0; max-width: 100%; }
+form.filters select, form.compare-form select { width: 100%; max-width: min(26rem, 100%); }

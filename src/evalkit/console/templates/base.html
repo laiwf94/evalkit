@@ -16,6 +16,8 @@
   <nav aria-label="{{ project.slug }}">
     <ul>
       <li><a href="{{ project.url }}"{% if page == "overview" %} aria-current="page"{% endif %}>{{ project.name or project.slug }}</a></li>
+      <li><a href="{{ project.url }}/runs"{% if page == "runs" %} aria-current="page"{% endif %}>Runs</a></li>
+      <li><a href="{{ project.url }}/compare"{% if page == "compare" %} aria-current="page"{% endif %}>Compare</a></li>
     </ul>
   </nav>
   {% endif %}

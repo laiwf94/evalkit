@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 from urllib.parse import parse_qs, urlencode
 
-from fastapi import FastAPI, Request, Response
+from fastapi import Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from sqlalchemy import distinct, func, select
@@ -50,6 +50,7 @@ from evalkit.authz import (
     Role,
     console_permission_for,
 )
+from evalkit.console import charts, diffs
 from evalkit.console.assets import FILES, HTMX_FILE, Asset
 from evalkit.console.security import (
     CSRF_COOKIE,
@@ -121,6 +122,8 @@ env = Environment(
 env.globals["assets"] = FILES
 env.globals["htmx"] = FILES[HTMX_FILE]
 env.globals["htmx_config"] = HTMX_CONFIG
+env.globals["charts"] = charts
+env.globals["diff_limit"] = diffs.MAX_CHARS
 
 
 @dataclass(frozen=True)
@@ -526,19 +529,6 @@ async def static_file(request: Request, name: str) -> Response:
     return harden(Response(asset.body, media_type=asset.content_type, headers=headers))
 
 
-def install(app: FastAPI, *, sign_in: bool) -> None:
-    """Add the console's routes to ``app``; sign-out only with sign-in."""
-    app.add_api_route(PREFIX, home, methods=["GET"], include_in_schema=False)
-    app.add_api_route(
-        PREFIX + "/p/{project}", project_page, methods=["GET"], include_in_schema=False
-    )
-    app.add_api_route(
-        PREFIX + "/static/{name}", static_file, methods=["GET"], include_in_schema=False
-    )
-    if sign_in:
-        app.add_api_route(PREFIX + "/sign-out", sign_out, methods=["POST"], include_in_schema=False)
-
-
 __all__ = [
     "HTMX_CONFIG",
     "PREFIX",
@@ -547,7 +537,6 @@ __all__ = [
     "Viewer",
     "error_page",
     "harden",
-    "install",
     "overview",
     "render",
     "viewer_of",

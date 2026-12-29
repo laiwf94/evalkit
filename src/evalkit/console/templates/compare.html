@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% from "_charts.html" import interval, axis %}
+{% from "_case.html" import text_block %}
+{% block title %}Compare · {{ project.name or project.slug }}{% endblock %}
+{% macro run_options(selected) %}
+<option value="">choose a run</option>
+{% for r in runs %}<option value="{{ r.id }}"{% if r.id == selected %} selected{% endif %}>{{ r.id }}{% if r.label %} · {{ r.label }}{% endif %} ({{ r.dataset }} v{{ r.dataset_version }}{% if r.status != "completed" %}, {{ r.status }}{% endif %})</option>{% endfor %}
+{% endmacro %}
+{% block main %}
+<h1>Compare runs</h1>
+<form class="compare-form" method="get" action="{{ project.url }}/compare">
+  <label>Baseline <select name="baseline" required>{{ run_options(form.baseline) }}</select></label>
+  <label>Candidate <select name="candidate" required>{{ run_options(form.candidate) }}</select></label>
+  <label>Slice by <input name="by" value="{{ form.by }}" maxlength="160" placeholder="tag, split or metadata.KEY" aria-describedby="by-help"></label>
+  <label>Alpha
+    <select name="alpha">
+      {% for a in alphas %}<option value="{{ a }}"{% if a == form.alpha %} selected{% endif %}>{{ a }}</option>{% endfor %}
+      {% if form.alpha not in alphas %}<option value="{{ form.alpha }}" selected>{{ form.alpha }}</option>{% endif %}
+    </select>
+  </label>
+  <label>Minimum effect <input name="min_effect" type="number" min="0" max="1" step="0.01" value="{{ form.min_effect }}"></label>
+  <button type="submit">Compare</button>
+  <p id="by-help" class="muted">Leave “Slice by” empty to compare the whole dataset only. The minimum effect is a fraction: 0.02 ignores changes under 2 points.</p>
+</form>
+{% if problem %}<p class="notice error" role="alert">{{ problem }}</p>{% endif %}
+{% if not view and not problem and not runs %}<p class="notice">This project has no completed run to compare yet.</p>{% endif %}
+
+{% if view %}
+{% set r = view.report %}
+<section aria-labelledby="verdict">
+<h2 id="verdict">{% if view.passed %}The gate passes{% else %}The gate fails{% endif %}</h2>
+<p class="notice{% if not view.passed %} error{% endif %}">
+  <a href="{{ view.candidate.url }}"><code>{{ view.candidate.id }}</code></a>{% if view.candidate.label %} ({{ view.candidate.label }}){% endif %}
+  against baseline <a href="{{ view.baseline.url }}"><code>{{ view.baseline.id }}</code></a>{% if view.baseline.label %} ({{ view.baseline.label }}){% endif %},
+  alpha {{ r.alpha }}{% if r.min_effect %}, ignoring changes under {{ charts.percent(r.min_effect) }}{% endif %}.
+  {% if view.failures %}It fails on: {{ view.failures|join("; ") }}.{% endif %}
+</p>
+{% if r.dataset_change %}
+{% set d = r.dataset_change %}
+<p class="muted">The runs used versions {{ d.baseline_version }} and {{ d.candidate_version }} of {{ d.dataset }}: {{ d.shared }} cases are compared; {{ d.changed }} changed, {{ d.only_baseline }} only in the baseline and {{ d.only_candidate }} only in the candidate are left out.</p>
+{% endif %}
+{% for j in r.judge_changes %}<p class="muted">The judge for {{ j.metric }} changed: {{ j.changes|join(", ") }}.</p>{% endfor %}
+</section>
+
+<h2 id="metrics">Per metric</h2>
+<div class="table-wrap">
+<table class="metrics">
+  <caption class="muted">Candidate minus baseline over paired cases, with 95% intervals; p-values are Holm-adjusted across metrics.{% if r.min_effect %} The shaded band is the minimum effect.{% endif %}</caption>
+  <thead><tr>
+    <th scope="col">Metric</th><th scope="col">Verdict</th>
+    <th scope="col" class="num">Baseline</th><th scope="col" class="num">Candidate</th>
+    <th scope="col" class="num">Change</th><th scope="col">Interval</th>
+    <th scope="col" class="chart">{{ axis(view.axis, "Scale of the change in points") }}</th>
+    <th scope="col" class="num">p (adj.)</th><th scope="col" class="num">Pairs</th><th scope="col" class="num">Detectable</th>
+  </tr></thead>
+  <tbody>
+  {% for v in view.verdicts %}
+    <tr>
+      <th scope="row">{{ v.metric }}</th>
+      <td><span class="verdict tone-{{ v.tone }}">{{ v.verdict }}</span></td>
+      <td class="num">{{ v.baseline }}</td><td class="num">{{ v.candidate }}</td>
+      <td class="num">{{ v.difference }}</td><td>{{ v.interval }}</td>
+      <td class="chart">{{ interval(v.bar) }}</td>
+      <td class="num">{{ v.p_adjusted }}</td><td class="num">{{ v.pairs }}</td><td class="num">{{ v.mde }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+{% if r.slices %}
+<h2 id="slices">Per slice, by {{ r.slices.by }}</h2>
+<p class="muted">{{ r.slices.slices|length }} slices; p-values are Holm-adjusted over all {{ r.slices.tests }} slice tests. Slices under {{ r.slices.min_size }} paired cases are not tested.{% if r.slices.unsliced %} {{ r.slices.unsliced }} compared cases are in no slice.{% endif %}</p>
+{% for m in view.metrics %}
+{% set col = loop.index0 %}
+<div class="table-wrap">
+<table class="metrics">
+  <caption>{{ m }}</caption>
+  <thead><tr>
+    <th scope="col">Slice</th><th scope="col" class="num">Cases</th><th scope="col">Verdict</th>
+    <th scope="col" class="num">Change</th><th scope="col">Interval</th>
+    <th scope="col" class="chart">{{ axis(view.axis, "Scale of the change in points") }}</th>
+    <th scope="col" class="num">p (adj.)</th>
+  </tr></thead>
+  <tbody>
+  {% for sl in view.slices %}
+  {% set v = sl.cells[col] %}
+    <tr>
+      <th scope="row">{{ sl.name }}</th>
+      <td class="num">{{ sl.cases }}</td>
+      {% if v %}
+      <td><span class="verdict tone-{{ v.tone }}">{{ v.verdict }}</span></td>
+      <td class="num">{{ v.difference }}</td><td>{{ v.interval }}</td>
+      <td class="chart">{{ interval(v.bar) }}</td>
+      <td class="num">{{ v.p_adjusted }}</td>
+      {% else %}
+      <td colspan="5" class="muted">Not tested: {{ sl.too_small.get(m, 0) }} paired cases.</td>
+      {% endif %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endfor %}
+{% endif %}
+
+{% set cs = view.cases %}
+<h2 id="cases">Cases</h2>
+<form class="filters" method="get" action="{{ project.url }}/compare#cases">
+  <input type="hidden" name="baseline" value="{{ form.baseline }}">
+  <input type="hidden" name="candidate" value="{{ form.candidate }}">
+  {% if form.by %}<input type="hidden" name="by" value="{{ form.by }}">{% endif %}
+  <input type="hidden" name="alpha" value="{{ form.alpha }}">
+  <input type="hidden" name="min_effect" value="{{ form.min_effect }}">
+  <label>Show
+    <select name="show">
+      {% for key, title in [("changed", "cases whose score moved"), ("worse", "cases that got worse"), ("all", "every compared case")] %}<option value="{{ key }}"{% if cs.show == key %} selected{% endif %}>{{ title }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Order by change in
+    <select name="sort">
+      {% for m in view.metrics %}<option value="{{ m }}"{% if m == cs.sort %} selected{% endif %}>{{ m }}</option>{% endfor %}
+    </select>
+  </label>
+  <button type="submit">Show</button>
+</form>
+<p class="muted">{{ cs.total }} of {{ cs.compared }} compared cases, biggest drop in {{ cs.sort }} first. Scores are each case's mean over samples; the diff is of the first sample's output.</p>
+{% for c in cs.cases %}
+<details class="case">
+  <summary>
+    <code>{{ c.case_id }}</code>
+    {% for d in c.deltas %}<span class="score tone-{{ d.tone }}">{{ d.metric }} {{ d.baseline or "–" }} → {{ d.candidate or "–" }}{% if d.change %} ({{ d.change }}){% endif %}</span>{% endfor %}
+  </summary>
+  {% if c.baseline_status != "ok" or c.candidate_status != "ok" %}
+  <p class="muted">Baseline {{ c.baseline_status or "has no result" }}{% if c.baseline_error %}: {{ c.baseline_error }}{% endif %} · candidate {{ c.candidate_status or "has no result" }}{% if c.candidate_error %}: {{ c.candidate_error }}{% endif %}</p>
+  {% endif %}
+  <div class="block">
+    <h4>Output, baseline to candidate</h4>
+    {% if c.diff.identical %}<p class="muted">The outputs are the same.</p>{% else %}<p class="muted">{{ "{:,}".format(c.diff.removed) }} characters removed, {{ "{:,}".format(c.diff.added) }} added.{% if c.diff.truncated %} Only the first {{ "{:,}".format(diff_limit) }} characters of each are compared.{% endif %}</p>{% endif %}
+    <pre class="diff">{% for seg in c.diff.segments %}{% if seg.op == "del" %}<del>{{ seg.text }}</del>{% elif seg.op == "ins" %}<ins>{{ seg.text }}</ins>{% elif seg.op == "skip" %}<span class="skip">[{{ seg.text }}]</span>{% else %}{{ seg.text }}{% endif %}{% endfor %}</pre>
+  </div>
+  <div class="blocks">
+    {{ text_block("Input", c.input, c.input_cut) }}
+    {{ text_block("Expected", c.expected, c.expected_cut) }}
+  </div>
+</details>
+{% endfor %}
+{% if cs.pages > 1 %}
+<nav class="pager" aria-label="Pages of cases">
+  {% if cs.page > 1 %}<a href="{{ project.url }}/compare?{{ form.query(page=cs.page - 1, sort=cs.sort) }}#cases" rel="prev">Previous</a>{% endif %}
+  <span>Page {{ cs.page }} of {{ cs.pages }}</span>
+  {% if cs.page < cs.pages %}<a href="{{ project.url }}/compare?{{ form.query(page=cs.page + 1, sort=cs.sort) }}#cases" rel="next">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% endif %}
+{% endblock %}
