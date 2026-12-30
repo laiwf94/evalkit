@@ -12,7 +12,17 @@ from typing import Any, Final
 
 from fastapi import FastAPI
 
-from evalkit.console import PREFIX, drafts, home, labels, project_page, runs, sign_out, static_file
+from evalkit.console import (
+    PREFIX,
+    drafts,
+    home,
+    labels,
+    playground,
+    project_page,
+    runs,
+    sign_out,
+    static_file,
+)
 from evalkit.console import datasets as dataset_pages
 from evalkit.console import drift as drift_pages
 from evalkit.console import traces as trace_pages
@@ -37,6 +47,10 @@ PROJECT_PAGES: Final[dict[str, Callable[..., Any]]] = {
     "/drift": drift_pages.drift_page,
     "/drift/{monitor}": drift_pages.monitor_page,
     "/promote": trace_pages.promote_page,
+    "/playground": playground.playground_page,
+    "/playground/{name}": playground.prompt_page,
+    "/playground/{name}/trials/{base}/{edit}": playground.trial_page,
+    "/playground/{name}/trials/{base}/{edit}/events": playground.events_page,
 }
 
 # Changes, as form POSTs under /console/p/{project}: each checks the CSRF token
@@ -46,6 +60,8 @@ PROJECT_FORMS: Final[dict[str, Callable[..., Any]]] = {
     "/queues/{queue}/adjudicate": labels.adjudicate_action,
     "/generations/{generation_id}/review": drafts.review_action,
     "/promote": trace_pages.promote_action,
+    "/playground/{name}": playground.try_action,
+    "/playground/{name}/trials/{base}/{edit}/promote": playground.promote_action,
 }
 
 

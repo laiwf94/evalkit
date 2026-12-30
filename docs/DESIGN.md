@@ -3830,6 +3830,58 @@ audit context with `via` `console`, the viewer as the actor (the operator,
 or the signed-in person) and the route as the action, so the audit log
 tells a label given in the browser from one given through the API.
 
+**A playground trial is two ordinary runs.** The playground could have
+called the model directly from the request, but then its outputs would be
+neither cached, budgeted, priced, redacted nor comparable, and a slow model
+would hold a request open. Instead a trial queues two runs through
+`Runner.create_run`, the same call as `POST /v1/runs`: the label's version
+pinned as `NAME@N` (so the run records the version, like any registry run)
+and the edit inline. Both copy the source run's target, scorers, dataset
+version and options, with each case run once, the dataset's order, and a
+queue priority of 100 so that someone waiting is served before bulk runs.
+The edit is created first, and cancelled if the second run cannot be
+created, so a trial is never left half queued. Because the target hash
+covers content and not references, the pinned side hits the cache entries
+of the source run, and an edit that is reverted costs nothing either.
+
+**A sample is a case filter.** Both runs must score exactly the same cases,
+and a split or tag cannot say "these 10". `CaseFilter.cases` lists case ids
+(at most 1,000, each once); it combines with `split` and `tags`, every
+reader of a run's filter (`load_cases`, `cases_total`, the sequential gate,
+`run verify`, estimates) applies it, and a run that lists a case its dataset
+version does not have is refused when created, naming the missing ids. The
+filter stores the sample, so a trial needs no table of its own: its page is
+the pair of run ids, checked to be one trial (same dataset, same listed
+cases, the base pinned to the prompt and the edit not, both labelled by the
+playground), and "edit again" reads the edit and its cases back from the
+run. Random samples use `random.Random(seed)`, so a seed gives the same
+cases again; the "below full marks" pool reads the source run's statuses and
+scores, one pass over its results.
+
+**The label cannot move under an edit.** The editor's form carries the
+version the label pointed at when the page was shown. If the label has
+moved by the time the trial starts, the trial is refused (409) with where it
+is now, and the editor keeps what was typed: the edit was made from the old
+version, and comparing it with the new one would mislead. Promotion pushes
+the edit (idempotent by content hash) and then moves the label with the
+registry's compare-and-set, expecting the version the trial's base run
+pinned, so a promotion based on a stale trial fails instead of undoing
+someone else's move.
+
+**Progress is server-sent events, and optional.** The trial page renders
+the counts and every output written so far, so it is complete without
+JavaScript (reload to update). `/events` is a `text/event-stream` that reads
+the two runs' statuses and result counts once a second and sends `progress`
+only when they change, a comment after 15 quiet seconds so proxies keep the
+connection, and `done` when both runs have finished. A stream lasts at most
+five minutes, after which the browser's `EventSource` reconnects (`retry`
+is 3 seconds), and it stops when the browser goes away, so an abandoned tab
+holds no database work. `console.js` updates the `<progress>` elements and
+their text from the events, closes the stream of a page htmx swapped away,
+and reloads the page on `done`. Server-sent events need no new
+dependency and pass the existing policy (`connect-src 'self'`); a WebSocket
+would need a second protocol through every proxy for a one-way feed.
+
 ## Third-party packages
 
 Each pinned to an exact version released at least two weeks before the lock

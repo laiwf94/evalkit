@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% from "_case.html" import text_block, diff_text %}
+{% set pr = trial.progress %}
+{% block title %}Trial of {{ trial.name }} · Playground · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="{{ project.url }}/playground">Playground</a> / <a href="{{ trial.editor_url }}">{{ trial.name }}</a> /</p>
+<h1>Trial of <code>{{ trial.name }}</code></h1>
+{% if problem %}<p class="notice error" role="alert">{{ problem }}</p>{% endif %}
+{% if outcome.any %}
+<p class="notice" role="status">{% if outcome.created %}Pushed the edit as version {{ outcome.version }}.{% else %}The edit is version {{ outcome.version }} already; nothing new was pushed.{% endif %}{% if outcome.moved %} Label <code>{{ outcome.moved }}</code> now points at it.{% endif %}</p>
+{% endif %}
+<section class="trial-progress"{% if not pr.finished %} data-events="{{ trial.events_url }}"{% endif %} aria-live="polite">
+  <h2>Progress</h2>
+  <dl class="facts">
+    {% for key, side, name in (("base", pr.base, "v" ~ trial.version ~ (" (" ~ trial.against ~ ")" if trial.against != latest else " (latest)")), ("edit", pr.edit, "Your edit")) %}
+    <dt>{{ name }}</dt>
+    <dd><progress data-side="{{ key }}" max="{{ side.total }}" value="{{ side.done }}">{{ side.done }} of {{ side.total }}</progress>
+      <span data-side-text="{{ key }}">{{ side.done }} of {{ side.total }}</span>
+      <span class="status status-{{ side.status }}" data-side-status="{{ key }}">{{ side.status }}</span>
+      <a href="{{ side.url }}">run</a></dd>
+    {% endfor %}
+  </dl>
+  {% if not pr.finished %}<p class="muted">Still running. <a href="{{ trial.url }}">Reload</a> to see the outputs written so far; with JavaScript the page reloads itself when both runs finish.</p>{% endif %}
+</section>
+<h2>Scores</h2>
+{% if trial.metrics %}
+<div class="table-wrap">
+<table class="compact">
+  <caption class="muted">Means over the cases scored in both runs so far. A sample this small shows direction; <a href="{{ trial.compare_url }}">the comparison</a> has intervals and verdicts.</caption>
+  <thead><tr><th scope="col">Metric</th><th scope="col" class="num">v{{ trial.version }}</th><th scope="col" class="num">Edit</th><th scope="col" class="num">Change</th><th scope="col" class="num">Cases</th></tr></thead>
+  <tbody>
+  {% for m in trial.metrics %}
+    <tr><th scope="row">{{ m.metric }}</th><td class="num">{{ m.base }}</td><td class="num">{{ m.edit }}</td><td class="num"><span class="score tone-{{ m.tone }}">{{ m.change }}</span></td><td class="num">{{ m.n }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+<h2>What you changed</h2>
+{% if trial.system_diff.identical and trial.template_diff.identical %}<p class="muted">Nothing: the edit is version {{ trial.version }} as it is.</p>{% else %}
+<h3>System prompt</h3>
+{% if trial.system_diff.identical %}<p class="muted">Unchanged.</p>{% else %}{{ diff_text(trial.system_diff) }}{% endif %}
+<h3>Template</h3>
+{% if trial.template_diff.identical %}<p class="muted">Unchanged.</p>{% else %}{{ diff_text(trial.template_diff) }}{% endif %}
+{% endif %}
+<p><a class="button" href="{{ trial.editor_url }}">Edit again on these cases</a></p>
+{% if can_promote %}
+<form class="promote" method="post" action="{{ trial.url.split("?")[0] }}/promote">
+  <h2>Promote</h2>
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <input type="hidden" name="against" value="{{ trial.against }}">
+  <label class="note">Note for the new version <input type="text" name="note" maxlength="{{ max_note }}"></label>
+  {% if trial.against != latest %}
+  <label class="check"><input type="checkbox" name="move" value="1"> Move label <code>{{ trial.against }}</code> to it{% if trial.label_now is not none %} (now at v{{ trial.label_now }}; the move expects v{{ trial.version }}){% endif %}</label>
+  {% endif %}
+  <p><button type="submit"{% if pr.edit.status != "completed" %} disabled{% endif %}>Push the edit as a new version</button>
+  {% if pr.edit.status != "completed" %}<span class="muted">once the edited run has completed</span>{% endif %}</p>
+</form>
+{% endif %}
+<h2>Cases</h2>
+{% for c in trial.cases %}
+<details class="case"{% if loop.first %} open{% endif %}>
+  <summary><code>{{ c.case_id }}</code>
+    {% for s in c.scores %}<span class="score tone-{{ s.tone }}">{{ s.metric }} {{ s.base or "–" }} → {{ s.edit or "–" }}</span> {% endfor %}
+    {% if not c.edit_status or not c.base_status %}<span class="muted">waiting</span>{% endif %}</summary>
+  <div class="blocks">
+    {{ text_block("Input", c.input, c.input_cut) }}
+    {{ text_block("Expected", c.expected, c.expected_cut) }}
+  </div>
+  <div class="side-by-side">
+    <div class="block">
+      <h4>v{{ trial.version }}{% if c.base_status and c.base_status != "ok" %} <span class="status status-error">{{ c.base_status }}</span>{% endif %}</h4>
+      {% if c.base_error %}<p class="muted">{{ c.base_error }}</p>{% endif %}
+      {% if c.base_status %}<pre>{{ c.base_output }}</pre>{% else %}<p class="muted">Not run yet.</p>{% endif %}
+    </div>
+    <div class="block">
+      <h4>Edit{% if c.edit_status and c.edit_status != "ok" %} <span class="status status-error">{{ c.edit_status }}</span>{% endif %}</h4>
+      {% if c.edit_error %}<p class="muted">{{ c.edit_error }}</p>{% endif %}
+      {% if c.edit_status %}<pre>{{ c.edit_output }}</pre>{% else %}<p class="muted">Not run yet.</p>{% endif %}
+    </div>
+  </div>
+  {% if c.base_status and c.edit_status %}
+  <h4>Difference</h4>
+  {% if c.diff.identical %}<p class="muted">The outputs are the same.</p>{% else %}{{ diff_text(c.diff) }}{% endif %}
+  {% endif %}
+</details>
+{% endfor %}
+{% endblock %}

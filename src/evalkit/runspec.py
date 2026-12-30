@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from evalkit.datasets import Label
 from evalkit.ratelimit import RateLimit, RetryPolicy
@@ -12,6 +12,8 @@ from evalkit.scorers import ScorerSpec
 from evalkit.targets import TargetSpec
 from evalkit.targets.specs import PROVIDER_NAME, Effort
 
+# The most case ids a filter may list (``CaseFilter.cases``).
+MAX_FILTER_CASES = 1000
 # A matrix expands into at most this many child runs: each is a full run, so a
 # typo that multiplies three long axes should fail at once, not after paying.
 MAX_MATRIX_VARIANTS = 64
@@ -26,9 +28,22 @@ class DatasetRef(_Model):
     version: int | None = Field(default=None, ge=1)
 
 
+CaseId = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^\x00-\x1f\x7f]+$")]
+
+
 class CaseFilter(_Model):
     split: Label | None = None
     tags: tuple[Label, ...] = Field(default=(), max_length=32)
+    # Only these cases, when any are listed (a sample, as the console's
+    # playground runs); each must be in the dataset.
+    cases: tuple[CaseId, ...] = Field(default=(), max_length=MAX_FILTER_CASES)
+
+    @field_validator("cases")
+    @classmethod
+    def _unique_cases(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("a case filter lists each case once")
+        return value
 
 
 class RunOptions(_Model):

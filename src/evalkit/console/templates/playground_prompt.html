@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% from "_case.html" import diff_text %}
+{% block title %}{{ ed.name }} · Playground · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="{{ project.url }}/playground">Playground</a> /</p>
+<h1>Prompt <code>{{ ed.name }}</code></h1>
+{% if ed.description %}<p class="prose">{{ ed.description }}</p>{% endif %}
+{% if problem %}<p class="notice error" role="alert">{{ problem }}</p>{% endif %}
+<form class="filters" method="get" action="{{ ed.url }}">
+  <label>Compare against
+    <select name="against">
+      {% for label, v in ed.labels.items() %}<option value="{{ label }}"{% if ed.against == label %} selected{% endif %}>{{ label }} (v{{ v }})</option>{% endfor %}
+      <option value="latest"{% if ed.against == "latest" %} selected{% endif %}>latest (v{{ ed.latest }})</option>
+    </select>
+  </label>
+  {% if ed.sources %}
+  <label>Settings from run
+    <select name="source">
+      {% for s in ed.sources %}<option value="{{ s.id }}"{% if ed.source and ed.source.id == s.id %} selected{% endif %}>{{ s.label or s.id[:12] }} · v{{ s.version }} · {{ s.dataset }} v{{ s.dataset_version }} · {{ s.target }} · {{ s.created }}</option>{% endfor %}
+    </select>
+  </label>
+  {% endif %}
+  <button type="submit">Show</button>
+</form>
+{% if not ed.source %}
+<p class="notice">No run has used <code>{{ ed.name }}</code> yet, so there is no model, dataset or scorer to try an edit with. Run it once with <code>prompt = "{{ ed.name }}@{{ ed.against }}"</code> in a prompt target, and come back.</p>
+{% else %}
+{% set s = ed.source %}
+<dl class="facts">
+  <dt>Against</dt><dd>{% if ed.against == "latest" %}the latest version{% else %}label <code>{{ ed.against }}</code>{% endif %}, now version {{ ed.version }}</dd>
+  <dt>Settings from</dt><dd><a href="{{ s.url }}">{{ s.label or s.id }}</a> <span class="status status-{{ s.status }}">{{ s.status }}</span>: {{ s.target }}, dataset {{ s.dataset }} v{{ s.dataset_version }}{% if s.cases_total is not none %}, {{ "{:,}".format(s.cases_total) }} cases{% endif %}</dd>
+</dl>
+{% if can_run %}
+<form class="playground" method="post" action="{{ ed.url }}">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <input type="hidden" name="against" value="{{ ed.against }}">
+  <input type="hidden" name="version" value="{{ ed.version }}">
+  <input type="hidden" name="source" value="{{ s.id }}">
+  <label class="note" for="system">System prompt</label>
+  <textarea id="system" name="system" rows="6" maxlength="{{ max_text }}" spellcheck="false">{{ ed.system }}</textarea>
+  <label class="note" for="template">Template <span class="muted">(<code>{% raw %}{{ field }}{% endraw %}</code> takes a field of the case's input)</span></label>
+  <textarea id="template" name="template" rows="10" maxlength="{{ max_text }}" required spellcheck="false">{{ ed.template }}</textarea>
+  <fieldset>
+    <legend>Sample</legend>
+    <div class="choices">
+      <label><input type="radio" name="sample" value="random"{% if ed.sample == "random" %} checked{% endif %}> Random cases from the run</label>
+      <label><input type="radio" name="sample" value="imperfect"{% if ed.sample == "imperfect" %} checked{% endif %}> Cases the run scored below full marks</label>
+      <label><input type="radio" name="sample" value="listed"{% if ed.sample == "listed" %} checked{% endif %}> These cases</label>
+    </div>
+    <div class="choices">
+      <label>Cases <input type="number" name="size" min="1" max="{{ max_sample }}" value="{{ ed.size }}"></label>
+      <label>Seed <input type="number" name="seed" min="0" max="2147483647" value="{{ ed.seed }}"></label>
+    </div>
+    <label class="note" for="cases">Case ids, one a line <span class="muted">(for "These cases"; at most {{ max_sample }})</span></label>
+    <textarea id="cases" name="cases" rows="3" spellcheck="false">{{ ed.cases }}</textarea>
+  </fieldset>
+  <p><button type="submit">Run the edit next to v{{ ed.version }}</button></p>
+  <p class="muted">Starts two runs of the sample, each case once: version {{ ed.version }} as it is, and your edit. Calls already made with the same prompt come from the cache.</p>
+</form>
+{% else %}
+<p class="notice">Your role, {{ project.role }}, cannot start runs, so the playground is read-only for you.</p>
+<h2>Version {{ ed.version }}</h2>
+<pre>{{ ed.system }}</pre>
+<pre>{{ ed.template }}</pre>
+{% endif %}
+{% endif %}
+{% endblock %}

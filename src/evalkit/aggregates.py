@@ -312,10 +312,11 @@ def cases_total(session: Session, run: Run) -> int:
         dataset = session.get_one(Dataset, run.dataset_id)
         split = run.case_filter.get("split")
         tags = run.case_filter.get("tags") or ()
+        ids = run.case_filter.get("cases") or ()
         run.cases_total = (
             dataset.case_count
-            if not (split or tags)
-            else len(load_cases(session, dataset, split, tags))
+            if not (split or tags or ids)
+            else len(load_cases(session, dataset, split, tags, ids))
         )
         session.execute(
             update(Run)
@@ -676,7 +677,11 @@ def check(session: Session, run: Run) -> tuple[int, bool, list[str]]:
         dataset = session.get_one(Dataset, run.dataset_id)
         selected = len(
             load_cases(
-                session, dataset, run.case_filter.get("split"), run.case_filter.get("tags") or ()
+                session,
+                dataset,
+                run.case_filter.get("split"),
+                run.case_filter.get("tags") or (),
+                run.case_filter.get("cases") or (),
             )
         )
         if selected != run.cases_total:

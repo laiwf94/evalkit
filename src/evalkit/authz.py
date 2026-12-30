@@ -237,6 +237,18 @@ CONSOLE_ROUTES: Final[Mapping[tuple[str, str], Permission]] = {
     # dry_run: the preview is the reviewer's first look at the drafts.
     ("GET", "/console/p/{project}/promote"): P.GENERATIONS_REVIEW,
     ("POST", "/console/p/{project}/promote"): P.GENERATIONS_REVIEW,
+    # The playground: reading prompts and the runs of a trial, starting a
+    # trial (two runs, like POST /v1/runs), and promoting its edit (a new
+    # version and a label move, like the prompt registry's API).
+    ("GET", "/console/p/{project}/playground"): P.PROMPTS_READ,
+    ("GET", "/console/p/{project}/playground/{name}"): P.PROMPTS_READ,
+    ("POST", "/console/p/{project}/playground/{name}"): P.RUNS_WRITE,
+    ("GET", "/console/p/{project}/playground/{name}/trials/{base}/{edit}"): P.RUNS_READ,
+    ("GET", "/console/p/{project}/playground/{name}/trials/{base}/{edit}/events"): P.RUNS_READ,
+    (
+        "POST",
+        "/console/p/{project}/playground/{name}/trials/{base}/{edit}/promote",
+    ): P.PROMPTS_WRITE,
 }
 # Console pages that need a signed-in caller but no project: the list of the
 # caller's own projects.

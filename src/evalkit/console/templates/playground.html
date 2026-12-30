@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Playground · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<h1>Playground</h1>
+<p>Edit a prompt from the registry, run the edit on a sample of cases next to the version a label points at, and promote it to a new version.</p>
+{% if prompts %}
+<div class="table-wrap">
+<table>
+  <caption class="muted">The project's prompts, by name. A trial takes its model, scorers and dataset from a run that used the prompt.</caption>
+  <thead><tr>
+    <th scope="col">Prompt</th><th scope="col" class="num">Latest</th><th scope="col">Labels</th><th scope="col">Description</th>
+  </tr></thead>
+  <tbody>
+  {% for p in prompts %}
+    <tr>
+      <td><a href="{{ p.url }}">{{ p.name }}</a></td>
+      <td class="num">v{{ p.latest }}</td>
+      <td>{% for label, v in p.labels.items() %}<span class="tag">{{ label }} v{{ v }}</span> {% else %}<span class="muted">none</span>{% endfor %}</td>
+      <td>{{ p.description }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="notice">This project has no prompts yet. Push one with <code>evalkit prompt push</code> or <code>POST /v1/prompts/NAME/versions</code>.</p>
+{% endif %}
+{% endblock %}

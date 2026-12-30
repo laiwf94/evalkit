@@ -842,3 +842,21 @@ teams from week 9 (#30), and the web console from week 10 (#31, in progress).
   every role, covers the trace and drift pages; promoting needs
   `generations:review`. `promote.scan_spans` and `promote.span_scores`
   are the promotion scan and score lookup without a promotion spec.
+- **The playground in the console** (`console/playground.py`): edit a
+  registry prompt's system prompt and template, starting from the version a
+  label (by default `production`) points at, and run the edit on a sample of
+  at most 50 cases next to that version. Settings (target, scorers, dataset
+  version, options) come from a run that used the prompt; the sample is a
+  seeded random draw, a draw from the cases that run scored below full
+  marks, or listed case ids. A trial is two ordinary queued runs, so they are
+  cached, budgeted, audited and open in the comparison view. The trial page
+  shows both outputs per case side by side with word diffs, means per metric
+  and a diff of the edit; progress streams as server-sent events
+  (`/events`) and the page reloads when both runs finish, or works by
+  reloading without JavaScript. Promotion pushes the edit as a new version
+  and can move the label by compare-and-set from the version the trial ran
+  against. A trial against a label that has moved since the page was shown
+  is refused, and what was typed is kept.
+- Run configs can list cases: `[filter] cases = [...]` (at most 1,000, each
+  once) selects only those, together with `split` and `tags`; a listed case
+  the dataset version does not have is refused when the run is created.

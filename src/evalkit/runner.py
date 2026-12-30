@@ -58,6 +58,7 @@ from evalkit.datasets import Case, conversation_of, get_dataset, load_cases
 from evalkit.db.models import (
     CaseLease,
     Dataset,
+    DatasetCase,
     Matrix,
     Result,
     ResultStage,
@@ -561,7 +562,26 @@ class Runner:
 
     @staticmethod
     def _select(session: Session, dataset: Dataset, config: RunConfig) -> list[Case]:
-        cases = load_cases(session, dataset, config.filter.split, config.filter.tags)
+        wanted = config.filter
+        cases = load_cases(session, dataset, wanted.split, wanted.tags, wanted.cases)
+        if wanted.cases:
+            # A listed case that is not there is a mistake, not a smaller sample.
+            present = set(
+                session.scalars(
+                    select(DatasetCase.case_id).where(
+                        DatasetCase.dataset_id == dataset.id,
+                        DatasetCase.case_id.in_(set(wanted.cases)),
+                    )
+                )
+            )
+            missing = [c for c in wanted.cases if c not in present]
+            if missing:
+                shown = ", ".join(repr(c) for c in missing[:5])
+                more = f" and {len(missing) - 5} more" if len(missing) > 5 else ""
+                raise InvalidInputError(
+                    f"the filter lists cases dataset {dataset.name!r} version "
+                    f"{dataset.version} does not have: {shown}{more}"
+                )
         if not cases:
             raise InvalidInputError("the filter selects no cases from the dataset")
         if isinstance(config.target, ConversationTargetSpec) or (
@@ -1644,7 +1664,9 @@ class Runner:
     def _load_cases(self, run: Run, config: StoredRun) -> tuple[list[Case], set[Unit]]:
         with self.sessions() as session:
             dataset = session.get_one(Dataset, run.dataset_id)
-            cases = load_cases(session, dataset, config.filter.split, config.filter.tags)
+            cases = load_cases(
+                session, dataset, config.filter.split, config.filter.tags, config.filter.cases
+            )
             done: set[Unit] = {
                 (row.case_id, row.sample)
                 for row in session.execute(

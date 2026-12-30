@@ -105,7 +105,9 @@ async def _estimate(
     with sessions() as session:
         target_id = identity(config.target, settings.http_endpoints, providers.configs)
         dataset = get_dataset(session, config.dataset.name, config.dataset.version)
-        cases = load_cases(session, dataset, config.filter.split, config.filter.tags)
+        cases = load_cases(
+            session, dataset, config.filter.split, config.filter.tags, config.filter.cases
+        )
         if not cases:
             raise InvalidInputError("the filter selects no cases from the dataset")
         fingerprint = settings.redaction.fingerprint()

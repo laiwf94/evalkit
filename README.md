@@ -2150,16 +2150,44 @@ as they would be stored (redacted again, deduplicated, with what is already
 promoted left out), and stores them for review on the drafts page, as
 `POST /v1/promotions` does.
 
+**The playground.** `/console/p/<slug>/playground` lists the registry's
+prompts. A prompt's playground opens on the version its `production` label
+points at (or another label, or the latest), with the system prompt and
+template in editable boxes, and takes its model, parameters, scorers and
+dataset from a run that used the prompt (the newest completed one, or any
+of the 20 newest). Choose a sample of at most 50 cases: a seeded random
+draw from the cases that run selected, a draw from the ones it scored below
+full marks, or case ids listed by hand. "Run the edit" queues two ordinary
+runs of the sample, each case once: the label's version, pinned as
+`NAME@N`, and your edit. Calls the source run already made come from the
+cache, so the production side usually costs nothing. The trial's page shows
+both runs' progress, then every case's input, expected value and both
+outputs side by side with a word diff, each metric's mean on both sides, and
+a diff of what you changed; "the comparison" opens the two runs in the
+comparison view, with intervals and verdicts. With JavaScript the progress
+bars follow a server-sent event stream and the page reloads when both runs
+finish; without it, reload the page. "Edit again" goes back to the editor
+with your edit on the same cases. "Push the edit as a new version" adds it
+to the registry (content the prompt already has is that version) and, if
+ticked, moves the label to it by compare-and-set from the version the trial
+ran against: if someone moved the label since, the move is refused with
+where it is now.
+
+A run config can also list cases itself, as `[filter] cases = ["q01",
+"q07"]` (at most 1,000, each in the dataset); the playground's runs use it.
+
 Viewing needs the same permission as the matching API routes
 (`datasets:read`, `annotations:read`, `generations:read`); traces and drift
 need `traces:read`, which every role has. The workspace and adjudication
 need `annotations:write`, and reviewing and promoting `generations:review`.
+The playground needs `prompts:read` to open, `runs:write` to start a trial
+and `prompts:write` to promote it, like the API routes that do the same.
 Every change made in the console is in the audit log with `via` `console`.
-The playground comes next (#31).
 
 Pages are rendered on the server and work without JavaScript; htmx 2.0.11,
 vendored and pinned by digest, only swaps pages in place, and a small script
-of evalkit's own (`console.js`) adds the keyboard shortcuts and "select all". Every response has
+of evalkit's own (`console.js`) adds the keyboard shortcuts, "select all"
+and the playground's live progress. Every response has
 a strict Content Security Policy (scripts, styles and requests from evalkit
 only, nothing inline, no `eval`, no framing), and every change made from the
 console needs a CSRF token and evalkit's own origin. The sign-out button ends

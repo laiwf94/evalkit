@@ -575,6 +575,12 @@ def test_console_routes_are_in_the_permission_tables(sessions: sessionmaker[Sess
         ("GET", "/console/p/{project}/drift/{monitor}"),
         ("GET", "/console/p/{project}/promote"),
         ("POST", "/console/p/{project}/promote"),
+        ("GET", "/console/p/{project}/playground"),
+        ("GET", "/console/p/{project}/playground/{name}"),
+        ("POST", "/console/p/{project}/playground/{name}"),
+        ("GET", "/console/p/{project}/playground/{name}/trials/{base}/{edit}"),
+        ("GET", "/console/p/{project}/playground/{name}/trials/{base}/{edit}/events"),
+        ("POST", "/console/p/{project}/playground/{name}/trials/{base}/{edit}/promote"),
         ("GET", "/console/static/{name}"),
     }
     signed = settings.model_copy(update={"oidc": config()})
@@ -668,6 +674,9 @@ def test_every_template_escapes_and_renders_only_known_names() -> None:
         "generations.html",
         "home.html",
         "label.html",
+        "playground.html",
+        "playground_prompt.html",
+        "playground_trial.html",
         "project.html",
         "promote.html",
         "queue.html",

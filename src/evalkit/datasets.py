@@ -336,13 +336,18 @@ def load_cases(
     dataset: Dataset,
     split: str | None = None,
     tags: Sequence[str] = (),
+    ids: Sequence[str] = (),
 ) -> list[Case]:
-    """Cases in import order. ``tags`` selects cases carrying every listed tag."""
-    rows = session.scalars(
+    """Cases in import order. ``tags`` selects cases carrying every listed tag,
+    and ``ids``, when given, only the cases with those ids."""
+    query = (
         select(DatasetCase)
         .where(DatasetCase.dataset_id == dataset.id)
         .order_by(DatasetCase.position)
     )
+    if ids:
+        query = query.where(DatasetCase.case_id.in_(set(ids)))
+    rows = session.scalars(query)
     wanted = set(tags)
     cases = []
     for row in rows:

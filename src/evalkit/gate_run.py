@@ -305,9 +305,8 @@ def _setup(
         }
         for name in selected
     }
-    cases = load_cases(
-        session, cand_ds, cand.case_filter.get("split"), cand.case_filter.get("tags") or ()
-    )
+    f = cand.case_filter
+    cases = load_cases(session, cand_ds, f.get("split"), f.get("tags") or (), f.get("cases") or ())
     # The order the runner seeds the case leases in (``Runner._load_cases``).
     return _Setup(random_order([c.id for c in cases], cand.seed), baseline)
 

@@ -478,3 +478,23 @@ svg.line-chart .pt { fill: var(--accent); stroke: var(--bg); stroke-width: 1; }
 svg.line-chart .pt-alarm { fill: var(--bad); }
 svg.line-chart .pt-learning { fill: var(--muted); }
 svg.line-chart .pt-skipped { fill: var(--bg); stroke: var(--muted); }
+
+/* The playground. */
+form.playground fieldset {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin: 1rem 0 0.5rem;
+  padding: 0.5rem 0.75rem 0.75rem;
+  max-width: 40rem;
+}
+
+form.playground textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+.side-by-side {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 0 1rem;
+}
+
+.trial-progress progress { width: min(12rem, 60%); vertical-align: middle; }
+.score.tone-plain, .score.tone-same { color: var(--muted); }
