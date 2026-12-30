@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% from "_charts.html" import line %}
+{% block title %}Drift · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<h1>Drift</h1>
+{% if monitors %}
+<p class="muted">Each monitor's latest windows: the statistic it watches, and the cumulative sum (CUSUM) that raises an alert when it passes the threshold. Open a monitor for every window, its alerts and the spans behind each window.</p>
+{% for m in monitors %}
+<section class="monitor" aria-labelledby="m-{{ m.name }}">
+  <h2 id="m-{{ m.name }}"><a href="{{ m.url }}">{{ m.name }}</a> <span class="status status-{{ m.status }}">{{ m.status }}</span></h2>
+  <p class="muted">{{ m.kind }} monitor of {{ m.watches }}, watching for a{% if m.direction == "increase" %} rise{% elif m.direction == "decrease" %} fall{% else %} change{% endif %} · k {{ m.k }} · h {{ m.h }}</p>
+  {% if m.alert %}<p class="notice error" role="alert">Firing since {{ m.alert.opened }}: {{ m.alert.summary }} <a href="{{ m.alert.search_url }}">See the spans</a></p>{% endif %}
+  {% if m.last_error %}<p class="notice error">Last error: {{ m.last_error }}</p>{% endif %}
+  {% if m.value_chart %}
+  <figure>{{ line(m.value_chart) }}<figcaption class="muted">{{ m.statistic|capitalize }} per window.</figcaption></figure>
+  <figure>{{ line(m.cusum_chart) }}<figcaption class="muted">CUSUM against the threshold h = {{ m.h }}.</figcaption></figure>
+  {% else %}
+  <p class="muted">No window has closed yet.</p>
+  {% endif %}
+</section>
+{% endfor %}
+{% else %}
+<p class="notice">No drift monitor is configured. An operator adds them in the file <code>EVALKIT_DRIFT_FILE</code> names.</p>
+{% endif %}
+{% endblock %}

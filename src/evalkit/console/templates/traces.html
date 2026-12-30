@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}Traces · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<h1>Traces</h1>
+<form class="filters" method="get" action="{{ project.url }}/traces" role="search">
+  <label>Service
+    <select name="service">
+      <option value="">Any</option>
+      {% for s in result.services %}<option value="{{ s }}"{% if s == form.service %} selected{% endif %}>{{ s }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Trace id or root span <input type="search" name="q" value="{{ form.q }}" maxlength="256"></label>
+  <label class="check"><input type="checkbox" name="errors" value="true"{% if form.errors %} checked{% endif %}> With errors</label>
+  <label>From <input type="datetime-local" name="since" value="{{ form.since }}"></label>
+  <label>To <input type="datetime-local" name="until" value="{{ form.until }}"></label>
+  <label class="wide">Span filter <input type="search" name="filter" value="{{ form.filter }}" maxlength="4096" placeholder='status = "error" or score.helpful &lt; 0.5' aria-describedby="filter-help"></label>
+  <button type="submit">Search</button>
+  {% if query %}<a href="{{ project.url }}/traces">Clear</a>{% endif %}
+</form>
+<p class="muted" id="filter-help">Times are UTC. A span filter searches spans in the language of <code>evalkit promote</code>, for example <code>service = "support-bot" and score.helpful &lt; 0.5</code>; without one, traces are listed and service, id and errors narrow them.</p>
+
+{% if form.filter %}
+<p class="muted" role="status">Read {{ "{:,}".format(result.scanned) }} spans{% if result.scan_limited %}, the most one search reads ({{ "{:,}".format(filter_scan) }}): narrow the time window to see older spans{% endif %}.</p>
+{% if promote_query %}<p><a class="button" href="{{ project.url }}/promote?{{ promote_query }}">Promote these spans to a dataset</a></p>{% endif %}
+{% if result.spans %}
+<div class="table-wrap">
+<table>
+  <caption class="muted">Spans the filter selects, newest first.</caption>
+  <thead><tr>
+    <th scope="col">Span</th><th scope="col">Service</th><th scope="col">Status</th><th scope="col">Model</th>
+    <th scope="col">Started</th><th scope="col" class="num">Duration</th><th scope="col">Scores</th><th scope="col">Input</th>
+  </tr></thead>
+  <tbody>
+  {% for s in result.spans %}
+    <tr>
+      <td><a href="{{ s.url }}">{{ s.name }}</a><br><code class="muted">{{ s.trace_id[:12] }}…/{{ s.span_id }}</code></td>
+      <td>{{ s.service }}</td>
+      <td><span class="status status-{{ s.status }}">{{ s.status }}</span></td>
+      <td>{{ s.model }}</td>
+      <td>{{ s.started }}</td>
+      <td class="num">{{ s.duration }}</td>
+      <td>{% for name, v in s.scores %}<span class="tag">{{ name }} {{ "%.3g"|format(v) }}</span> {% endfor %}</td>
+      <td>{{ s.input }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="notice">No span matches{% if result.page > 1 %} on this page{% endif %}.</p>
+{% endif %}
+{% elif result.traces %}
+<div class="table-wrap">
+<table>
+  <caption class="muted">Traces, newest first. Open one for its spans as a tree.</caption>
+  <thead><tr>
+    <th scope="col">Trace</th><th scope="col">Service</th><th scope="col">Started</th><th scope="col" class="num">Duration</th>
+    <th scope="col" class="num">Spans</th><th scope="col" class="num">Errors</th><th scope="col" class="num">Tokens</th>
+  </tr></thead>
+  <tbody>
+  {% for t in result.traces %}
+    <tr>
+      <td><a href="{{ t.url }}">{{ t.root_name or "(root not stored)" }}</a><br><code class="muted">{{ t.trace_id }}</code></td>
+      <td>{{ t.service }}</td>
+      <td>{{ t.started }}</td>
+      <td class="num">{{ t.duration }}</td>
+      <td class="num">{{ t.spans }}</td>
+      <td class="num">{% if t.errors %}<span class="status status-error">{{ t.errors }}</span>{% else %}0{% endif %}</td>
+      <td class="num">{{ "{:,}".format(t.input_tokens) }} in · {{ "{:,}".format(t.output_tokens) }} out</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="notice">{% if query or result.page > 1 %}No trace matches.{% else %}This project has no traces yet. Point an OpenTelemetry exporter at <code>POST /v1/traces</code>.{% endif %}</p>
+{% endif %}
+{% if result.page > 1 or result.has_more %}
+<nav class="pager" aria-label="Pages of results">
+  {% if result.page > 1 %}<a href="{{ project.url }}/traces?{{ (query|dictsort)|urlencode }}&amp;page={{ result.page - 1 }}" rel="prev">Previous</a>{% endif %}
+  <span>Page {{ result.page }}</span>
+  {% if result.has_more %}<a href="{{ project.url }}/traces?{{ (query|dictsort)|urlencode }}&amp;page={{ result.page + 1 }}" rel="next">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

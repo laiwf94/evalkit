@@ -739,14 +739,14 @@ def _ns(moment: datetime) -> int:
     return (moment - _EPOCH) // timedelta(microseconds=1) * 1000
 
 
-def _window(spec: PromoteSpec) -> list[ColumnElement[bool]]:
+def _window(since: datetime | None, until: datetime | None) -> list[ColumnElement[bool]]:
     where: list[ColumnElement[bool]] = []
-    if spec.since is not None:
-        since = _ns(spec.since)
-        where += [TraceSpan.day >= day_of(since), TraceSpan.start_ns >= since]
-    if spec.until is not None:
-        until = _ns(spec.until)
-        where += [TraceSpan.day <= day_of(until), TraceSpan.start_ns < until]
+    if since is not None:
+        start = _ns(since)
+        where += [TraceSpan.day >= day_of(start), TraceSpan.start_ns >= start]
+    if until is not None:
+        end = _ns(until)
+        where += [TraceSpan.day <= day_of(end), TraceSpan.start_ns < end]
     return where
 
 
@@ -755,7 +755,19 @@ def scan(
 ) -> Generator[tuple[TraceSpan, dict[str, float]]]:
     """Stored spans, newest first, with the online scores the filter reads,
     narrowed in SQL by the window and the filter's top-level equalities."""
-    where = _window(spec)
+    return scan_spans(session, expr, since=spec.since, until=spec.until)
+
+
+def scan_spans(
+    session: Session,
+    expr: Expr,
+    *,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> Generator[tuple[TraceSpan, dict[str, float]]]:
+    """:func:`scan` for a window given directly: what the console's span
+    search reads, without a promotion spec."""
+    where = _window(since, until)
     for column, values in pushdown(expr).items():
         where.append(getattr(TraceSpan, column).in_(values))
     names = sorted(score_names(expr))
@@ -777,7 +789,7 @@ def scan(
         page = list(session.scalars(query.order_by(*order).limit(PAGE)))
         if not page:
             return
-        scores = _scores(session, names, page) if names else {}
+        scores = span_scores(session, names, page) if names else {}
         for row in page:
             yield row, scores.get((row.trace_id, row.span_id), {})
         last = page[-1]
@@ -786,7 +798,7 @@ def scan(
             return
 
 
-def _scores(
+def span_scores(
     session: Session, names: Sequence[str] | None, page: Sequence[TraceSpan]
 ) -> dict[tuple[str, str], dict[str, float]]:
     """Final online scores of the spans in ``page``: of the evaluators in
@@ -955,7 +967,7 @@ def preview(session: Session, spec: PromoteSpec, redactor: Redactor) -> Promotio
     stream.close()
     done = _promoted(session, spec.dataset, [source_of(s) for s, _ in selected])
     # A reviewer sees every evaluator's score, not only those the filter read.
-    every = _scores(session, None, [s for s, _ in selected])
+    every = span_scores(session, None, [s for s, _ in selected])
     for span, _ in selected:
         scores = every.get((span.trace_id, span.span_id), {})
         if source_of(span) in done:
@@ -1076,7 +1088,10 @@ __all__ = [
     "promote",
     "pushdown",
     "scan",
+    "scan_spans",
     "score_names",
+    "source_of",
     "span_record",
+    "span_scores",
     "tokenize",
 ]

@@ -437,3 +437,44 @@ label.check input { width: 1.25rem; height: 1.25rem; }
 a.button { display: inline-block; text-decoration: none; }
 /* Hidden labels are positioned: keep them inside what scrolls or wraps. */
 .draft, details.case, form.review .bulk { position: relative; }
+
+/* Traces: the span tree with a waterfall bar per span */
+.status-alarm, .status-firing { color: var(--bad); }
+.status-ok, .status-resolved { color: var(--good); }
+.status-learning, .status-skipped, .status-new, .status-unset { color: var(--muted); }
+form.filters label.wide, form.promote label.wide { flex: 1 1 24rem; }
+form.filters label.wide input, form.promote textarea { width: 100%; }
+form.promote p { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
+nav.span-tree ul { list-style: none; margin: 0; padding-left: 1.1rem; border-left: 1px solid var(--line); }
+nav.span-tree > ul { padding-left: 0; border-left: 0; }
+.span-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.6rem;
+  padding: 0.2rem 0.3rem;
+  border-radius: 4px;
+}
+.span-row > a, .span-row > .muted { min-width: 0; overflow-wrap: anywhere; }
+.span-row.selected { background: var(--panel); outline: 1px solid var(--accent); }
+.span-row .dur { margin-left: auto; font-variant-numeric: tabular-nums; }
+.span-row svg { flex: 0 1 240px; max-width: 100%; height: auto; }
+svg.waterfall .track { stroke: var(--line); stroke-width: 1; }
+svg.waterfall .span { fill: var(--accent); }
+svg.waterfall.tone-error .span { fill: var(--bad); }
+section.span-detail { margin-top: 2rem; border-top: 1px solid var(--line); }
+
+/* Drift: line charts of windows */
+section.monitor { margin: 1.5rem 0 2.5rem; }
+figure { margin: 0.75rem 0; }
+svg.line-chart { width: 100%; max-width: 720px; height: auto; display: block; }
+svg.line-chart .grid { stroke: var(--line); stroke-width: 0.5; }
+svg.line-chart text { fill: var(--muted); font-size: 11px; font-family: inherit; }
+svg.line-chart .series { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+svg.line-chart .rule { stroke-width: 1.25; stroke-dasharray: 5 4; }
+svg.line-chart .rule-threshold { stroke: var(--bad); }
+svg.line-chart .rule-baseline { stroke: var(--muted); }
+svg.line-chart .pt { fill: var(--accent); stroke: var(--bg); stroke-width: 1; }
+svg.line-chart .pt-alarm { fill: var(--bad); }
+svg.line-chart .pt-learning { fill: var(--muted); }
+svg.line-chart .pt-skipped { fill: var(--bg); stroke: var(--muted); }

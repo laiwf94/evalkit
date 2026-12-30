@@ -569,6 +569,12 @@ def test_console_routes_are_in_the_permission_tables(sessions: sessionmaker[Sess
         ("GET", "/console/p/{project}/generations"),
         ("GET", "/console/p/{project}/generations/{generation_id}"),
         ("POST", "/console/p/{project}/generations/{generation_id}/review"),
+        ("GET", "/console/p/{project}/traces"),
+        ("GET", "/console/p/{project}/traces/{trace_id}"),
+        ("GET", "/console/p/{project}/drift"),
+        ("GET", "/console/p/{project}/drift/{monitor}"),
+        ("GET", "/console/p/{project}/promote"),
+        ("POST", "/console/p/{project}/promote"),
         ("GET", "/console/static/{name}"),
     }
     signed = settings.model_copy(update={"oidc": config()})
@@ -655,17 +661,22 @@ def test_every_template_escapes_and_renders_only_known_names() -> None:
         "dataset_diff.html",
         "dataset_version.html",
         "datasets.html",
+        "drift.html",
+        "drift_monitor.html",
         "error.html",
         "generation.html",
         "generations.html",
         "home.html",
         "label.html",
         "project.html",
+        "promote.html",
         "queue.html",
         "queues.html",
         "run.html",
         "runs.html",
         "signed_out.html",
+        "trace.html",
+        "traces.html",
     ]
     for name in names:
         source = (console.TEMPLATES / name).read_text()

@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Promote spans · {{ project.name or project.slug }}{% endblock %}
+{% macro hidden(form) %}
+{% for name, value in form.fields().items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+{% endmacro %}
+{% block main %}
+<p class="crumbs"><a href="{{ project.url }}/traces">Traces</a> /</p>
+<h1>Promote spans to a dataset</h1>
+<p class="muted">The spans a filter selects become draft cases of a dataset, redacted again with the current patterns and deduplicated. They wait for review on the drafts page; nothing reaches the dataset until a draft is approved.</p>
+{% if problem %}<p class="notice error" role="alert">{{ problem }}</p>{% endif %}
+<form class="promote" method="get" action="{{ project.url }}/promote">
+  <input type="hidden" name="preview" value="1">
+  <p><label>Dataset <input type="text" name="dataset" value="{{ form.dataset }}" maxlength="128" required></label></p>
+  <p><label class="wide">Filter <textarea name="filter" rows="3" maxlength="{{ max_filter }}" required>{{ form.filter }}</textarea></label></p>
+  <p>
+    <label>From <input type="datetime-local" name="since" value="{{ form.since }}"></label>
+    <label>To <input type="datetime-local" name="until" value="{{ form.until }}"></label>
+    <label>At most <input type="number" name="limit" value="{{ form.limit }}" min="1" max="10000"> drafts</label>
+  </p>
+  <p>
+    <label>Tags <input type="text" name="tags" value="{{ form.tags }}" maxlength="512"></label>
+    <label>Split <input type="text" name="split" value="{{ form.split }}" maxlength="64"></label>
+    <label>Input key <input type="text" name="input_key" value="{{ form.input_key }}" maxlength="64"></label>
+  </p>
+  <button type="submit">Preview</button>
+</form>
+<p class="muted">Times are UTC. Tags are separated by commas. With an input key, each input becomes <code>{"KEY": text}</code> instead of the bare text.</p>
+
+{% if preview %}
+{% set plan = preview.plan %}
+<h2>Preview</h2>
+<p role="status">Read {{ "{:,}".format(plan.scanned) }} spans; {{ plan.matched }} match{% if plan.scan_limited %} (stopped at the scan limit){% endif %}.
+  {{ plan.pending }} new draft{{ "s" if plan.pending != 1 else "" }}, {{ plan.duplicates }} duplicate{{ "s" if plan.duplicates != 1 else "" }}{% if plan.already_promoted %}, {{ plan.already_promoted }} already promoted into {{ plan.dataset }}{% endif %}{% if plan.invalid %}, {{ plan.invalid }} could not become cases{% endif %}.</p>
+<p class="muted">Filter as read: <code>{{ plan.filter }}</code></p>
+{% if preview.redactions %}<p>Redaction at promotion replaced {% for label, n in preview.redactions %}<span class="tag">{{ label }} {{ n }}</span> {% endfor %}</p>{% endif %}
+{% if plan.errors %}
+<ul class="muted">{% for e in plan.errors %}<li><code>{{ e.source }}</code>: {{ e.error }}</li>{% endfor %}</ul>
+{% endif %}
+{% if preview.rows %}
+<div class="table-wrap">
+<table>
+  <caption class="muted">The drafts as they would be stored{% if plan.drafts|length > preview.rows|length %}: the first {{ shown_at_most }} of {{ plan.drafts|length }}{% endif %}.</caption>
+  <thead><tr><th scope="col">Draft</th><th scope="col">Status</th><th scope="col">Input</th><th scope="col">From</th></tr></thead>
+  <tbody>
+  {% for r in preview.rows %}
+    <tr>
+      <td><code>{{ r.id }}</code></td>
+      <td><span class="status status-{{ r.status }}">{{ r.status }}</span>{% if r.duplicate_of %} <span class="muted">of <code>{{ r.duplicate_of }}</code></span>{% endif %}</td>
+      <td>{{ r.input }}{% for label, n in r.redactions %} <span class="tag">{{ label }} {{ n }}</span>{% endfor %}</td>
+      <td>{% if r.trace_url %}<a href="{{ r.trace_url }}">span</a>{% else %}<code>{{ r.source }}</code>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<form method="post" action="{{ project.url }}/promote">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  {{ hidden(form) }}
+  <button type="submit">Create {{ plan.drafts|length }} draft{{ "s" if plan.drafts|length != 1 else "" }} for review</button>
+</form>
+{% else %}
+<p class="notice">No draft would be made{% if plan.already_promoted %}: every matching span is already a draft of {{ plan.dataset }}{% endif %}.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

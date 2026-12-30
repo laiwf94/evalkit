@@ -11,8 +11,9 @@ without a decision about who may call it.
 Roles are ordered, each granting everything the one below it grants:
 
 * ``viewer`` reads everything in the project: datasets, runs and their
-  results, prompts, generations, annotation queues, members and keys' names,
-  and the audit log of who changed what (``evalkit.audit``).
+  results, prompts, generations, annotation queues, stored traces and drift
+  monitors, members and keys' names, and the audit log of who changed what
+  (``evalkit.audit``).
   Comparing and planning are reads, though they are POSTs.
 * ``editor`` also writes: imports and edits datasets, starts, resumes and
   cancels runs, pushes prompts and moves their labels, reviews generated
@@ -77,6 +78,7 @@ class Permission(StrEnum):
     ANNOTATIONS_WRITE = "annotations:write"
     PROMPTS_READ = "prompts:read"
     PROMPTS_WRITE = "prompts:write"
+    TRACES_READ = "traces:read"
     TRACES_WRITE = "traces:write"
     RUNS_READ = "runs:read"
     RUNS_WRITE = "runs:write"
@@ -100,6 +102,7 @@ _VIEWER: Final = frozenset(
         P.GENERATIONS_READ,
         P.ANNOTATIONS_READ,
         P.PROMPTS_READ,
+        P.TRACES_READ,
         P.RUNS_READ,
         P.BUDGET_READ,
         P.MEMBERS_READ,
@@ -225,6 +228,15 @@ CONSOLE_ROUTES: Final[Mapping[tuple[str, str], Permission]] = {
     ("GET", "/console/p/{project}/generations"): P.GENERATIONS_READ,
     ("GET", "/console/p/{project}/generations/{generation_id}"): P.GENERATIONS_READ,
     ("POST", "/console/p/{project}/generations/{generation_id}/review"): P.GENERATIONS_REVIEW,
+    # Stored traces and the drift monitors over them: reads only, so viewers.
+    ("GET", "/console/p/{project}/traces"): P.TRACES_READ,
+    ("GET", "/console/p/{project}/traces/{trace_id}"): P.TRACES_READ,
+    ("GET", "/console/p/{project}/drift"): P.TRACES_READ,
+    ("GET", "/console/p/{project}/drift/{monitor}"): P.TRACES_READ,
+    # Promotion, previewed or stored, like POST /v1/promotions with or without
+    # dry_run: the preview is the reviewer's first look at the drafts.
+    ("GET", "/console/p/{project}/promote"): P.GENERATIONS_REVIEW,
+    ("POST", "/console/p/{project}/promote"): P.GENERATIONS_REVIEW,
 }
 # Console pages that need a signed-in caller but no project: the list of the
 # caller's own projects.

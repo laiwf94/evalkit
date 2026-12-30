@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% from "_charts.html" import line %}
+{% from "_pager.html" import pager %}
+{% block title %}{{ m.name }} · Drift · {{ project.name or project.slug }}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="{{ project.url }}/drift">Drift</a> /</p>
+<h1>{{ m.name }} <span class="status status-{{ m.status }}">{{ m.status }}</span></h1>
+<dl class="facts">
+  <dt>Watches</dt><dd>{{ m.statistic }} ({{ m.kind }} monitor of {{ m.watches }})</dd>
+  <dt>Direction</dt><dd>{{ m.direction }}</dd>
+  <dt>CUSUM</dt><dd>k {{ m.k }} · h {{ m.h }}</dd>
+  {% if m.next_window %}<dt>Next window</dt><dd>{{ m.next_window }}</dd>{% endif %}
+  {% if m.last_error %}<dt>Last error</dt><dd>{{ m.last_error }}</dd>{% endif %}
+</dl>
+{% if m.alert %}<p class="notice error" role="alert">Firing since {{ m.alert.opened }}: {{ m.alert.summary }} <a href="{{ m.alert.search_url }}">See the spans in that window</a></p>{% endif %}
+
+<h2>Windows</h2>
+{% if m.value_chart %}
+<figure>{{ line(m.value_chart) }}<figcaption class="muted">{{ m.statistic|capitalize }} per window{% for y, css, text in m.value_chart.rules %}; the dashed line is the {{ text }}{% endfor %}.</figcaption></figure>
+<figure>{{ line(m.cusum_chart) }}<figcaption class="muted">CUSUM against the threshold h = {{ m.h }}. Learning and skipped windows have none.</figcaption></figure>
+<div class="table-wrap">
+<table class="compact">
+  <caption class="muted">The same windows, newest first. A baseline window is one later windows are measured against.{% if m.kind == "score" %} Scores are counted in the window they were saved in and spans by when they started, so a search can miss a span that started just before its window.{% endif %}</caption>
+  <thead><tr>
+    <th scope="col">Window</th><th scope="col" class="num">Spans</th><th scope="col" class="num">Value</th><th scope="col" class="num">z</th>
+    <th scope="col" class="num">CUSUM</th><th scope="col">Status</th><th scope="col">Spans behind it</th>
+  </tr></thead>
+  <tbody>
+  {% for w in m.windows %}
+    <tr>
+      <th scope="row">{{ w.start }}</th>
+      <td class="num">{{ w.n }}</td>
+      <td class="num">{{ w.value }}</td>
+      <td class="num">{{ w.z }}</td>
+      <td class="num">{{ w.cusum }}</td>
+      <td><span class="status status-{{ w.status }}">{{ w.status }}</span>{% if w.baseline %} <span class="tag">baseline</span>{% endif %}</td>
+      <td><a href="{{ w.search_url }}">Investigate</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{{ pager(m.url ~ "?", m.page, m.pages, "Pages of windows, newest first") }}
+{% else %}
+<p class="muted">No window has closed yet.</p>
+{% endif %}
+
+<h2>Alerts</h2>
+{% if m.alerts %}
+<div class="table-wrap">
+<table class="compact">
+  <thead><tr><th scope="col">Opened</th><th scope="col">State</th><th scope="col">Summary</th><th scope="col">Resolved</th><th scope="col">Spans</th></tr></thead>
+  <tbody>
+  {% for a in m.alerts %}
+    <tr>
+      <th scope="row">{{ a.opened }}</th>
+      <td><span class="status status-{{ a.state }}">{{ a.state }}</span></td>
+      <td>{{ a.summary }}</td>
+      <td>{% if a.resolved %}{{ a.resolved }} <span class="muted">by {{ a.resolved_by }}</span>{% endif %}</td>
+      <td><a href="{{ a.search_url }}">Investigate</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="muted">This monitor has raised no alert.</p>
+{% endif %}
+{% endblock %}

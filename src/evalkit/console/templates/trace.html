@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% from "_charts.html" import span_bar %}
+{% from "_case.html" import text_block %}
+{% block title %}Trace {{ trace.trace_id[:12] }} · {{ project.name or project.slug }}{% endblock %}
+{% macro tree(nodes) %}
+<ul>
+{% for n in nodes %}
+  <li>
+    <div class="span-row{% if n.selected %} selected{% endif %}">
+      <a href="{{ n.url }}"{% if n.selected %} aria-current="true"{% endif %}>{{ n.name }}</a>
+      <span class="muted">{{ n.service }} · {{ n.kind }}{% if n.model %} · {{ n.model }}{% endif %}{% if n.tokens %} · {{ n.tokens }}{% endif %}</span>
+      {% if n.status == "error" %}<span class="status status-error">error</span>{% endif %}
+      {% if n.orphan %}<span class="tag">parent not stored</span>{% endif %}
+      <span class="dur">{{ n.duration }}</span>
+      {{ span_bar(n.bar) }}
+    </div>
+    {% if n.children %}{{ tree(n.children) }}{% endif %}
+  </li>
+{% endfor %}
+</ul>
+{% endmacro %}
+{% block main %}
+<p class="crumbs"><a href="{{ project.url }}/traces">Traces</a> /</p>
+<h1>{{ trace.root_name or "Trace" }} <code>{{ trace.trace_id }}</code></h1>
+<dl class="facts">
+  <dt>Service</dt><dd>{{ trace.service }}</dd>
+  <dt>Started</dt><dd>{{ trace.started }}</dd>
+  <dt>Duration</dt><dd>{{ trace.duration }}</dd>
+  <dt>Spans</dt><dd>{{ trace.span_count }}{% if trace.errors %} · <span class="status status-error">{{ trace.errors }} error{{ "s" if trace.errors != 1 else "" }}</span>{% endif %}</dd>
+  <dt>Tokens</dt><dd>{{ "{:,}".format(trace.input_tokens) }} in · {{ "{:,}".format(trace.output_tokens) }} out</dd>
+</dl>
+<p><a href="{{ trace.filter_url }}">Search this trace's spans</a>{% if can_promote %} · <a href="{{ trace.promote_url }}">Promote its spans to a dataset</a>{% endif %}</p>
+
+<h2>Spans</h2>
+{% if trace.shown < trace.span_count %}<p class="notice">Showing the first {{ trace.shown }} of {{ trace.span_count }} spans by start time.</p>{% endif %}
+<nav class="span-tree" aria-label="Spans of this trace, each under its parent">
+{{ tree(trace.roots) }}
+</nav>
+
+{% if trace.detail %}
+{% set d = trace.detail %}
+<section id="span" class="span-detail" aria-labelledby="span-title">
+<h2 id="span-title">Span {{ d.name }} <code>{{ d.span_id }}</code></h2>
+<dl class="facts">
+  <dt>Status</dt><dd><span class="status status-{{ d.status }}">{{ d.status }}</span>{% if d.status_message %} · {{ d.status_message }}{% endif %}</dd>
+  <dt>Service</dt><dd>{{ d.service }} <span class="muted">· {{ d.scope }}</span></dd>
+  <dt>Kind</dt><dd>{{ d.kind }}</dd>
+  {% if d.parent_span_id %}<dt>Parent</dt><dd><code>{{ d.parent_span_id }}</code></dd>{% endif %}
+  <dt>Started</dt><dd>{{ d.started }} · lasted {{ d.duration }}</dd>
+  {% if d.operation or d.provider or d.model %}<dt>Model call</dt><dd>{{ d.operation }} {{ d.provider }} {{ d.model }}</dd>{% endif %}
+  {% if d.input_tokens is not none or d.output_tokens is not none %}<dt>Tokens</dt><dd>{{ d.input_tokens or 0 }} in · {{ d.output_tokens or 0 }} out</dd>{% endif %}
+  {% if d.finish_reasons %}<dt>Finish</dt><dd>{{ d.finish_reasons }}</dd>{% endif %}
+  {% if d.redactions %}<dt>Redacted</dt><dd>{% for label, n in d.redactions %}<span class="tag">{{ label }} {{ n }}</span> {% endfor %}</dd>{% endif %}
+</dl>
+{% if can_promote %}<p><a class="button" href="{{ d.promote_url }}">Promote this span to a dataset</a></p>{% endif %}
+<h3>Online scores</h3>
+{% if d.scores %}
+<div class="table-wrap">
+<table class="compact">
+  <thead><tr><th scope="col">Evaluator</th><th scope="col">State</th><th scope="col" class="num">Score</th><th scope="col">Scored</th><th scope="col">Detail</th></tr></thead>
+  <tbody>
+  {% for s in d.scores %}
+    <tr><th scope="row">{{ s.evaluator }}</th><td>{{ s.state }}</td><td class="num">{{ s.value }}</td><td>{{ s.scored }}</td><td>{{ s.detail }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="muted">No online evaluator has scored this span.</p>
+{% endif %}
+<div class="blocks">
+  {{ text_block("Input", d.input.text, d.input.cut) }}
+  {{ text_block("Output", d.output.text, d.output.cut) }}
+</div>
+<details class="case"><summary>Messages</summary>{{ text_block("Messages", d.messages.text, d.messages.cut) }}</details>
+<details class="case"><summary>Attributes</summary>{{ text_block("Attributes", d.attributes.text, d.attributes.cut) }}</details>
+<details class="case"><summary>Resource</summary>{{ text_block("Resource", d.resource.text, d.resource.cut) }}</details>
+<details class="case"><summary>Events and links</summary>
+  <div class="blocks">{{ text_block("Events", d.events.text, d.events.cut) }}{{ text_block("Links", d.links.text, d.links.cut) }}</div>
+</details>
+</section>
+{% else %}
+<p class="muted">Choose a span to see its input, output, attributes and scores.</p>
+{% endif %}
+{% endblock %}

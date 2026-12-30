@@ -3773,6 +3773,58 @@ or 5xx response, which would leave a refused form looking as if nothing
 happened. The console's htmx configuration swaps error responses in too, so
 a refusal looks the same with and without JavaScript.
 
+**Trace search reads the summaries first.** Without a filter the list comes
+from `traces`, one row per trace and day, grouped by trace id, so listing a
+page of traces never reads spans; the time window also bounds `day`, which
+prunes partitions on PostgreSQL. With a filter the search is the scan
+`evalkit promote` runs (`promote.scan_spans`): newest first, the filter's
+top-level equalities as SQL, the rest evaluated per span with its online
+scores. A page is found by counting matches from the newest, inside a cap
+of 20,000 spans read per search, so a broad filter on a large project costs
+a bounded read and says it stopped rather than timing out. Because it is
+the same scan, "Promote these" promotes exactly the spans the search shows.
+
+**The span tree is built without recursion.** A trace's parent links come
+from exporters, so the tree cannot trust them: a span whose parent was not
+stored, a span that is its own parent and a cycle of parent links all become
+top-level spans, so no span is hidden, and the walk is iterative with a
+visited set, so a chain of a million spans cannot exhaust the stack. The
+template still recurses once per level, so nesting is drawn to depth 48 and
+deeper spans hang at that depth. A trace is drawn up to 2,000 spans; any
+span, drawn or not, can be opened by its id. The waterfall bar is the
+interval chart's geometry (one small SVG per row, labelled for screen
+readers), with spans too short to see drawn 1.5 units wide.
+
+**Drift charts are the detector's own numbers.** They read `drift_windows`,
+the row the detector wrote for each window, rather than recomputing from
+scores, so the chart shows what decided an alert even after the baseline
+has moved on. The CUSUM chart draws the side the monitor watches (both:
+the larger) against `h`; learning and skipped windows have no CUSUM and
+break the line. The dashed baseline on a score chart is the mean of the
+baseline windows on the page, weighted by their spans: a picture of the
+reference, not the detector's exact one, and labelled as such. Every chart
+has a text alternative with the window count, the latest value and how many
+windows alarmed, a `<title>` per point for hovering, and the same windows in
+a table, because a chart alone is not accessible.
+
+**From a window to its spans.** A score monitor's window links to a span
+search over the window for `has score.EVALUATOR`; an input monitor's links
+to its span filter rewritten in the promotion language (services, names and
+model prefixes, operations, statuses, attributes, non-empty input and
+output), so the spans listed are the ones it samples from. Score windows are
+bucketed by when a score was saved and spans by when they started, so the
+search can miss a span that started just before the window; the page says
+so. `traces:read` is a new permission for these pages, granted to every
+role: the API has no trace reads yet, and a viewer reads everything else in
+a project.
+
+**Promotion previews on GET.** A preview writes nothing, so it is a GET with
+the form in the query string, which a person can bookmark or share; storing
+is a POST with the CSRF and origin checks, then a 303 to the drafts' review
+page. Both call `promote.preview` and `promote.promote` with the operator's
+current redactor, the same calls as `POST /v1/promotions`, and need the same
+`generations:review`.
+
 **Console changes are audited as console changes.** Each form runs inside an
 audit context with `via` `console`, the viewer as the actor (the operator,
 or the signed-in person) and the route as the action, so the audit log

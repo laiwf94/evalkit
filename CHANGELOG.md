@@ -827,3 +827,18 @@ teams from week 9 (#30), and the web console from week 10 (#31, in progress).
 - `annotation.held`, `annotation.claimable` and `annotation.labelled_by`
   read an annotator's held item, how many items they could claim, and how
   many they have labelled, without claiming anything.
+- **Traces, drift and promotion in the console** (`console/traces.py`,
+  `console/drift.py`): trace search by service, id or root span name,
+  errors and time window, or span search with a promotion filter, showing
+  each span's online scores; a trace's spans as a tree with waterfall bars
+  (parent links that are missing or form cycles cannot hide a span), and a
+  span's stored input, output, messages, attributes, events, redactions and
+  scores. Each drift monitor's windows drawn as server-side SVG line charts
+  (the watched statistic, and the CUSUM against `h`) with a table of the
+  same windows, its alerts, and links from every window and alert to the
+  spans behind it. Promotion from a search, a trace or a span: a preview of
+  the redacted, deduplicated drafts, then drafts stored for review, as
+  `POST /v1/promotions` does. A new permission, `traces:read`, granted to
+  every role, covers the trace and drift pages; promoting needs
+  `generations:review`. `promote.scan_spans` and `promote.span_scores`
+  are the promotion scan and score lookup without a promotion spec.

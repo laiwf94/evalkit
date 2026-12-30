@@ -19,3 +19,33 @@
   {% endfor %}
 </svg>
 {% endmacro %}
+
+{% macro span_bar(bar) %}
+<svg class="waterfall tone-{{ bar.tone }}" viewBox="0 0 {{ charts.WIDTH }} {{ charts.HEIGHT }}" width="{{ charts.WIDTH }}" height="{{ charts.HEIGHT }}" role="img" aria-label="{{ bar.label }}" focusable="false">
+  <line class="track" x1="{{ charts.PAD }}" x2="{{ charts.WIDTH - charts.PAD }}" y1="{{ charts.HEIGHT / 2 }}" y2="{{ charts.HEIGHT / 2 }}"/>
+  <rect class="span" x="{{ bar.x }}" y="5" width="{{ bar.width }}" height="{{ charts.HEIGHT - 10 }}" rx="2"/>
+</svg>
+{% endmacro %}
+
+{# A series over windows (evalkit.console.charts.line_chart). Each point has a
+   <title>, so hovering shows its window without JavaScript. #}
+{% macro line(c) %}
+<svg class="line-chart" viewBox="0 0 {{ c.width }} {{ c.height }}" role="img" aria-label="{{ c.label }}" focusable="false" preserveAspectRatio="xMidYMid meet">
+  {% for t in c.y_ticks %}
+  <line class="grid" x1="{{ c.left }}" x2="{{ c.right }}" y1="{{ t.x }}" y2="{{ t.x }}"/>
+  <text class="y" x="{{ c.left - 6 }}" y="{{ t.x + 4 }}" text-anchor="end">{{ t.text }}</text>
+  {% endfor %}
+  {% for t in c.x_ticks %}
+  <text class="x" x="{{ t.x }}" y="{{ c.height - 6 }}" text-anchor="{% if loop.first and loop.length > 1 %}start{% elif loop.last and loop.length > 1 %}end{% else %}middle{% endif %}">{{ t.text }}</text>
+  {% endfor %}
+  {% for y, css, text in c.rules %}
+  <line class="rule rule-{{ css }}" x1="{{ c.left }}" x2="{{ c.right }}" y1="{{ y }}" y2="{{ y }}"><title>{{ text }}</title></line>
+  {% endfor %}
+  {% for p in c.paths %}
+  <polyline class="series" points="{{ p }}"/>
+  {% endfor %}
+  {% for p in c.points %}
+  <circle class="pt pt-{{ p.tone }}" cx="{{ p.x }}" cy="{{ p.y }}" r="3.5"><title>{{ p.title }}</title></circle>
+  {% endfor %}
+</svg>
+{% endmacro %}
