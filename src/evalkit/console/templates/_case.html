@@ -1,6 +1,6 @@
-{% macro text_block(title, text, cut) %}
+{% macro text_block(title, text, cut, level=4) %}
 <div class="block">
-  <h4>{{ title }}</h4>
+  <h{{ level }}>{{ title }}</h{{ level }}>
   {% if text %}<pre>{{ text }}</pre>{% else %}<p class="muted">None.</p>{% endif %}
   {% if cut %}<p class="muted">Cut at {{ "{:,}".format(text|length) }} characters.</p>{% endif %}
 </div>

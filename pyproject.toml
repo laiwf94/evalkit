@@ -39,6 +39,7 @@ dev = [
     "types-regex==2026.9.29.20261005",
     "types-jsonschema==4.26.0.20261006",
     "testcontainers[postgres]==4.15.0",
+    "playwright==1.63.0",
 ]
 
 [build-system]

@@ -33,9 +33,9 @@
   <h2 id="item-title">Item <code>{{ item.case_id }}</code> <span class="muted">({{ item.position + 1 }} of {{ s.tasks }})</span></h2>
   <p class="muted">Yours until {{ work.expires }}.</p>
   <div class="blocks">
-    {{ text_block("Input", work.input, work.input_cut) }}
-    {{ text_block("Expected", work.expected, work.expected_cut) }}
-    {% if work.has_output %}{{ text_block("Output", work.output, work.output_cut) }}{% endif %}
+    {{ text_block("Input", work.input, work.input_cut, level=3) }}
+    {{ text_block("Expected", work.expected, work.expected_cut, level=3) }}
+    {% if work.has_output %}{{ text_block("Output", work.output, work.output_cut, level=3) }}{% endif %}
   </div>
   <form class="labelling" method="post" action="{{ work.url }}">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">

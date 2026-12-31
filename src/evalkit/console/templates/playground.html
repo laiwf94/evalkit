@@ -4,7 +4,7 @@
 <h1>Playground</h1>
 <p>Edit a prompt from the registry, run the edit on a sample of cases next to the version a label points at, and promote it to a new version.</p>
 {% if prompts %}
-<div class="table-wrap">
+<div class="table-wrap" role="region" aria-label="Prompts" tabindex="0">
 <table>
   <caption class="muted">The project's prompts, by name. A trial takes its model, scorers and dataset from a run that used the prompt.</caption>
   <thead><tr>

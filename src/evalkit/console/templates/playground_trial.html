@@ -24,7 +24,7 @@
 </section>
 <h2>Scores</h2>
 {% if trial.metrics %}
-<div class="table-wrap">
+<div class="table-wrap" role="region" aria-label="Scores" tabindex="0">
 <table class="compact">
   <caption class="muted">Means over the cases scored in both runs so far. A sample this small shows direction; <a href="{{ trial.compare_url }}">the comparison</a> has intervals and verdicts.</caption>
   <thead><tr><th scope="col">Metric</th><th scope="col" class="num">v{{ trial.version }}</th><th scope="col" class="num">Edit</th><th scope="col" class="num">Change</th><th scope="col" class="num">Cases</th></tr></thead>
@@ -64,23 +64,23 @@
     {% for s in c.scores %}<span class="score tone-{{ s.tone }}">{{ s.metric }} {{ s.base or "–" }} → {{ s.edit or "–" }}</span> {% endfor %}
     {% if not c.edit_status or not c.base_status %}<span class="muted">waiting</span>{% endif %}</summary>
   <div class="blocks">
-    {{ text_block("Input", c.input, c.input_cut) }}
-    {{ text_block("Expected", c.expected, c.expected_cut) }}
+    {{ text_block("Input", c.input, c.input_cut, level=3) }}
+    {{ text_block("Expected", c.expected, c.expected_cut, level=3) }}
   </div>
   <div class="side-by-side">
     <div class="block">
-      <h4>v{{ trial.version }}{% if c.base_status and c.base_status != "ok" %} <span class="status status-error">{{ c.base_status }}</span>{% endif %}</h4>
+      <h3>v{{ trial.version }}{% if c.base_status and c.base_status != "ok" %} <span class="status status-error">{{ c.base_status }}</span>{% endif %}</h3>
       {% if c.base_error %}<p class="muted">{{ c.base_error }}</p>{% endif %}
       {% if c.base_status %}<pre>{{ c.base_output }}</pre>{% else %}<p class="muted">Not run yet.</p>{% endif %}
     </div>
     <div class="block">
-      <h4>Edit{% if c.edit_status and c.edit_status != "ok" %} <span class="status status-error">{{ c.edit_status }}</span>{% endif %}</h4>
+      <h3>Edit{% if c.edit_status and c.edit_status != "ok" %} <span class="status status-error">{{ c.edit_status }}</span>{% endif %}</h3>
       {% if c.edit_error %}<p class="muted">{{ c.edit_error }}</p>{% endif %}
       {% if c.edit_status %}<pre>{{ c.edit_output }}</pre>{% else %}<p class="muted">Not run yet.</p>{% endif %}
     </div>
   </div>
   {% if c.base_status and c.edit_status %}
-  <h4>Difference</h4>
+  <h3>Difference</h3>
   {% if c.diff.identical %}<p class="muted">The outputs are the same.</p>{% else %}{{ diff_text(c.diff) }}{% endif %}
   {% endif %}
 </details>

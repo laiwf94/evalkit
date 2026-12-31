@@ -20,7 +20,7 @@
 <p>Krippendorff's alpha: {% if queue.alpha %}<strong>{{ queue.alpha }}</strong>{% else %}<span class="muted">not defined yet (it needs two labels on an item, and some variation)</span>{% endif %}
   <span class="muted">· {{ a.labels }} labels on {{ a.labelled_items }} items</span></p>
 {% if a.annotators %}
-<div class="table-wrap">
+<div class="table-wrap" role="region" aria-label="Agreement by annotator" tabindex="0">
 <table class="compact">
   <caption class="muted">How often each annotator's label matches the item's final label.</caption>
   <thead><tr><th scope="col">Annotator</th><th scope="col" class="num">Labels</th><th scope="col" class="num">Matched final</th></tr></thead>
@@ -48,9 +48,9 @@
     {% if t.final %}<span>final: <strong>{{ t.final }}</strong></span>{% endif %}
     <span class="muted">{{ t.labels|length }} of {{ s.overlap }} labels{% if t.pending %} · {{ t.pending }} claimed{% endif %}{% if t.skipped %} · {{ t.skipped }} skipped{% endif %}</span></summary>
   <div class="blocks">
-    {{ text_block("Input", t.input, t.input_cut) }}
-    {{ text_block("Expected", t.expected, t.expected_cut) }}
-    {% if s.run %}{{ text_block("Output", t.output, t.output_cut) }}{% endif %}
+    {{ text_block("Input", t.input, t.input_cut, level=3) }}
+    {{ text_block("Expected", t.expected, t.expected_cut, level=3) }}
+    {% if s.run %}{{ text_block("Output", t.output, t.output_cut, level=3) }}{% endif %}
   </div>
   {% if t.labels %}
   <table class="compact">

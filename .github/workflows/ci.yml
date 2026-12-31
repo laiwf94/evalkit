@@ -18,6 +18,8 @@ jobs:
           version: "0.13.5"
       - name: Install
         run: uv sync --frozen
+      - name: Browser for the console's page tests
+        run: uv run playwright install --with-deps chromium
       - name: Format
         run: uv run ruff format --check .
       - name: Lint

@@ -14,7 +14,7 @@
   {% if label or status %}<a href="{{ project.url }}/runs">Clear</a>{% endif %}
 </form>
 {% if listing.runs %}
-<div class="table-wrap">
+<div class="table-wrap" role="region" aria-label="Runs" tabindex="0">
 <table>
   <caption class="muted">Newest first. Open a run for its metrics and cases, or <a href="{{ compare_url }}">compare two runs</a>.</caption>
   <thead><tr>

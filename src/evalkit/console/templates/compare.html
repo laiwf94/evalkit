@@ -43,7 +43,7 @@
 </section>
 
 <h2 id="metrics">Per metric</h2>
-<div class="table-wrap">
+<div class="table-wrap" role="region" aria-label="Per metric" tabindex="0">
 <table class="metrics">
   <caption class="muted">Candidate minus baseline over paired cases, with 95% intervals; p-values are Holm-adjusted across metrics.{% if r.min_effect %} The shaded band is the minimum effect.{% endif %}</caption>
   <thead><tr>
@@ -73,7 +73,7 @@
 <p class="muted">{{ r.slices.slices|length }} slices; p-values are Holm-adjusted over all {{ r.slices.tests }} slice tests. Slices under {{ r.slices.min_size }} paired cases are not tested.{% if r.slices.unsliced %} {{ r.slices.unsliced }} compared cases are in no slice.{% endif %}</p>
 {% for m in view.metrics %}
 {% set col = loop.index0 %}
-<div class="table-wrap">
+<div class="table-wrap" role="region" aria-label="Slices by {{ m }}" tabindex="0">
 <table class="metrics">
   <caption>{{ m }}</caption>
   <thead><tr>

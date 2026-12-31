@@ -857,6 +857,13 @@ teams from week 9 (#30), and the web console from week 10 (#31, in progress).
   and can move the label by compare-and-set from the version the trial ran
   against. A trial against a label that has moved since the page was shown
   is refused, and what was typed is kept.
+- **Browser tests for the console** (`tests/console`): every page at 1440
+  and 390 px in Playwright's Chromium, with an axe-core check (WCAG 2.2 A and
+  AA, best practices), no sideways scrolling, and no console error, policy
+  violation or failed request; the labelling keys and a live playground trial
+  are driven in the browser. CI installs Chromium. Fixed what they found:
+  sideways-scrolling tables are now labelled, keyboard-focusable regions,
+  and case blocks use the right heading level.
 - Run configs can list cases: `[filter] cases = [...]` (at most 1,000, each
   once) selects only those, together with `split` and `tags`; a listed case
   the dataset version does not have is refused when the run is created.

@@ -3882,6 +3882,28 @@ and reloads the page on `done`. Server-sent events need no new
 dependency and pass the existing policy (`connect-src 'self'`); a WebSocket
 would need a second protocol through every proxy for a one-way feed.
 
+**Every page is checked in a real browser.** `tests/console` serves the app
+with uvicorn on a free loopback port and drives Playwright's Chromium
+through every page route, each seeded with the fixtures of that page's own
+tests so that it shows real (and hostile) content. Every page is loaded at
+1440 and 390 px and fails if axe-core finds a WCAG 2.2 A or AA or
+best-practice violation, if the document is wider than the viewport, or if
+the browser logs an error (a policy violation, a failed script) or a request
+fails. The labelling workspace is driven with its keys, and a playground
+trial is started from the editor, watched while its runs execute in another
+thread, reloaded by its `done` event and promoted. axe is a vendored file,
+checked against its pinned digest, and is evaluated through the DevTools
+protocol, which the page's policy does not govern, so nothing is loosened
+for the test. A route without a browser test fails `test_every_page.py`.
+The checks found two faults the HTML-level tests could not: tables
+that scroll sideways at phone width were not reachable from the keyboard
+(each scrolling wrapper is now a labelled region with `tabindex="0"`), and
+case blocks under an `<h2>` used `<h4>` headings (the block macro now takes
+its heading level). The sign-out page needs a sign-in provider, which the
+fake answers only in process, so its response is served to the browser on
+the live origin with its own headers. Without Chromium the tests skip,
+except under CI, where that is a failure.
+
 ## Third-party packages
 
 Each pinned to an exact version released at least two weeks before the lock
@@ -3904,6 +3926,7 @@ allowed newer versions because `pip-audit` flagged the older ones.
 | `pyjwt[crypto]` (with `cryptography`) | Verifying OIDC ID tokens: JOSE parsing and RSA, ECDSA and EdDSA signatures are not worth writing ourselves. |
 | `evalkit-trace` (the tracing SDK in `sdk/python`) | Nothing: standard library only, so adding it to a service cannot conflict with that service's pins. |
 | dev: `pytest`, `hypothesis`, `testcontainers`, `ruff`, `mypy`, `pip-audit` | Tests, property tests, real PostgreSQL, S3 and the image itself in tests, lint and format, types, vulnerability audit. |
+| dev: `playwright` (with `greenlet`, `pyee`) | The console's pages in a real Chromium. axe-core 4.14.1 (MPL-2.0) is vendored in `tests/console/vendor`, not installed: it is one file that runs in the page. |
 
 ## Bigger runs
 

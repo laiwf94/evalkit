@@ -37,7 +37,7 @@
 <ul class="muted">{% for e in plan.errors %}<li><code>{{ e.source }}</code>: {{ e.error }}</li>{% endfor %}</ul>
 {% endif %}
 {% if preview.rows %}
-<div class="table-wrap">
+<div class="table-wrap" role="region" aria-label="Drafts" tabindex="0">
 <table>
   <caption class="muted">The drafts as they would be stored{% if plan.drafts|length > preview.rows|length %}: the first {{ shown_at_most }} of {{ plan.drafts|length }}{% endif %}.</caption>
   <thead><tr><th scope="col">Draft</th><th scope="col">Status</th><th scope="col">Input</th><th scope="col">From</th></tr></thead>

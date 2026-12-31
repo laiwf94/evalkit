@@ -55,7 +55,7 @@
 {% if can_promote %}<p><a class="button" href="{{ d.promote_url }}">Promote this span to a dataset</a></p>{% endif %}
 <h3>Online scores</h3>
 {% if d.scores %}
-<div class="table-wrap">
+<div class="table-wrap" role="region" aria-label="Online scores" tabindex="0">
 <table class="compact">
   <thead><tr><th scope="col">Evaluator</th><th scope="col">State</th><th scope="col" class="num">Score</th><th scope="col">Scored</th><th scope="col">Detail</th></tr></thead>
   <tbody>

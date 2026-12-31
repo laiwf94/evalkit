@@ -8,7 +8,7 @@
   {% if name %}<a href="{{ project.url }}/datasets">Clear</a>{% endif %}
 </form>
 {% if listing.datasets %}
-<div class="table-wrap">
+<div class="table-wrap" role="region" aria-label="Datasets" tabindex="0">
 <table>
   <caption class="muted">By name, each with its newest version. Open one for its versions and their diffs.</caption>
   <thead><tr>

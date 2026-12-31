@@ -18,7 +18,7 @@
 {% if m.value_chart %}
 <figure>{{ line(m.value_chart) }}<figcaption class="muted">{{ m.statistic|capitalize }} per window{% for y, css, text in m.value_chart.rules %}; the dashed line is the {{ text }}{% endfor %}.</figcaption></figure>
 <figure>{{ line(m.cusum_chart) }}<figcaption class="muted">CUSUM against the threshold h = {{ m.h }}. Learning and skipped windows have none.</figcaption></figure>
-<div class="table-wrap">
+<div class="table-wrap" role="region" aria-label="Windows" tabindex="0">
 <table class="compact">
   <caption class="muted">The same windows, newest first. A baseline window is one later windows are measured against.{% if m.kind == "score" %} Scores are counted in the window they were saved in and spans by when they started, so a search can miss a span that started just before its window.{% endif %}</caption>
   <thead><tr>
@@ -47,7 +47,7 @@
 
 <h2>Alerts</h2>
 {% if m.alerts %}
-<div class="table-wrap">
+<div class="table-wrap" role="region" aria-label="Alerts" tabindex="0">
 <table class="compact">
   <thead><tr><th scope="col">Opened</th><th scope="col">State</th><th scope="col">Summary</th><th scope="col">Resolved</th><th scope="col">Spans</th></tr></thead>
   <tbody>

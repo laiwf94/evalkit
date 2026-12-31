@@ -23,7 +23,7 @@
 <p class="muted" role="status">Read {{ "{:,}".format(result.scanned) }} spans{% if result.scan_limited %}, the most one search reads ({{ "{:,}".format(filter_scan) }}): narrow the time window to see older spans{% endif %}.</p>
 {% if promote_query %}<p><a class="button" href="{{ project.url }}/promote?{{ promote_query }}">Promote these spans to a dataset</a></p>{% endif %}
 {% if result.spans %}
-<div class="table-wrap">
+<div class="table-wrap" role="region" aria-label="Spans" tabindex="0">
 <table>
   <caption class="muted">Spans the filter selects, newest first.</caption>
   <thead><tr>
@@ -50,7 +50,7 @@
 <p class="notice">No span matches{% if result.page > 1 %} on this page{% endif %}.</p>
 {% endif %}
 {% elif result.traces %}
-<div class="table-wrap">
+<div class="table-wrap" role="region" aria-label="Traces" tabindex="0">
 <table>
   <caption class="muted">Traces, newest first. Open one for its spans as a tree.</caption>
   <thead><tr>
