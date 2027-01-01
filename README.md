@@ -2736,8 +2736,12 @@ The spans carry simulated times, and the online scorer and drift watcher in
 [examples/traces/replay.py](examples/traces/replay.py) are given clocks set to
 the end of each simulated hour. Ingestion, sampling, queueing, budgets, CUSUM,
 alerting and delivery are the code a deployment runs. Trace ids are seeded, so
-every run takes the same samples and raises the same alert. `TRACES=2000
-./examples/traces/demo.sh` runs a smaller replay.
+every run takes the same samples and raises the same alert. The checks need
+the full 10,000 conversations: `TRACES=2000 ./examples/traces/demo.sh` replays
+fewer, faster, but its 5% sample leaves about two scored conversations per
+two-hour window, below the monitor's `min_samples`, and never exhausts the
+judge's budget, so `replay.py` reports those checks as failed and the demo
+stops after the replay.
 
 ## Tests
 

@@ -7,7 +7,9 @@
 # signed webhook, and the failing conversations are promoted into a dataset
 # that a regression run replays against the fixed agent and the broken one.
 # Needs no API key: the judge's model is a fake in examples/traces/replay.py.
-# Uses a throwaway SQLite database. TRACES=2000 runs a smaller replay.
+# Uses a throwaway SQLite database. Its checks need the full 10,000
+# conversations: a smaller TRACES replays faster, but too few are scored for
+# the monitor to fire or the judge's budget to run out, so it stops there.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
