@@ -1,0 +1,9 @@
+# EVALKIT_PRICES_FILE for the console demo: what a million tokens of each fake
+# model would cost, so runs and trials show a cost.
+[prices.console-fake.helper-1]
+input = 1.00
+output = 4.00
+
+[prices.console-fake.helper-2]
+input = 0.25
+output = 1.00

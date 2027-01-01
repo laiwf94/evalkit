@@ -31,6 +31,7 @@ $ ./examples/datasets/demo.sh        # generated cases, annotators, a slice gate
 $ ./examples/decisions/demo.sh       # plan a dataset's size, stop a broken build early, rank six runs
 $ ./examples/traces/demo.sh          # 10,000 traced conversations, online scores, a drift alert, promotion
 $ ./examples/redteam/demo.sh         # 590 attacks and benign look-alikes, a safety gate on three changes
+$ ./examples/console/demo.sh         # the web console in a real browser: a run, ten labels, a drift incident, a prompt
 ```
 
 The demo runs a baseline and two candidates on a bundled 120-case dataset. The
@@ -2193,6 +2194,69 @@ only, nothing inline, no `eval`, no framing), and every change made from the
 console needs a CSRF token and evalkit's own origin. The sign-out button ends
 the session the same way `POST /auth/logout` does.
 
+**The console end to end.** [examples/console/demo.sh](examples/console/demo.sh)
+seeds a project the way a team fills one and then drives the console in
+Playwright's Chromium (`uv run playwright install chromium` once), as one
+person would, with [examples/console/walkthrough.py](examples/console/walkthrough.py).
+The models are a standard-library fake on loopback
+([examples/console/server.py](examples/console/server.py)), so no key is
+needed. The `support` prompt's version 1, labelled production, has a help
+centre without its billing section; the production run (`helper-1`) answers
+80 of the 120 support questions, and a cheaper model (`helper-2`) answers 72,
+because it confuses removing a team member with adding one. A review queue
+covers the production answers, and the 10,000 booking conversations of
+`examples/traces/replay.py` make the `booking_drop` monitor fire. Then, in
+the browser:
+
+1. **Browse a run, with JavaScript off**: the runs list, the cheaper model's
+   run, its comparison against production (the gate fails on `exact`,
+   -6.7 points), sliced by tag (only `workspace` got worse, -20 points) and
+   the eight cases that got worse, each with its diff.
+2. **Label ten answers**: five with the `1` and `2` keys, five more with
+   JavaScript off by the buttons, each judged from what the page shows.
+3. **Investigate the drift incident, with JavaScript off**: the firing alert,
+   the spans of the window it fired in, a failed booking's trace ("the
+   booking did not go through", two failed `book` calls), a search for every
+   failed booking since, promotion of those spans to drafts of
+   `booking-regressions`, approval of the drafts as its version 1, and that
+   version's cases on the dataset pages.
+4. **Promote a playground prompt**: the billing section added to the system
+   prompt, a trial on the cases production scored below full marks (0 on
+   version 1, 1 on the edit) with its progress streamed while the server's
+   worker runs it, and the edit pushed as version 2 with `production` moved
+   to it.
+
+The command line then confirms the ten labels, the label's move and the new
+dataset, and a new production run on all 120 questions passes the gate
+against the old one (66.7% to 100%) while the cheaper model still fails it.
+
+```console
+$ ./examples/console/demo.sh
+...
+== In the browser
+Browse the cheaper model's run and compare it with production (JavaScript off)
+  exact: ['worse', '66.7%', '60.0%', '-6.7%', '-11.7% to -2.5%', '0.0092', '120', '7.4%']
+  workspace: ['40', 'worse', '-20.0%', '-32.5% to -7.5%', '0.0213']
+  8 cases got worse; the first, faq-041: 33 characters removed, 36 added.
+Label 10 answers in queue answers
+  faq-001: right
+  ...
+  faq-010: wrong
+Investigate the drift incident and promote the failures (JavaScript off)
+  Firing since 2026-12-31 16:00 UTC: booked scores fell to a mean of 0.417 over 12 spans ...
+  7 of the 12 scored conversations in the window failed
+  preview: Read 1,572 spans; 50 match. 33 new drafts, 17 duplicates.
+  Approved 33 drafts into booking-regressions version 1.
+  booking-regressions v1: 33 cases, in dataset order.
+Add the billing section in the playground, try it and promote it
+  exact on 10 cases: v1 0, the edit 1 (+100.0 points)
+  Pushed the edit as version 2. Label production now points at it.
+```
+
+The drift window's times follow the clock: the replay ends at the last
+two-hour boundary before it starts, so dates and span counts differ from run
+to run, while the runs, labels and playground figures do not.
+
 ### Budgets
 
 A project can cap what its runs spend on model calls: per UTC calendar month
@@ -2701,6 +2765,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Console datasets, labelling and review | `tests/test_console_review.py`. Datasets: the list with each newest version, a version log with change counts, a version's cases paged and filtered by id, split and tag, and a diff whose counts and changed cases equal `diff_versions`, with a word diff of changed text (escaped) and key-by-key object changes; the pages of a 60-case diff list exactly the API's changes in order. Labelling: the workspace claims nothing until asked, numbers the label buttons `1` to `3` with `data-key` and `aria-keyshortcuts`, records each label under the right annotator (a number label as a number), changes the last label, skips, and says when nothing is left; bad tokens, origins, labels, items and actions change nothing and come back on the page with 400, 403, 404 or 409. A queue's page shows the agreement and statuses `agreement` gives, and adjudicates only disputed items. A signed-in editor labels as their e-mail; a viewer is refused the workspace and sees no forms. Review: approving ticked drafts makes one new version, rejecting records the note, approving all pending takes the rest, and refusals (an approved draft rejected, nothing ticked, an unknown draft or generation) come back with the reason. Every change is audited with `via` `console`. A role without the permission is refused every page. A real Chromium labelled with `1`, `2`, `s` and `n` (typing in the note labels nothing), ticked every draft with `x`, and showed every page at 1440 and 390 px without horizontal scrolling. |
 | Console traces, drift and promotion | `tests/test_console_traces.py`. Trace search lists traces newest first with the numbers of their stored spans, narrowed by service, id, root span name (a `%` is a character), errors and a time window, and pages through 120 traces once each; bad times are 400 pages. A span filter lists exactly the spans the filter language selects, in scan order, with every online score, pages through its matches and stops at the scan limit, saying so. A trace is a nested list in parent order with a waterfall bar per span (an error in red); missing parents, a self-parent and a cycle of parent links hide no span, a 12-span chain capped at depth 4 hangs the rest at depth 4, a large trace is drawn to its cap and any span can still be opened, and a span shows its input, output, status message and scores. Span bars and line charts are checked by hand. Drift: after the planted drop of `tests/test_drift.py`, the page shows the alarm and alert, one marker per window coloured by status, the threshold line, a table of the windows with their counts, and links from each window to a span search over its time; an input monitor's filter, rewritten in the promotion language, selects exactly the spans the monitor samples from. Promotion previews the drafts `promote.preview` gives, stores them for review with the right tags (audited with `via` `console`), adds nothing when run again, and refuses bad forms, tokens and origins with the reason. A viewer reads traces and drift but is offered no promotion and is refused it; a role without the permission is refused every page. A real Chromium showed every page at 1440 and 390 px without horizontal scrolling or a policy violation. |
 | Console in a browser | `tests/console` (Playwright and Chromium; `uv run playwright install chromium` once, or they skip outside CI). Every page route, seeded with real and hostile content, is loaded at 1440 and 390 px and must have no axe-core violation (WCAG 2.2 A and AA, and best practices), no sideways scrolling, no console error or policy violation and no failed request; error pages, the page that says how to turn sign-in on and the signed-out page are checked too. The labelling workspace is driven with `1`, `2` and `s` to its closing notice; a playground trial is started from the editor, its progress bars filled by the event stream while the runs execute, the page reloaded on `done` and the edit promoted with the label moved. `test_every_page.py` fails for a page route no browser test loads. |
+| Console demo | `tests/test_console_demo.py` checks the fake models against the 120 support questions (80 answered by the production prompt, every one with the billing section, 72 by the cheaper model, which loses exactly the eight "remove a team member" cases) and the server's refusals. `tests/console/test_walkthrough.py` seeds a project as the demo does and runs the walkthrough's run, labelling and playground journeys against it in Chromium, with the server's own worker executing the trial; CI runs `examples/console/demo.sh`, drift journey included. |
 | Audit log and per-project caches | `tests/test_audit.py`: a committed change and its entry land together, with the caller, key, route and request id; a rolled-back or failed commit leaves neither; reads, work outside a context and suspended work (a run executing after its creation) write none. Statement counts come from the database, raw SQL is noted by hand, keys are capped at 20 while counts stay complete, and a session across projects files each row under its own project. API writes are audited with their caller, refused and invalid ones are not, and each project lists only its own log, paged and filtered; CLI commands are audited and listed. Two projects cache the same key separately, sweeps delete by project and key, embeddings are per project, blobs live under `projects/<project>/` on both backends and are collected per project, blobs from before projects are read, copied and collected once unreferenced, and migration 0031 keeps entries and refuses to downgrade while two projects share a key. |
 | Budgets | `tests/test_budget.py` checks the ledger with exact micro-dollar sums: reservations stop at the monthly limit and start again when the UTC month turns, a run's refusal leaves the month untouched, settlements land in the month they were reserved in, each project has its own rows, and an unpriced model is recorded where no limit applies and refused where one does. Failed calls are refunded only when nothing was billed; timeouts, bugs and cancellations keep the reservation. Runs pause at a project per-run limit, at the monthly limit and at their own `budget_usd` with 16 workers, never spending past it and writing every answer they paid for; resuming at the same limit sends nothing, and raising it completes the run with the ledger equal to the results' costs. A case whose judge is refused keeps its paid answer in the cache for the resume, and a batch is not submitted past a budget. The CLI (exit 4) and the API routes are covered too. `tests/test_run_budget_races.py` has 16 worker threads, each with its own ledger and connections, reserve and settle on one month row until it refuses them. Half the runs also have their own limit, so run refusals that undo the month's reservation race with month reservations. Calls are charged in full, in part or refunded. A sampler reading every row throughout never finds one over its limit. Afterwards nothing is reserved, each row's spend, calls and refusals are exactly what the workers recorded, and the month refuses one micro-dollar more than is left. Then 16 runs of one project execute at once, each in its own thread and event loop, under a monthly limit of 40 answers: every run pauses or completes, spend stays within the limit, and every paid call has its result. `tests/e2e/test_run_budget_postgres.py` runs both on PostgreSQL. |
 | Teams end to end | `tests/e2e/test_teams_e2e.py`: Keycloak in a container, two projects, three people signing in through Keycloak's login form, an admin's role changes, a group removed at the provider, a key outliving sign-out and dying with the membership, a disabled user's session staying ended, a 40-case run paused by the monthly budget and resumed with no case paid twice, and each project's audit log ([Teams end to end](#teams-end-to-end)). |

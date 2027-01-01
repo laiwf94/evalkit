@@ -1,0 +1,5 @@
+- billing email: Go to Billing, then Contacts, and edit the billing email.
+- cancel my subscription: Open Billing, choose Plan, then Cancel subscription.
+- download an invoice: Open Billing, then Invoices, and select Download.
+- change my plan: Open Billing, choose Plan, and pick the new plan.
+- payment card: Open Billing, then Payment method, and replace the card.

@@ -42,6 +42,8 @@ jobs:
         run: ./examples/traces/demo.sh
       - name: Red-team demo
         run: ./examples/redteam/demo.sh
+      - name: Console demo
+        run: ./examples/console/demo.sh
 
   docker:
     runs-on: ubuntu-latest

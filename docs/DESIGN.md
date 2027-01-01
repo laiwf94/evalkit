@@ -3904,6 +3904,24 @@ fake answers only in process, so its response is served to the browser on
 the live origin with its own headers. Without Chromium the tests skip,
 except under CI, where that is a failure.
 
+
+**The end-to-end demo drives a real browser.** `examples/console/demo.sh`
+seeds its project through the CLI and the trace API, as a team would, and
+`walkthrough.py` then uses nothing but the pages: it finds links and
+buttons by their accessible names and reads what is on screen, so a journey
+that works there works for a person with a screen reader or without a mouse.
+The run and drift journeys run with JavaScript disabled in the browser
+context, which is how the week 10 promise that the console works without
+JavaScript is tested end to end rather than page by page. The labelling
+journey does half of its labels each way. The drift incident comes from the
+production-traces replay rather than a fixture, because a monitor firing on
+real windows, with the spans behind its alert stored by the ingestion path,
+is the thing being investigated; it adds about 40 seconds to CI. The
+walkthrough's other journeys also run in the test suite
+(`tests/console/test_walkthrough.py`) against an in-process server with its
+own worker, so they are covered with the coverage gate and not only by the
+demo step.
+
 ## Third-party packages
 
 Each pinned to an exact version released at least two weeks before the lock

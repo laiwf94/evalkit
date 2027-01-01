@@ -1,0 +1,30 @@
+# The support assistant in production: helper-1 on whichever version of the
+# "support" prompt is labelled production, graded by exact match against each
+# case's reference answer. The console demo runs it before and after the
+# playground promotes a new version.
+#
+#   evalkit run examples/console/support.toml
+label = "production"
+
+[dataset]
+name = "support"
+path = "../data/support.jsonl"
+
+[target]
+type = "prompt"
+provider = "console-fake"
+prompt = "support@production"
+max_tokens = 256
+model = "helper-1"
+
+[[scorers]]
+type = "exact"
+normalize_whitespace = true
+case_sensitive = false
+
+[[scorers]]
+type = "token_f1"
+gate = false
+
+[options]
+concurrency = 8

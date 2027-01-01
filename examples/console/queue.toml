@@ -1,0 +1,13 @@
+# The review queue the console demo labels in the browser: the production
+# run's 120 answers, each marked right or wrong by one reviewer.
+#   evalkit annotate create examples/console/queue.toml
+[annotate]
+name = "answers"
+# demo.sh puts the run id of the production run here.
+run = "RUN_ID"
+labels = ["right", "wrong"]
+level = "nominal"
+overlap = 1
+claim_timeout = "10m"
+instructions = """Mark the answer right when it gives the steps the reference
+gives, and wrong when it gives other steps or none."""

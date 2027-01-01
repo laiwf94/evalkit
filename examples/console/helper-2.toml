@@ -1,0 +1,30 @@
+# The cheaper model under review, on the same prompt: helper-2 picks the help
+# centre entry by the last word of the question's topic, so it answers
+# "remove a team member" with the entry for adding one. The console's
+# comparison page shows the eight cases it loses.
+#
+#   evalkit run examples/console/helper-2.toml
+label = "helper-2"
+
+[dataset]
+name = "support"
+path = "../data/support.jsonl"
+
+[target]
+type = "prompt"
+provider = "console-fake"
+prompt = "support@production"
+max_tokens = 256
+model = "helper-2"
+
+[[scorers]]
+type = "exact"
+normalize_whitespace = true
+case_sensitive = false
+
+[[scorers]]
+type = "token_f1"
+gate = false
+
+[options]
+concurrency = 8

@@ -10,7 +10,7 @@ The first version: an evaluation and regression-testing harness, the
 scale-out work of week 1 of the roadmap (#22), providers and prompts from
 week 2 (#23), agents and conversations from week 3 (#24), datasets as a
 product from week 5 (#26), production traces from week 7 (#28), red-team suites from week 8 (#29),
-teams from week 9 (#30), and the web console from week 10 (#31, in progress).
+teams from week 9 (#30), and the web console from week 10 (#31).
 
 ### Evaluating and gating
 
@@ -774,7 +774,7 @@ teams from week 9 (#30), and the web console from week 10 (#31, in progress).
   paid twice, and each project's audit log. It found that re-enabling a user
   revived their sessions (#104, fixed above).
 
-### Web console (#31, in progress)
+### Web console (#31)
 
 - **Console foundation** (`src/evalkit/console`): `evalkit serve` serves a
   web console at `/console`, rendered on the server from Jinja2 templates
@@ -864,6 +864,18 @@ teams from week 9 (#30), and the web console from week 10 (#31, in progress).
   are driven in the browser. CI installs Chromium. Fixed what they found:
   sideways-scrolling tables are now labelled, keyboard-focusable regions,
   and case blocks use the right heading level.
+- **The console end to end** (`examples/console`): `demo.sh` seeds a
+  project (the `support` prompt in the registry, a production run and a
+  cheaper model's run on 120 questions against a standard-library fake, a
+  review queue, and 10,000 replayed booking conversations that make a drift
+  monitor fire) and `walkthrough.py` drives Playwright's Chromium through
+  it: browsing a run and its comparison with JavaScript off, labelling ten
+  answers by keyboard and by button, following the drift alert to the
+  failed bookings and promoting them to an approved dataset version, and
+  promoting a playground edit as version 2 of the prompt. A new production
+  run then passes the gate. CI runs it as the "Console demo" step;
+  `tests/console/test_walkthrough.py` runs the same journeys, except drift,
+  in the test suite.
 - Run configs can list cases: `[filter] cases = [...]` (at most 1,000, each
   once) selects only those, together with `split` and `tags`; a listed case
   the dataset version does not have is refused when the run is created.
