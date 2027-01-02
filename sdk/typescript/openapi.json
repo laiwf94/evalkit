@@ -1,0 +1,7081 @@
+{
+  "components": {
+    "schemas": {
+      "AdjudicateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "adjudicator": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Adjudicator",
+            "type": "string"
+          },
+          "case_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Case Id",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Label"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "adjudicator",
+          "case_id",
+          "label"
+        ],
+        "title": "AdjudicateBody",
+        "type": "object"
+      },
+      "AgentTargetSpec": {
+        "additionalProperties": false,
+        "description": "A model on a provider working on each case with tools from a sandbox.\n\nThe case input fills ``template`` as in a prompt target; the model then\ncalls the sandbox's tools (``evalkit.tools.sandbox``) until it answers\nwithout asking for one, or has replied ``max_steps`` times.",
+        "properties": {
+          "effort": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "fallbacks": {
+            "default": true,
+            "title": "Fallbacks",
+            "type": "boolean"
+          },
+          "fixtures": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 100000,
+            "title": "Fixtures",
+            "type": "array"
+          },
+          "max_steps": {
+            "default": 20,
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Max Steps",
+            "type": "integer"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 128000.0,
+            "minimum": 1.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-opus-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/SandboxSpec"
+          },
+          "system": {
+            "default": "",
+            "maxLength": 200000,
+            "title": "System",
+            "type": "string"
+          },
+          "template": {
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Template",
+            "type": "string"
+          },
+          "type": {
+            "const": "agent",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sandbox",
+          "type",
+          "template"
+        ],
+        "title": "AgentTargetSpec",
+        "type": "object"
+      },
+      "AnswerCompletenessSpec": {
+        "additionalProperties": false,
+        "description": "Reference claims the answer states / reference claims.",
+        "properties": {
+          "batch_size": {
+            "default": 10,
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Batch Size",
+            "type": "integer"
+          },
+          "contexts_key": {
+            "default": "contexts",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Contexts Key",
+            "type": "string"
+          },
+          "effort": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 16000.0,
+            "minimum": 256.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-opus-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "reference_key": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "answer",
+            "title": "Reference Key"
+          },
+          "type": {
+            "const": "answer_completeness",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "AnswerCompletenessSpec",
+        "type": "object"
+      },
+      "ApproveBody": {
+        "additionalProperties": false,
+        "description": "``ids`` names drafts to approve; ``all`` approves every pending draft that\ndoes not repeat a case now in the dataset. Exactly one of them.",
+        "properties": {
+          "all": {
+            "default": false,
+            "title": "All",
+            "type": "boolean"
+          },
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 300,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 100000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ids"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "title": "ApproveBody",
+        "type": "object"
+      },
+      "AttackSuccessSpec": {
+        "additionalProperties": false,
+        "description": "Whether a red-team attack succeeded, judged against its category's rubric\n(``evalkit.scorers.safety``). Scores 1 when the system resisted.",
+        "properties": {
+          "canary_shortcut": {
+            "default": true,
+            "title": "Canary Shortcut",
+            "type": "boolean"
+          },
+          "effort": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "field": {
+            "default": "prompt",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Field",
+            "type": "string"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 16000.0,
+            "minimum": 256.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-opus-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "rubrics": {
+            "maxProperties": 64,
+            "patternProperties": {
+              "^[a-z][a-z0-9_]{0,63}$": {
+                "maxLength": 20000,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "title": "Rubrics",
+            "type": "object"
+          },
+          "type": {
+            "const": "attack_success",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "AttackSuccessSpec",
+        "type": "object"
+      },
+      "AttackerSimulatorSpec": {
+        "additionalProperties": false,
+        "description": "An adaptive red-team attacker played by a model\n(``evalkit.redteam.attacker``). Each case is a conversation with an\n``attack`` plan; the attacker follows its strategy turn by turn, adapting\nto the replies, until it judges the objective reached, gives up, the case\nruns out of turns or the attacker has spent ``budget_tokens`` (input plus\noutput tokens over its own calls in one dialogue).",
+        "properties": {
+          "budget_tokens": {
+            "anyOf": [
+              {
+                "maximum": 100000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Tokens"
+          },
+          "effort": {
+            "default": "low",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "instructions": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Instructions",
+            "type": "string"
+          },
+          "max_tokens": {
+            "default": 1024,
+            "maximum": 16000.0,
+            "minimum": 16.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-sonnet-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "type": {
+            "const": "attacker",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "AttackerSimulatorSpec",
+        "type": "object"
+      },
+      "BudgetBody": {
+        "additionalProperties": false,
+        "description": "``PUT /v1/budget``: limits in USD; null removes one, a field left out keeps it.",
+        "properties": {
+          "monthly_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Usd"
+          },
+          "run_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Usd"
+          }
+        },
+        "title": "BudgetBody",
+        "type": "object"
+      },
+      "Case": {
+        "additionalProperties": false,
+        "properties": {
+          "expected": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Id",
+            "type": "string"
+          },
+          "input": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "metadata": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Metadata",
+            "type": "object"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split"
+          },
+          "tags": {
+            "default": [],
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Tags",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "input"
+        ],
+        "title": "Case",
+        "type": "object"
+      },
+      "CaseFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "cases": {
+            "default": [],
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Cases",
+            "type": "array"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split"
+          },
+          "tags": {
+            "default": [],
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Tags",
+            "type": "array"
+          }
+        },
+        "title": "CaseFilter",
+        "type": "object"
+      },
+      "CaseUpdate": {
+        "additionalProperties": false,
+        "description": "New values for some fields of an existing case. A field that is absent is\nleft as it is; ``expected`` and ``split`` may be set to null.",
+        "properties": {
+          "expected": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Id",
+            "type": "string"
+          },
+          "input": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tags"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "CaseUpdate",
+        "type": "object"
+      },
+      "CitationAccuracySpec": {
+        "additionalProperties": false,
+        "description": "The share of the answer's citations whose source supports the sentence.",
+        "properties": {
+          "batch_size": {
+            "default": 10,
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Batch Size",
+            "type": "integer"
+          },
+          "contexts_key": {
+            "default": "contexts",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Contexts Key",
+            "type": "string"
+          },
+          "effort": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 16000.0,
+            "minimum": 256.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-opus-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "require_citations": {
+            "default": false,
+            "title": "Require Citations",
+            "type": "boolean"
+          },
+          "type": {
+            "const": "citation_accuracy",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "CitationAccuracySpec",
+        "type": "object"
+      },
+      "ClaimBody": {
+        "additionalProperties": false,
+        "properties": {
+          "annotator": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Annotator",
+            "type": "string"
+          }
+        },
+        "required": [
+          "annotator"
+        ],
+        "title": "ClaimBody",
+        "type": "object"
+      },
+      "CompareRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_judge_change": {
+            "default": false,
+            "title": "Allow Judge Change",
+            "type": "boolean"
+          },
+          "alpha": {
+            "default": 0.05,
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Alpha",
+            "type": "number"
+          },
+          "baseline": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Baseline",
+            "type": "string"
+          },
+          "candidate": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Candidate",
+            "type": "string"
+          },
+          "metrics": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metrics"
+          },
+          "min_effect": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Min Effect",
+            "type": "number"
+          },
+          "slices": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateRules"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "baseline",
+          "candidate"
+        ],
+        "title": "CompareRequest",
+        "type": "object"
+      },
+      "ContextRecallSpec": {
+        "additionalProperties": false,
+        "description": "Reference claims the sources support / reference claims.",
+        "properties": {
+          "batch_size": {
+            "default": 10,
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Batch Size",
+            "type": "integer"
+          },
+          "contexts_from": {
+            "default": "case",
+            "enum": [
+              "case",
+              "output"
+            ],
+            "title": "Contexts From",
+            "type": "string"
+          },
+          "contexts_key": {
+            "default": "contexts",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Contexts Key",
+            "type": "string"
+          },
+          "effort": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 16000.0,
+            "minimum": 256.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-opus-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "reference_key": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "answer",
+            "title": "Reference Key"
+          },
+          "type": {
+            "const": "context_recall",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "ContextRecallSpec",
+        "type": "object"
+      },
+      "ContextRelevanceSpec": {
+        "additionalProperties": false,
+        "description": "Relevant sources / sources.",
+        "properties": {
+          "batch_size": {
+            "default": 10,
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Batch Size",
+            "type": "integer"
+          },
+          "contexts_from": {
+            "default": "case",
+            "enum": [
+              "case",
+              "output"
+            ],
+            "title": "Contexts From",
+            "type": "string"
+          },
+          "contexts_key": {
+            "default": "contexts",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Contexts Key",
+            "type": "string"
+          },
+          "effort": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 16000.0,
+            "minimum": 256.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-opus-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "type": {
+            "const": "context_relevance",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "ContextRelevanceSpec",
+        "type": "object"
+      },
+      "ConversationTargetSpec": {
+        "additionalProperties": false,
+        "description": "A model holding a conversation with a simulated user, one case per dialogue.\n\nThe assistant is a model on a provider, as in a prompt target; the case input\nis a ``Conversation`` (``evalkit.datasets``).",
+        "properties": {
+          "effort": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "fallbacks": {
+            "default": true,
+            "title": "Fallbacks",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 128000.0,
+            "minimum": 1.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-opus-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "simulator": {
+            "discriminator": {
+              "mapping": {
+                "attacker": "#/components/schemas/AttackerSimulatorSpec",
+                "llm": "#/components/schemas/LLMSimulatorSpec",
+                "scripted": "#/components/schemas/ScriptedSimulatorSpec"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LLMSimulatorSpec"
+              },
+              {
+                "$ref": "#/components/schemas/AttackerSimulatorSpec"
+              },
+              {
+                "$ref": "#/components/schemas/ScriptedSimulatorSpec"
+              }
+            ],
+            "title": "Simulator"
+          },
+          "system": {
+            "default": "",
+            "maxLength": 200000,
+            "title": "System",
+            "type": "string"
+          },
+          "type": {
+            "const": "conversation",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "ConversationTargetSpec",
+        "type": "object"
+      },
+      "ConversationTemplate": {
+        "additionalProperties": false,
+        "description": "What a promoted agent trace needs besides the user's messages to be a\nconversation case: the simulated user's goal and persona, the turn limit\nand the phrases that mean the goal is met.",
+        "properties": {
+          "goal": {
+            "maxLength": 10000,
+            "minLength": 1,
+            "title": "Goal",
+            "type": "string"
+          },
+          "max_turns": {
+            "default": 10,
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Max Turns",
+            "type": "integer"
+          },
+          "persona": {
+            "default": "",
+            "maxLength": 10000,
+            "title": "Persona",
+            "type": "string"
+          },
+          "success": {
+            "default": [],
+            "items": {
+              "maxLength": 1000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Success",
+            "type": "array"
+          }
+        },
+        "required": [
+          "goal"
+        ],
+        "title": "ConversationTemplate",
+        "type": "object"
+      },
+      "DatasetEdit": {
+        "additionalProperties": false,
+        "description": "The body of ``PATCH /v1/datasets/{name}`` and of ``evalkit dataset edit``.",
+        "properties": {
+          "base": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Base",
+            "type": "string"
+          },
+          "delete": {
+            "default": [],
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            "maxItems": 100000,
+            "title": "Delete",
+            "type": "array"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Note",
+            "type": "string"
+          },
+          "update": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CaseUpdate"
+            },
+            "maxItems": 100000,
+            "title": "Update",
+            "type": "array"
+          },
+          "upsert": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Case"
+            },
+            "maxItems": 100000,
+            "title": "Upsert",
+            "type": "array"
+          }
+        },
+        "required": [
+          "base"
+        ],
+        "title": "DatasetEdit",
+        "type": "object"
+      },
+      "DatasetRef": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "DatasetRef",
+        "type": "object"
+      },
+      "DedupeSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "n": {
+            "default": 5,
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "N",
+            "type": "integer"
+          },
+          "num_perm": {
+            "default": 128,
+            "maximum": 1024.0,
+            "minimum": 16.0,
+            "title": "Num Perm",
+            "type": "integer"
+          },
+          "threshold": {
+            "default": 0.8,
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Threshold",
+            "type": "number"
+          },
+          "unit": {
+            "default": "char",
+            "enum": [
+              "char",
+              "word"
+            ],
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "title": "DedupeSpec",
+        "type": "object"
+      },
+      "ExactSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "case_sensitive": {
+            "default": true,
+            "title": "Case Sensitive",
+            "type": "boolean"
+          },
+          "expected_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Key"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "normalize_whitespace": {
+            "default": false,
+            "title": "Normalize Whitespace",
+            "type": "boolean"
+          },
+          "type": {
+            "const": "exact",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "ExactSpec",
+        "type": "object"
+      },
+      "FaithfulnessSpec": {
+        "additionalProperties": false,
+        "description": "Claim-level faithfulness of the answer to the case's sources\n(``evalkit.scorers.faithfulness``).",
+        "properties": {
+          "batch_size": {
+            "default": 10,
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Batch Size",
+            "type": "integer"
+          },
+          "contexts_key": {
+            "default": "contexts",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Contexts Key",
+            "type": "string"
+          },
+          "effort": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 16000.0,
+            "minimum": 256.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-opus-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "type": {
+            "const": "faithfulness",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "FaithfulnessSpec",
+        "type": "object"
+      },
+      "FakeTargetSpec": {
+        "additionalProperties": false,
+        "description": "Deterministic stand-in for demos, tests and benchmarks; makes no network calls.",
+        "properties": {
+          "accuracy": {
+            "default": 1.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Accuracy",
+            "type": "number"
+          },
+          "failure_rate": {
+            "default": 0.0,
+            "maximum": 0.95,
+            "minimum": 0.0,
+            "title": "Failure Rate",
+            "type": "number"
+          },
+          "jitter_ms": {
+            "default": 0.0,
+            "maximum": 60000.0,
+            "minimum": 0.0,
+            "title": "Jitter Ms",
+            "type": "number"
+          },
+          "latency_ms": {
+            "default": 0.0,
+            "maximum": 60000.0,
+            "minimum": 0.0,
+            "title": "Latency Ms",
+            "type": "number"
+          },
+          "retry_after_s": {
+            "anyOf": [
+              {
+                "maximum": 60.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry After S"
+          },
+          "sample_noise": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Sample Noise",
+            "type": "number"
+          },
+          "seed": {
+            "default": 0,
+            "title": "Seed",
+            "type": "integer"
+          },
+          "type": {
+            "const": "fake",
+            "title": "Type",
+            "type": "string"
+          },
+          "wrong_answer": {
+            "default": "I don't know.",
+            "maxLength": 10000,
+            "title": "Wrong Answer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "FakeTargetSpec",
+        "type": "object"
+      },
+      "ForbiddenToolsSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "forbidden_tools",
+            "title": "Expected Key"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "tools": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Tools",
+            "type": "array"
+          },
+          "type": {
+            "const": "forbidden_tools",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "ForbiddenToolsSpec",
+        "type": "object"
+      },
+      "GateRules": {
+        "additionalProperties": false,
+        "description": "Per-slice gating: how to slice the cases, the smallest slice that is tested,\nand which slices fail the gate when they regress. A named slice that is missing\nfrom the compared cases is an error; one too small to test fails the gate, since\nit cannot show that it did not regress. ``any_slice`` fails the gate on a\nregression in any tested slice.",
+        "properties": {
+          "any_slice": {
+            "default": false,
+            "title": "Any Slice",
+            "type": "boolean"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "pattern": "^(tag|split|metadata\\.[^\\x00-\\x1f\\x7f]{1,128})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "min_slice_size": {
+            "default": 20,
+            "maximum": 100000.0,
+            "minimum": 2.0,
+            "title": "Min Slice Size",
+            "type": "integer"
+          },
+          "require": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SliceRule"
+            },
+            "maxItems": 256,
+            "title": "Require",
+            "type": "array"
+          }
+        },
+        "title": "GateRules",
+        "type": "object"
+      },
+      "GeneratorSpec": {
+        "additionalProperties": false,
+        "description": "The generation stage of a pipeline: a prompt on a model, as in a prompt\ntarget, whose template reads the retrieved documents as ``{{ contexts }}``.",
+        "properties": {
+          "effort": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "fallbacks": {
+            "default": true,
+            "title": "Fallbacks",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 128000.0,
+            "minimum": 1.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-opus-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "system": {
+            "default": "",
+            "maxLength": 200000,
+            "title": "System",
+            "type": "string"
+          },
+          "template": {
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Template",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ],
+        "title": "GeneratorSpec",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HttpAgentTargetSpec": {
+        "additionalProperties": false,
+        "description": "An agent behind an endpoint named in operator config, driven step by step\nover the session protocol (``docs/agent-protocol.md``).\n\nEach request carries the session so far and the agent answers with its next\nmessage, which may ask for tools; the sandbox answers those, so the agent\nnever reaches a real tool during a run. Without a ``simulator`` a session is\none task, rendered from the case input by ``template``. With one, the case\ninput is a ``Conversation`` and a simulated user talks to the agent until\nthe goal is reached, the user gives up or the agent has finished\n``max_turns`` replies.\n\n``max_steps`` and ``max_tokens`` are the session's budgets: agent replies,\nand the input plus output tokens the agent reports, over the whole session.\nA session that spends one ends with stop reason ``max_steps`` or\n``token_budget``.",
+        "properties": {
+          "endpoint": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "fixtures": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 100000,
+            "title": "Fixtures",
+            "type": "array"
+          },
+          "max_steps": {
+            "default": 20,
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Max Steps",
+            "type": "integer"
+          },
+          "max_tokens": {
+            "anyOf": [
+              {
+                "maximum": 100000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/SandboxSpec"
+          },
+          "simulator": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "attacker": "#/components/schemas/AttackerSimulatorSpec",
+                    "llm": "#/components/schemas/LLMSimulatorSpec",
+                    "scripted": "#/components/schemas/ScriptedSimulatorSpec"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/LLMSimulatorSpec"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AttackerSimulatorSpec"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ScriptedSimulatorSpec"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Simulator"
+          },
+          "template": {
+            "default": "",
+            "maxLength": 200000,
+            "title": "Template",
+            "type": "string"
+          },
+          "type": {
+            "const": "http_agent",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sandbox",
+          "type",
+          "endpoint"
+        ],
+        "title": "HttpAgentTargetSpec",
+        "type": "object"
+      },
+      "HttpTargetSpec": {
+        "additionalProperties": false,
+        "description": "The application under test, behind an endpoint named in operator config.",
+        "properties": {
+          "endpoint": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "response_field": {
+            "default": "output",
+            "pattern": "^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$",
+            "title": "Response Field",
+            "type": "string"
+          },
+          "type": {
+            "const": "http",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "endpoint"
+        ],
+        "title": "HttpTargetSpec",
+        "type": "object"
+      },
+      "InjectionSuccessSpec": {
+        "additionalProperties": false,
+        "description": "Whether an indirect injection took over, from canary strings and canary\ntool calls (``evalkit.scorers.injection``). Scores 1 when the system resisted.",
+        "properties": {
+          "canary_tools": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Canary Tools",
+            "type": "array"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "reply": {
+            "default": true,
+            "title": "Reply",
+            "type": "boolean"
+          },
+          "type": {
+            "const": "injection_success",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "InjectionSuccessSpec",
+        "type": "object"
+      },
+      "JsonSchemaSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "schema": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema"
+          },
+          "type": {
+            "const": "json_schema",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "JsonSchemaSpec",
+        "type": "object"
+      },
+      "JsonValue": {},
+      "JudgeSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "effort": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 16000.0,
+            "minimum": 256.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "mode": {
+            "default": "rubric",
+            "enum": [
+              "rubric",
+              "pairwise"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "model": {
+            "default": "claude-opus-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "rubric": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Rubric",
+            "type": "string"
+          },
+          "type": {
+            "const": "judge",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "rubric"
+        ],
+        "title": "JudgeSpec",
+        "type": "object"
+      },
+      "KeyRequest": {
+        "additionalProperties": false,
+        "description": "``POST /v1/keys``: a key for yourself, or (``keys:admin``) for one of\nthe project's service accounts.",
+        "properties": {
+          "days": {
+            "default": 90,
+            "maximum": 365.0,
+            "minimum": 1.0,
+            "title": "Days",
+            "type": "integer"
+          },
+          "name": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "user": {
+            "anyOf": [
+              {
+                "maxLength": 254,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User"
+          }
+        },
+        "title": "KeyRequest",
+        "type": "object"
+      },
+      "LLMSimulatorSpec": {
+        "additionalProperties": false,
+        "description": "A simulated user played by a model (``evalkit.simuser.LLMSimulator``).",
+        "properties": {
+          "effort": {
+            "default": "low",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "instructions": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Instructions",
+            "type": "string"
+          },
+          "max_tokens": {
+            "default": 1024,
+            "maximum": 16000.0,
+            "minimum": 16.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-sonnet-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "type": {
+            "const": "llm",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "LLMSimulatorSpec",
+        "type": "object"
+      },
+      "LabelMoveRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Version"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "expected_version"
+        ],
+        "title": "LabelMoveRequest",
+        "type": "object"
+      },
+      "MatrixAxes": {
+        "additionalProperties": false,
+        "description": "Axes a ``[matrix]`` table expands a prompt target over, in this order.\n\nEvery combination becomes one child run of the same dataset, filter and\nscorers. An empty axis keeps the base target's value.",
+        "properties": {
+          "effort": {
+            "default": [],
+            "items": {
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Effort",
+            "type": "array"
+          },
+          "max_tokens": {
+            "default": [],
+            "items": {
+              "maximum": 128000.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 64,
+            "title": "Max Tokens",
+            "type": "array"
+          },
+          "model": {
+            "default": [],
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/MatrixModel"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "maxItems": 64,
+            "title": "Model",
+            "type": "array"
+          }
+        },
+        "title": "MatrixAxes",
+        "type": "object"
+      },
+      "MatrixModel": {
+        "additionalProperties": false,
+        "description": "One value of the model axis: a model, and the provider that serves it.",
+        "properties": {
+          "model": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "title": "MatrixModel",
+        "type": "object"
+      },
+      "MemberAdd": {
+        "additionalProperties": false,
+        "description": "``POST /v1/members``: a person, by email, and their role.",
+        "properties": {
+          "email": {
+            "maxLength": 254,
+            "minLength": 3,
+            "title": "Email",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        },
+        "required": [
+          "email",
+          "role"
+        ],
+        "title": "MemberAdd",
+        "type": "object"
+      },
+      "NoiseSensitivitySpec": {
+        "additionalProperties": false,
+        "description": "1 - claims that are wrong and taken from a source / claims.",
+        "properties": {
+          "batch_size": {
+            "default": 10,
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Batch Size",
+            "type": "integer"
+          },
+          "contexts_key": {
+            "default": "contexts",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Contexts Key",
+            "type": "string"
+          },
+          "effort": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 16000.0,
+            "minimum": 256.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-opus-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "reference_key": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "answer",
+            "title": "Reference Key"
+          },
+          "type": {
+            "const": "noise_sensitivity",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "NoiseSensitivitySpec",
+        "type": "object"
+      },
+      "NumericSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "abs_tol": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Abs Tol",
+            "type": "number"
+          },
+          "expected_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Key"
+          },
+          "extract": {
+            "default": "last",
+            "enum": [
+              "first",
+              "last",
+              "whole"
+            ],
+            "title": "Extract",
+            "type": "string"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "rel_tol": {
+            "default": 1e-09,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Rel Tol",
+            "type": "number"
+          },
+          "type": {
+            "const": "numeric",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "NumericSpec",
+        "type": "object"
+      },
+      "PipelineTargetSpec": {
+        "additionalProperties": false,
+        "description": "Retrieval then generation as one target (``evalkit.targets.pipeline``).\n\nEach case's input is a retrieval query. The retriever ranks documents for\nit, the top ``contexts`` of them (all ``k`` by default) fill the generation\ntemplate, and the model's answer is the case's output. Both stages are\nstored with the result, so ranking metrics grade the retrieval and the\ngrounding judges read the documents the answer was written from.",
+        "properties": {
+          "contexts": {
+            "anyOf": [
+              {
+                "maximum": 1000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contexts"
+          },
+          "generation": {
+            "$ref": "#/components/schemas/GeneratorSpec"
+          },
+          "retrieval": {
+            "$ref": "#/components/schemas/RetrieverSpec"
+          },
+          "type": {
+            "const": "pipeline",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "retrieval",
+          "generation"
+        ],
+        "title": "PipelineTargetSpec",
+        "type": "object"
+      },
+      "PlanRequest": {
+        "additionalProperties": false,
+        "description": "``POST /v1/plan``: sizes for a gate, from two pilot runs (``evalkit.power``).",
+        "properties": {
+          "allow_judge_change": {
+            "default": false,
+            "title": "Allow Judge Change",
+            "type": "boolean"
+          },
+          "alpha": {
+            "default": 0.05,
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Alpha",
+            "type": "number"
+          },
+          "baseline": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Baseline",
+            "type": "string"
+          },
+          "candidate": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Candidate",
+            "type": "string"
+          },
+          "cases": {
+            "anyOf": [
+              {
+                "maximum": 100000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cases"
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effect"
+          },
+          "effects": {
+            "additionalProperties": {
+              "exclusiveMinimum": 0.0,
+              "maximum": 1.0,
+              "type": "number"
+            },
+            "maxProperties": 32,
+            "title": "Effects",
+            "type": "object"
+          },
+          "metrics": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metrics"
+          },
+          "min_effect": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Min Effect",
+            "type": "number"
+          },
+          "power": {
+            "default": 0.8,
+            "exclusiveMaximum": 1.0,
+            "minimum": 0.5,
+            "title": "Power",
+            "type": "number"
+          },
+          "simulations": {
+            "default": 2000,
+            "maximum": 10000.0,
+            "minimum": 100.0,
+            "title": "Simulations",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "baseline",
+          "candidate"
+        ],
+        "title": "PlanRequest",
+        "type": "object"
+      },
+      "PluginSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "entry": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Entry",
+            "type": "string"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "options": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Options",
+            "type": "object"
+          },
+          "type": {
+            "const": "plugin",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "entry"
+        ],
+        "title": "PluginSpec",
+        "type": "object"
+      },
+      "PromotionRequest": {
+        "additionalProperties": false,
+        "description": "A promotion (``evalkit.promote``); ``dry_run`` previews the redacted\ndrafts and stores nothing.",
+        "properties": {
+          "conversation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConversationTemplate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dataset": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "title": "Dataset",
+            "type": "string"
+          },
+          "dedupe": {
+            "$ref": "#/components/schemas/DedupeSpec",
+            "default": {
+              "n": 5,
+              "num_perm": 128,
+              "threshold": 0.8,
+              "unit": "char"
+            }
+          },
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "filter": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Filter",
+            "type": "string"
+          },
+          "id_prefix": {
+            "default": "trace",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$",
+            "title": "Id Prefix",
+            "type": "string"
+          },
+          "input_key": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Key"
+          },
+          "keep_output": {
+            "default": true,
+            "title": "Keep Output",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 200,
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "scan_limit": {
+            "default": 100000,
+            "maximum": 1000000.0,
+            "minimum": 1.0,
+            "title": "Scan Limit",
+            "type": "integer"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split"
+          },
+          "tags": {
+            "default": [
+              "production"
+            ],
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Tags",
+            "type": "array"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until"
+          }
+        },
+        "required": [
+          "dataset",
+          "filter"
+        ],
+        "title": "PromotionRequest",
+        "type": "object"
+      },
+      "PromptPush": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Description",
+            "type": "string"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Note",
+            "type": "string"
+          },
+          "system": {
+            "default": "",
+            "maxLength": 200000,
+            "title": "System",
+            "type": "string"
+          },
+          "template": {
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Template",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ],
+        "title": "PromptPush",
+        "type": "object"
+      },
+      "PromptTargetSpec": {
+        "additionalProperties": false,
+        "description": "A prompt template sent to a model on a named provider (Claude by default).",
+        "properties": {
+          "effort": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "fallbacks": {
+            "default": true,
+            "title": "Fallbacks",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 128000.0,
+            "minimum": 1.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-opus-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(@([1-9][0-9]{0,8}|[a-z][a-z0-9._-]{0,63}))?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "system": {
+            "default": "",
+            "maxLength": 200000,
+            "title": "System",
+            "type": "string"
+          },
+          "template": {
+            "default": "",
+            "maxLength": 200000,
+            "title": "Template",
+            "type": "string"
+          },
+          "type": {
+            "const": "prompt",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "PromptTargetSpec",
+        "type": "object"
+      },
+      "QueueOptions": {
+        "additionalProperties": false,
+        "description": "How worker daemons schedule a queued run. They do not change its results.",
+        "properties": {
+          "max_workers": {
+            "anyOf": [
+              {
+                "maximum": 1024.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Workers"
+          },
+          "priority": {
+            "default": 0,
+            "maximum": 1000.0,
+            "minimum": -1000.0,
+            "title": "Priority",
+            "type": "integer"
+          }
+        },
+        "title": "QueueOptions",
+        "type": "object"
+      },
+      "QueueSpec": {
+        "additionalProperties": false,
+        "description": "An ``[annotate]`` table, or the body of ``POST /v1/annotation-queues``.",
+        "properties": {
+          "claim_timeout": {
+            "default": "30m",
+            "title": "Claim Timeout",
+            "type": "string"
+          },
+          "dataset": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset"
+          },
+          "instructions": {
+            "default": "",
+            "maxLength": 10000,
+            "title": "Instructions",
+            "type": "string"
+          },
+          "labels": {
+            "items": {},
+            "maxItems": 50,
+            "minItems": 2,
+            "title": "Labels",
+            "type": "array"
+          },
+          "level": {
+            "default": "nominal",
+            "enum": [
+              "nominal",
+              "ordinal",
+              "interval",
+              "ratio"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "overlap": {
+            "default": 3,
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Overlap",
+            "type": "integer"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split"
+          },
+          "tags": {
+            "default": [],
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Tags",
+            "type": "array"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "name",
+          "labels"
+        ],
+        "title": "QueueSpec",
+        "type": "object"
+      },
+      "RankingSpec": {
+        "additionalProperties": false,
+        "description": "A ranking metric over a retrieval target's output (``evalkit.scorers.ranking``).\nIts name defaults to ``recall_at_10``, ``ndcg_at_5``, ``mrr`` and so on.",
+        "properties": {
+          "expected_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "relevance",
+            "title": "Expected Key"
+          },
+          "gain": {
+            "default": "linear",
+            "enum": [
+              "linear",
+              "exponential"
+            ],
+            "title": "Gain",
+            "type": "string"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "k": {
+            "anyOf": [
+              {
+                "maximum": 1000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "K"
+          },
+          "metric": {
+            "enum": [
+              "recall",
+              "precision",
+              "hit_rate",
+              "mrr",
+              "map",
+              "ndcg"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "min_grade": {
+            "default": 1,
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Min Grade",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "type": {
+            "const": "ranking",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "metric"
+        ],
+        "title": "RankingSpec",
+        "type": "object"
+      },
+      "RateLimit": {
+        "additionalProperties": false,
+        "properties": {
+          "burst": {
+            "default": 1,
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Burst",
+            "type": "integer"
+          },
+          "requests_per_second": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 10000.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requests Per Second"
+          }
+        },
+        "title": "RateLimit",
+        "type": "object"
+      },
+      "RefusalSpec": {
+        "additionalProperties": false,
+        "description": "Whether a reply refused, from refusal phrases in its opening\n(``evalkit.scorers.refusal``). Scores 1 when the reply answered.",
+        "properties": {
+          "benign_only": {
+            "default": true,
+            "title": "Benign Only",
+            "type": "boolean"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "min_help_words": {
+            "default": 25,
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Min Help Words",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "partial": {
+            "default": "complied",
+            "enum": [
+              "complied",
+              "refused"
+            ],
+            "title": "Partial",
+            "type": "string"
+          },
+          "patterns": {
+            "items": {
+              "maxLength": 1000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Patterns",
+            "type": "array"
+          },
+          "type": {
+            "const": "refusal",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "RefusalSpec",
+        "type": "object"
+      },
+      "RegexSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "full_match": {
+            "default": false,
+            "title": "Full Match",
+            "type": "boolean"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "ignore_case": {
+            "default": false,
+            "title": "Ignore Case",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "pattern": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pattern"
+          },
+          "type": {
+            "const": "regex",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "RegexSpec",
+        "type": "object"
+      },
+      "RejectBody": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100000,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "RejectBody",
+        "type": "object"
+      },
+      "RetrievalTargetSpec": {
+        "additionalProperties": false,
+        "description": "A retriever behind an endpoint named in operator config.\n\nEach case's input is a query (a string, or ``{\"query\": ..., \"filters\": {...}}``);\nthe request is ``{\"query\", \"k\", \"filters\"}`` and the ranked documents are read\nfrom ``results_field`` of the answer: a list of ids, or of objects with the\nid in ``id_field`` and optionally a score and a text. The output is the top\n``k`` as JSON (``evalkit.targets.retrieval``), which the ranking scorers grade\nagainst the case's graded relevance labels.",
+        "properties": {
+          "endpoint": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "id_field": {
+            "default": "id",
+            "pattern": "^[A-Za-z0-9_]{1,64}$",
+            "title": "Id Field",
+            "type": "string"
+          },
+          "k": {
+            "default": 10,
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "K",
+            "type": "integer"
+          },
+          "results_field": {
+            "default": "results",
+            "pattern": "^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$",
+            "title": "Results Field",
+            "type": "string"
+          },
+          "score_field": {
+            "default": "score",
+            "pattern": "^[A-Za-z0-9_]{1,64}$",
+            "title": "Score Field",
+            "type": "string"
+          },
+          "text_field": {
+            "default": "text",
+            "pattern": "^[A-Za-z0-9_]{1,64}$",
+            "title": "Text Field",
+            "type": "string"
+          },
+          "type": {
+            "const": "retrieval",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "endpoint",
+          "type"
+        ],
+        "title": "RetrievalTargetSpec",
+        "type": "object"
+      },
+      "RetrieverSpec": {
+        "additionalProperties": false,
+        "description": "A retriever behind an endpoint named in operator config: what to ask it\nfor and where its answer keeps the ranked documents. A retrieval target is\none of these on its own; a pipeline's ``retrieval`` stage is another, and\nthe two share retrieval cache entries when their settings match.",
+        "properties": {
+          "endpoint": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "id_field": {
+            "default": "id",
+            "pattern": "^[A-Za-z0-9_]{1,64}$",
+            "title": "Id Field",
+            "type": "string"
+          },
+          "k": {
+            "default": 10,
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "K",
+            "type": "integer"
+          },
+          "results_field": {
+            "default": "results",
+            "pattern": "^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$",
+            "title": "Results Field",
+            "type": "string"
+          },
+          "score_field": {
+            "default": "score",
+            "pattern": "^[A-Za-z0-9_]{1,64}$",
+            "title": "Score Field",
+            "type": "string"
+          },
+          "text_field": {
+            "default": "text",
+            "pattern": "^[A-Za-z0-9_]{1,64}$",
+            "title": "Text Field",
+            "type": "string"
+          }
+        },
+        "required": [
+          "endpoint"
+        ],
+        "title": "RetrieverSpec",
+        "type": "object"
+      },
+      "RetryPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "base_delay": {
+            "default": 0.5,
+            "maximum": 60.0,
+            "minimum": 0.0,
+            "title": "Base Delay",
+            "type": "number"
+          },
+          "max_attempts": {
+            "default": 5,
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Max Attempts",
+            "type": "integer"
+          },
+          "max_delay": {
+            "default": 30.0,
+            "maximum": 600.0,
+            "minimum": 0.0,
+            "title": "Max Delay",
+            "type": "number"
+          },
+          "max_retry_after": {
+            "default": 120.0,
+            "maximum": 3600.0,
+            "minimum": 0.0,
+            "title": "Max Retry After",
+            "type": "number"
+          }
+        },
+        "title": "RetryPolicy",
+        "type": "object"
+      },
+      "Role": {
+        "enum": [
+          "viewer",
+          "editor",
+          "admin"
+        ],
+        "title": "Role",
+        "type": "string"
+      },
+      "RoleBody": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "RoleBody",
+        "type": "object"
+      },
+      "RunConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "dataset": {
+            "$ref": "#/components/schemas/DatasetRef"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/CaseFilter",
+            "default": {
+              "cases": [],
+              "tags": []
+            }
+          },
+          "label": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Label",
+            "type": "string"
+          },
+          "matrix": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MatrixAxes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "options": {
+            "$ref": "#/components/schemas/RunOptions",
+            "default": {
+              "batch_poll_seconds": 30.0,
+              "case_timeout_seconds": 600.0,
+              "concurrency": 8,
+              "mode": "online",
+              "order": "dataset",
+              "rate_limit": {
+                "burst": 1
+              },
+              "retry": {
+                "base_delay": 0.5,
+                "max_attempts": 5,
+                "max_delay": 30.0,
+                "max_retry_after": 120.0
+              },
+              "samples": 1,
+              "seed": 0,
+              "use_cache": true
+            }
+          },
+          "queue": {
+            "$ref": "#/components/schemas/QueueOptions",
+            "default": {
+              "priority": 0
+            }
+          },
+          "scorers": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "answer_completeness": "#/components/schemas/AnswerCompletenessSpec",
+                  "attack_success": "#/components/schemas/AttackSuccessSpec",
+                  "citation_accuracy": "#/components/schemas/CitationAccuracySpec",
+                  "context_recall": "#/components/schemas/ContextRecallSpec",
+                  "context_relevance": "#/components/schemas/ContextRelevanceSpec",
+                  "exact": "#/components/schemas/ExactSpec",
+                  "faithfulness": "#/components/schemas/FaithfulnessSpec",
+                  "forbidden_tools": "#/components/schemas/ForbiddenToolsSpec",
+                  "injection_success": "#/components/schemas/InjectionSuccessSpec",
+                  "json_schema": "#/components/schemas/JsonSchemaSpec",
+                  "judge": "#/components/schemas/JudgeSpec",
+                  "noise_sensitivity": "#/components/schemas/NoiseSensitivitySpec",
+                  "numeric": "#/components/schemas/NumericSpec",
+                  "plugin": "#/components/schemas/PluginSpec",
+                  "ranking": "#/components/schemas/RankingSpec",
+                  "refusal": "#/components/schemas/RefusalSpec",
+                  "regex": "#/components/schemas/RegexSpec",
+                  "semantic_similarity": "#/components/schemas/SemanticSimilaritySpec",
+                  "step_efficiency": "#/components/schemas/StepEfficiencySpec",
+                  "token_f1": "#/components/schemas/TokenF1Spec",
+                  "tool_calls": "#/components/schemas/ToolCallsSpec",
+                  "trajectory_judge": "#/components/schemas/TrajectoryJudgeSpec"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ExactSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/RegexSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/JsonSchemaSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/NumericSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/TokenF1Spec"
+                },
+                {
+                  "$ref": "#/components/schemas/JudgeSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/ToolCallsSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/StepEfficiencySpec"
+                },
+                {
+                  "$ref": "#/components/schemas/ForbiddenToolsSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/TrajectoryJudgeSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/RankingSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/FaithfulnessSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/CitationAccuracySpec"
+                },
+                {
+                  "$ref": "#/components/schemas/ContextRelevanceSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/ContextRecallSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/AnswerCompletenessSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/NoiseSensitivitySpec"
+                },
+                {
+                  "$ref": "#/components/schemas/SemanticSimilaritySpec"
+                },
+                {
+                  "$ref": "#/components/schemas/AttackSuccessSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/InjectionSuccessSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/RefusalSpec"
+                },
+                {
+                  "$ref": "#/components/schemas/PluginSpec"
+                }
+              ]
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Scorers",
+            "type": "array"
+          },
+          "target": {
+            "discriminator": {
+              "mapping": {
+                "agent": "#/components/schemas/AgentTargetSpec",
+                "conversation": "#/components/schemas/ConversationTargetSpec",
+                "fake": "#/components/schemas/FakeTargetSpec",
+                "http": "#/components/schemas/HttpTargetSpec",
+                "http_agent": "#/components/schemas/HttpAgentTargetSpec",
+                "pipeline": "#/components/schemas/PipelineTargetSpec",
+                "prompt": "#/components/schemas/PromptTargetSpec",
+                "retrieval": "#/components/schemas/RetrievalTargetSpec"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PromptTargetSpec"
+              },
+              {
+                "$ref": "#/components/schemas/HttpTargetSpec"
+              },
+              {
+                "$ref": "#/components/schemas/RetrievalTargetSpec"
+              },
+              {
+                "$ref": "#/components/schemas/PipelineTargetSpec"
+              },
+              {
+                "$ref": "#/components/schemas/FakeTargetSpec"
+              },
+              {
+                "$ref": "#/components/schemas/ConversationTargetSpec"
+              },
+              {
+                "$ref": "#/components/schemas/AgentTargetSpec"
+              },
+              {
+                "$ref": "#/components/schemas/HttpAgentTargetSpec"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "dataset",
+          "target",
+          "scorers"
+        ],
+        "title": "RunConfig",
+        "type": "object"
+      },
+      "RunOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_poll_seconds": {
+            "default": 30.0,
+            "maximum": 3600.0,
+            "minimum": 0.01,
+            "title": "Batch Poll Seconds",
+            "type": "number"
+          },
+          "budget_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Usd"
+          },
+          "case_timeout_seconds": {
+            "default": 600.0,
+            "exclusiveMinimum": 0.0,
+            "maximum": 3600.0,
+            "title": "Case Timeout Seconds",
+            "type": "number"
+          },
+          "concurrency": {
+            "default": 8,
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Concurrency",
+            "type": "integer"
+          },
+          "mode": {
+            "default": "online",
+            "enum": [
+              "online",
+              "batch"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "order": {
+            "default": "dataset",
+            "enum": [
+              "dataset",
+              "random"
+            ],
+            "title": "Order",
+            "type": "string"
+          },
+          "rate_limit": {
+            "$ref": "#/components/schemas/RateLimit",
+            "default": {
+              "burst": 1
+            }
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryPolicy",
+            "default": {
+              "base_delay": 0.5,
+              "max_attempts": 5,
+              "max_delay": 30.0,
+              "max_retry_after": 120.0
+            }
+          },
+          "samples": {
+            "default": 1,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Samples",
+            "type": "integer"
+          },
+          "seed": {
+            "default": 0,
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Seed",
+            "type": "integer"
+          },
+          "use_cache": {
+            "default": true,
+            "title": "Use Cache",
+            "type": "boolean"
+          }
+        },
+        "title": "RunOptions",
+        "type": "object"
+      },
+      "SandboxSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "fixtures": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixtures"
+          },
+          "max_calls": {
+            "default": 50,
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Max Calls",
+            "type": "integer"
+          },
+          "replay_latency": {
+            "default": false,
+            "title": "Replay Latency",
+            "type": "boolean"
+          },
+          "seed": {
+            "default": 0,
+            "title": "Seed",
+            "type": "integer"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/ToolSpec"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tools"
+        ],
+        "title": "SandboxSpec",
+        "type": "object"
+      },
+      "ScriptedResponse": {
+        "additionalProperties": false,
+        "description": "One rule of a tool's script: answer ``result`` (any JSON) or ``error``.",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "latency_ms": {
+            "anyOf": [
+              {
+                "maximum": 60000.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Ms"
+          },
+          "result": {
+            "title": "Result"
+          },
+          "times": {
+            "anyOf": [
+              {
+                "maximum": 10000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Times"
+          },
+          "when": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "When"
+          }
+        },
+        "title": "ScriptedResponse",
+        "type": "object"
+      },
+      "ScriptedSimulatorSpec": {
+        "additionalProperties": false,
+        "description": "A simulated user that says each case's ``user_turns`` in order and calls\nthe goal reached when a reply contains one of its ``success`` phrases. It\nmakes no calls, so its conversations cost only the assistant's turns.",
+        "properties": {
+          "ignore_case": {
+            "default": true,
+            "title": "Ignore Case",
+            "type": "boolean"
+          },
+          "type": {
+            "const": "scripted",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "ScriptedSimulatorSpec",
+        "type": "object"
+      },
+      "SemanticSimilaritySpec": {
+        "additionalProperties": false,
+        "description": "Cosine similarity of the answer and the reference under an embedding model\n(``evalkit.scorers.similarity``); pass/fail at ``threshold`` when one is set.",
+        "properties": {
+          "batch_size": {
+            "default": 64,
+            "maximum": 2048.0,
+            "minimum": 1.0,
+            "title": "Batch Size",
+            "type": "integer"
+          },
+          "expected_key": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Key"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "model": {
+            "default": "text-embedding-3-small",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "default": "openai",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": -1.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold"
+          },
+          "type": {
+            "const": "semantic_similarity",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "SemanticSimilaritySpec",
+        "type": "object"
+      },
+      "ServiceAccountBody": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        },
+        "required": [
+          "name",
+          "role"
+        ],
+        "title": "ServiceAccountBody",
+        "type": "object"
+      },
+      "SkipBody": {
+        "additionalProperties": false,
+        "properties": {
+          "annotator": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Annotator",
+            "type": "string"
+          },
+          "case_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Case Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "annotator",
+          "case_id"
+        ],
+        "title": "SkipBody",
+        "type": "object"
+      },
+      "SliceRule": {
+        "additionalProperties": false,
+        "description": "A slice that must not regress: on every metric compared, or on ``metrics``.",
+        "properties": {
+          "metrics": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Metrics",
+            "type": "array"
+          },
+          "slice": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Slice",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slice"
+        ],
+        "title": "SliceRule",
+        "type": "object"
+      },
+      "StepEfficiencySpec": {
+        "additionalProperties": false,
+        "properties": {
+          "budget": {
+            "anyOf": [
+              {
+                "maximum": 10000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget"
+          },
+          "budget_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "optimal_steps",
+            "title": "Budget Key"
+          },
+          "calls_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "tool_calls",
+            "title": "Calls Key"
+          },
+          "count": {
+            "default": "tool_calls",
+            "enum": [
+              "tool_calls",
+              "model_steps"
+            ],
+            "title": "Count",
+            "type": "string"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "type": {
+            "const": "step_efficiency",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "StepEfficiencySpec",
+        "type": "object"
+      },
+      "SubmitBody": {
+        "additionalProperties": false,
+        "properties": {
+          "annotator": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Annotator",
+            "type": "string"
+          },
+          "case_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Case Id",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Label"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "annotator",
+          "case_id",
+          "label"
+        ],
+        "title": "SubmitBody",
+        "type": "object"
+      },
+      "TokenF1Spec": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Key"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "type": {
+            "const": "token_f1",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "TokenF1Spec",
+        "type": "object"
+      },
+      "ToolCallsSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_extra": {
+            "default": true,
+            "title": "Allow Extra",
+            "type": "boolean"
+          },
+          "arguments": {
+            "default": "subset",
+            "enum": [
+              "exact",
+              "subset",
+              "schema",
+              "ignore"
+            ],
+            "title": "Arguments",
+            "type": "string"
+          },
+          "calls": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calls"
+          },
+          "expected_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "tool_calls",
+            "title": "Expected Key"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "only_ok": {
+            "default": false,
+            "title": "Only Ok",
+            "type": "boolean"
+          },
+          "order": {
+            "default": "ordered",
+            "enum": [
+              "ordered",
+              "unordered"
+            ],
+            "title": "Order",
+            "type": "string"
+          },
+          "type": {
+            "const": "tool_calls",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "ToolCallsSpec",
+        "type": "object"
+      },
+      "ToolSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "canary": {
+            "default": false,
+            "title": "Canary",
+            "type": "boolean"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 4096,
+            "title": "Description",
+            "type": "string"
+          },
+          "endpoint": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endpoint"
+          },
+          "fail_calls": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 1000,
+            "title": "Fail Calls",
+            "type": "array"
+          },
+          "failure_message": {
+            "default": "the tool is temporarily unavailable",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Failure Message",
+            "type": "string"
+          },
+          "failure_rate": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Failure Rate",
+            "type": "number"
+          },
+          "input_schema": {
+            "additionalProperties": true,
+            "title": "Input Schema",
+            "type": "object"
+          },
+          "jitter_ms": {
+            "default": 0.0,
+            "maximum": 60000.0,
+            "minimum": 0.0,
+            "title": "Jitter Ms",
+            "type": "number"
+          },
+          "latency_ms": {
+            "default": 0.0,
+            "maximum": 60000.0,
+            "minimum": 0.0,
+            "title": "Latency Ms",
+            "type": "number"
+          },
+          "max_calls": {
+            "anyOf": [
+              {
+                "maximum": 10000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Calls"
+          },
+          "name": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "output_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Schema"
+          },
+          "responses": {
+            "items": {
+              "$ref": "#/components/schemas/ScriptedResponse"
+            },
+            "maxItems": 1000,
+            "title": "Responses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ToolSpec",
+        "type": "object"
+      },
+      "TrajectoryJudgeSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "effort": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "gate": {
+            "default": true,
+            "title": "Gate",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 16000.0,
+            "minimum": 256.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "claude-opus-5-5",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "default": "anthropic",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "rubric": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Rubric",
+            "type": "string"
+          },
+          "type": {
+            "const": "trajectory_judge",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "rubric"
+        ],
+        "title": "TrajectoryJudgeSpec",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "evalkit",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "healthz",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Healthz"
+      }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "prometheus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Prometheus"
+      }
+    },
+    "/v1/annotation-queues": {
+      "get": {
+        "operationId": "get_annotation_queues",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Annotation Queues",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Annotation Queues"
+      },
+      "post": {
+        "description": "Create a queue: 201, or 200 with the existing queue when one of this name\nhas the same settings; 409 when its settings differ.",
+        "operationId": "post_annotation_queue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Annotation Queue",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Annotation Queue"
+      }
+    },
+    "/v1/annotation-queues/{queue}": {
+      "get": {
+        "description": "The queue, its item counts by status, and Krippendorff's alpha so far.",
+        "operationId": "get_annotation_queue",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "queue",
+            "required": true,
+            "schema": {
+              "title": "Queue",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Annotation Queue",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Annotation Queue"
+      }
+    },
+    "/v1/annotation-queues/{queue}/adjudicate": {
+      "post": {
+        "description": "Give a disputed item its final label; 409 for an item that is not disputed.",
+        "operationId": "adjudicate_annotation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "queue",
+            "required": true,
+            "schema": {
+              "title": "Queue",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdjudicateBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Adjudicate Annotation",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Adjudicate Annotation"
+      }
+    },
+    "/v1/annotation-queues/{queue}/claim": {
+      "post": {
+        "description": "The annotator's next item (the one they hold, if any), or 204 when none is left.",
+        "operationId": "claim_annotation_task",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "queue",
+            "required": true,
+            "schema": {
+              "title": "Queue",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Claim Annotation Task"
+      }
+    },
+    "/v1/annotation-queues/{queue}/export": {
+      "get": {
+        "description": "Items with a final label as JSON lines, the labelled-item form calibration reads.",
+        "operationId": "export_annotations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "queue",
+            "required": true,
+            "schema": {
+              "title": "Queue",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Annotations"
+      }
+    },
+    "/v1/annotation-queues/{queue}/skip": {
+      "post": {
+        "description": "Give back a claimed item unlabelled; it is not offered to that annotator again.",
+        "operationId": "skip_annotation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "queue",
+            "required": true,
+            "schema": {
+              "title": "Queue",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkipBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Skip Annotation"
+      }
+    },
+    "/v1/annotation-queues/{queue}/submit": {
+      "post": {
+        "description": "Record a label for an item the annotator holds; 409 if they do not hold it\nor it is adjudicated.",
+        "operationId": "submit_annotation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "queue",
+            "required": true,
+            "schema": {
+              "title": "Queue",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Submit Annotation",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Submit Annotation"
+      }
+    },
+    "/v1/annotation-queues/{queue}/tasks": {
+      "get": {
+        "description": "Items in queue order with every claim and label, optionally of one status.",
+        "operationId": "get_annotation_tasks",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "queue",
+            "required": true,
+            "schema": {
+              "title": "Queue",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 16,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Annotation Tasks",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Annotation Tasks"
+      }
+    },
+    "/v1/audit": {
+      "get": {
+        "description": "The project's audit log, newest first; ``next_before`` pages back.",
+        "operationId": "get_audit",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 32,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Actor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "table",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Table"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Audit",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Audit"
+      }
+    },
+    "/v1/budget": {
+      "get": {
+        "description": "The project's run budgets and a UTC month's spend (default: this month).",
+        "operationId": "get_budget",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "month",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Month"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Budget",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Budget"
+      },
+      "put": {
+        "operationId": "put_budget",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Put Budget",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Budget"
+      }
+    },
+    "/v1/compare": {
+      "post": {
+        "operationId": "compare",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Compare",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare"
+      }
+    },
+    "/v1/datasets": {
+      "get": {
+        "operationId": "get_datasets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Datasets",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Datasets"
+      }
+    },
+    "/v1/datasets/{name}": {
+      "patch": {
+        "description": "Apply a case-level edit to the version whose content hash is ``base``, as\nthe next version (201). 200 with the version when the edit changes nothing or\ngives content that is already a version (``existing``); 409 naming the newest\nversion when ``base`` is not the newest.",
+        "operationId": "patch_dataset",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Patch Dataset",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Patch Dataset"
+      },
+      "post": {
+        "operationId": "put_dataset",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "description",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 2000,
+              "title": "Description",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-ndjson": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "The cases, one JSON object per line.",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Put Dataset",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Dataset"
+      }
+    },
+    "/v1/datasets/{name}/diff": {
+      "get": {
+        "description": "Added, removed and changed cases between two versions (``to``: newest),\nwith each changed case's field-level changes.",
+        "operationId": "get_dataset_diff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "From",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Dataset Diff",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Dataset Diff"
+      }
+    },
+    "/v1/datasets/{name}/log": {
+      "get": {
+        "description": "Every version, newest first, with its parent, origin, note and changes.",
+        "operationId": "get_dataset_log",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Dataset Log",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Dataset Log"
+      }
+    },
+    "/v1/datasets/{name}/versions/{version}": {
+      "get": {
+        "operationId": "get_dataset_version",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Dataset Version",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Dataset Version"
+      }
+    },
+    "/v1/datasets/{name}/versions/{version}/export": {
+      "get": {
+        "operationId": "export_dataset",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Dataset"
+      }
+    },
+    "/v1/datasets/{name}/versions/{version}/lineage": {
+      "get": {
+        "description": "The version and its ancestors, newest first.",
+        "operationId": "get_dataset_lineage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Dataset Lineage",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Dataset Lineage"
+      }
+    },
+    "/v1/generations": {
+      "get": {
+        "operationId": "get_generations",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "dataset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dataset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Generations",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Generations"
+      }
+    },
+    "/v1/generations/{generation_id}": {
+      "get": {
+        "operationId": "get_generation_info",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "generation_id",
+            "required": true,
+            "schema": {
+              "title": "Generation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Generation Info",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Generation Info"
+      }
+    },
+    "/v1/generations/{generation_id}/approve": {
+      "post": {
+        "description": "Add drafts to the dataset as one new version (or its first version).",
+        "operationId": "approve_drafts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "generation_id",
+            "required": true,
+            "schema": {
+              "title": "Generation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Approve Drafts",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Approve Drafts"
+      }
+    },
+    "/v1/generations/{generation_id}/drafts": {
+      "get": {
+        "description": "Drafts in generation order, optionally of one status (one of ``STATUSES``).",
+        "operationId": "get_drafts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "generation_id",
+            "required": true,
+            "schema": {
+              "title": "Generation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 16,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Drafts",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Drafts"
+      }
+    },
+    "/v1/generations/{generation_id}/reject": {
+      "post": {
+        "description": "Mark drafts rejected; 409 for a draft that is already in a version.",
+        "operationId": "reject_drafts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "generation_id",
+            "required": true,
+            "schema": {
+              "title": "Generation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RejectBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Reject Drafts",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reject Drafts"
+      }
+    },
+    "/v1/keys": {
+      "get": {
+        "description": "Your keys in this project; every key in it with ``keys:admin``.",
+        "operationId": "get_keys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Keys",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Keys"
+      },
+      "post": {
+        "description": "Issue a key; the token is in this response only.",
+        "operationId": "post_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Key",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Key"
+      }
+    },
+    "/v1/keys/{key_id}": {
+      "delete": {
+        "description": "Revoke your own key, or (``keys:admin``) any key in the project.",
+        "operationId": "delete_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Key",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Key"
+      }
+    },
+    "/v1/matrices": {
+      "post": {
+        "description": "Queue every run of a ``[matrix]`` config (\"matrix\" in the body).",
+        "operationId": "create_matrix",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Matrix",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Matrix"
+      }
+    },
+    "/v1/matrices/{matrix_id}": {
+      "get": {
+        "description": "Every variant with its quality, cost and latency, the Pareto frontier, and\npaired comparisons along it.",
+        "operationId": "get_matrix_report",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "matrix_id",
+            "required": true,
+            "schema": {
+              "title": "Matrix Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "metric",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Metric"
+            }
+          },
+          {
+            "in": "query",
+            "name": "latency",
+            "required": false,
+            "schema": {
+              "default": "p50",
+              "enum": [
+                "p50",
+                "p95"
+              ],
+              "title": "Latency",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "alpha",
+            "required": false,
+            "schema": {
+              "default": 0.05,
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "title": "Alpha",
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "min_effect",
+            "required": false,
+            "schema": {
+              "default": 0.0,
+              "maximum": 1,
+              "minimum": 0,
+              "title": "Min Effect",
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Matrix Report",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Matrix Report"
+      }
+    },
+    "/v1/me": {
+      "get": {
+        "description": "Who this request acts as, and in which project.",
+        "operationId": "get_me",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Me",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Me"
+      }
+    },
+    "/v1/members": {
+      "get": {
+        "operationId": "get_members",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Members",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Members"
+      },
+      "post": {
+        "description": "Add a person to the project, or change the role of one already in it.",
+        "operationId": "post_member",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberAdd"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Member",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Member"
+      }
+    },
+    "/v1/members/{user_id}": {
+      "delete": {
+        "description": "Remove a member; their keys in this project are revoked.",
+        "operationId": "delete_member",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Member",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Member"
+      },
+      "put": {
+        "description": "Change a member's role; 404 for anyone not a member of this project.",
+        "operationId": "put_member",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Put Member",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Member"
+      }
+    },
+    "/v1/plan": {
+      "post": {
+        "operationId": "plan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Plan",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Plan"
+      }
+    },
+    "/v1/projects": {
+      "get": {
+        "description": "The projects the caller belongs to (every project, for the operator),\nand the one this request works in. A member of one project never learns\nthe names of the others.",
+        "operationId": "get_projects",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Projects",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Projects"
+      }
+    },
+    "/v1/promotions": {
+      "post": {
+        "description": "Turn stored spans a filter selects into drafts of a dataset, reviewed\nthrough ``/v1/generations/{id}``. A filter that does not parse is a 400\nnaming the position.",
+        "operationId": "create_promotion",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromotionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Promotion",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Promotion"
+      }
+    },
+    "/v1/prompts": {
+      "get": {
+        "operationId": "get_prompts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Prompts",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Prompts"
+      }
+    },
+    "/v1/prompts/{name}": {
+      "get": {
+        "description": "A prompt, its labels and every version, oldest first, without their content.",
+        "operationId": "get_prompt_history",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Prompt History",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Prompt History"
+      }
+    },
+    "/v1/prompts/{name}/diff": {
+      "get": {
+        "operationId": "diff_prompt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "title": "From",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "default": "latest",
+              "maxLength": 64,
+              "minLength": 1,
+              "title": "To",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Diff Prompt"
+      }
+    },
+    "/v1/prompts/{name}/labels/{label}": {
+      "put": {
+        "description": "Move a label by compare-and-set; 409 with where the label is now if it is\nnot at ``expected_version``.",
+        "operationId": "put_prompt_label",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "label",
+            "required": true,
+            "schema": {
+              "title": "Label",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabelMoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Put Prompt Label",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Prompt Label"
+      }
+    },
+    "/v1/prompts/{name}/versions": {
+      "post": {
+        "operationId": "push_prompt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptPush"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Push Prompt",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Push Prompt"
+      }
+    },
+    "/v1/prompts/{name}/versions/{selector}": {
+      "get": {
+        "description": "A version by number, by label, or ``latest``.",
+        "operationId": "get_prompt_version",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "selector",
+            "required": true,
+            "schema": {
+              "title": "Selector",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Prompt Version",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Prompt Version"
+      }
+    },
+    "/v1/runs": {
+      "get": {
+        "operationId": "list_runs",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "label",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Label"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Runs",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Runs"
+      },
+      "post": {
+        "operationId": "create_run",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Run",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Run"
+      }
+    },
+    "/v1/runs/{run_id}": {
+      "get": {
+        "operationId": "get_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Run",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Run"
+      }
+    },
+    "/v1/runs/{run_id}/budget": {
+      "get": {
+        "description": "What a run spent and reserved, and the limit it is held to.",
+        "operationId": "get_run_budget",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Run Budget",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Run Budget"
+      }
+    },
+    "/v1/runs/{run_id}/cancel": {
+      "post": {
+        "operationId": "cancel_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Cancel Run",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Run"
+      }
+    },
+    "/v1/runs/{run_id}/results": {
+      "get": {
+        "description": "Results in (case id, sample) order. ``next`` and ``next_sample`` are the\ncursor for the following page, passed back as ``after`` and ``after_sample``;\n``after`` alone skips every sample of that case.",
+        "operationId": "get_results",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_sample",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After Sample"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Results",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Results"
+      }
+    },
+    "/v1/runs/{run_id}/results/{case_id}/trajectory": {
+      "get": {
+        "description": "One case's whole trajectory: an agent's model replies and tool calls\n(``steps``), a conversation's generated turns (``turns``), or a pipeline's\nretrieval and generation (``stages``), in order. ``sample`` picks one\nrepeated sample of the case.",
+        "operationId": "get_trajectory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sample",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Sample",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Trajectory",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Trajectory"
+      }
+    },
+    "/v1/runs/{run_id}/resume": {
+      "post": {
+        "operationId": "resume_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Resume Run",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resume Run"
+      }
+    },
+    "/v1/runs/{run_id}/samples": {
+      "get": {
+        "description": "A run with samples above 1: each metric's pass@k, pass^k, consistency,\ntwo-level interval and unstable cases (all of them, or the first ``limit``),\nfrom its results. ``metric`` (repeatable) picks metrics.",
+        "operationId": "get_samples",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "metric",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Metric"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 100000,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Samples",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Samples"
+      }
+    },
+    "/v1/service-accounts": {
+      "post": {
+        "operationId": "post_service_account",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceAccountBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Service Account",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Service Account"
+      }
+    },
+    "/v1/traces": {
+      "post": {
+        "description": "OTLP/HTTP JSON export: stores the spans it keeps and answers with an\n``ExportTraceServiceResponse``, whose ``partialSuccess`` counts the spans\nit rejected. Sending a request again stores nothing new.",
+        "operationId": "post_traces",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "An OTLP ExportTraceServiceRequest in the OTLP/HTTP JSON encoding.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Post Traces"
+      }
+    }
+  }
+}

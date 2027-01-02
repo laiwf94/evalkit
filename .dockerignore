@@ -7,3 +7,4 @@
 .hypothesis
 .coverage
 *.db
+**/node_modules

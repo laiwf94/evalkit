@@ -2467,6 +2467,58 @@ reproducible trace ids in tests and replays). With no endpoint configured, traci
 batches from one background thread. When the queue is full, new spans are
 dropped and counted (`et.get_tracer().stats()`) instead of blocking.
 
+### The TypeScript client and Node tracing
+
+`sdk/typescript` is `@evalkit/client`, for Node 20.3 or later, with no
+runtime dependencies. It has three parts:
+
+- **A typed client.** `src/generated.ts` is generated from the API's OpenAPI
+  document by `uv run python -m evalkit.tsgen`. It has one method per
+  operation, named after the handler (`getRun`, `createRun`, `compare`), and
+  an interface for every request body. A test fails when the committed client
+  differs from what the current API would produce. The client talks over
+  `fetch`, and each error code has its own class (`NotFoundError`,
+  `ConflictError`, ...). A GET, PUT or DELETE is retried on connection
+  failures, timeouts, 429, 502, 503 and 504. A POST or PATCH is retried only
+  when the server cannot have acted on it. `Retry-After` is honoured.
+- **Node tracing** (`@evalkit/client/tracing`). The current span follows
+  `AsyncLocalStorage` through `await`, timers and `Promise.all`. Spans go to
+  `/v1/traces` in gzipped OTLP/JSON batches. The encoding, the sampling rule
+  and the environment variables are the same as the Python SDK's.
+- **A gate** for CI jobs that have Node but no Python. It is `gate()` in code,
+  or the `evalkit-gate` command. It exits 0, 1 on a regression, or 2 when it
+  cannot decide. It appends a Markdown table to `GITHUB_STEP_SUMMARY` when
+  that variable is set.
+
+```ts
+import { EvalkitClient, gate } from "@evalkit/client";
+import { configure, trace } from "@evalkit/client/tracing";
+
+const client = new EvalkitClient({ baseUrl: "https://evalkit.internal", token: process.env.EVALKIT_TOKEN });
+await client.uploadDataset("qa", [{ id: "q1", input: { question: "2+2?" }, expected: "4" }]);
+const run = await client.createRun({ label: "pr-42", dataset: { name: "qa" }, target: { type: "fake" }, scorers: [{ type: "exact" }] });
+console.log(await client.waitForRun(String(run.run_id)));
+const result = await gate(client, { baseline: "main", candidate: String(run.run_id) });
+process.exitCode = result.exitCode;
+
+configure({ endpoint: "https://evalkit.internal/v1/traces", token: process.env.EVALKIT_TOKEN, serviceName: "support-bot" });
+const answer = (question: string) =>
+  trace("answer", async (span) => {
+    span.setAttribute("question.length", question.length);
+    return await callModel(question);
+  }, { kind: "server" });
+```
+
+```console
+$ EVALKIT_URL=https://evalkit.internal EVALKIT_TOKEN=... npx evalkit-gate --baseline main --config run.json --label "pr-$PR"
+```
+
+Without options the client reads `EVALKIT_URL`, `EVALKIT_TOKEN` and
+`EVALKIT_PROJECT`. Without `configure`, tracing reads the same `OTEL_*`,
+`EVALKIT_TRACE_TOKEN` and `EVALKIT_PROJECT` variables as the Python SDK.
+With no endpoint, tracing is off, but `traceparent` still passes through. To
+build and test it: `cd sdk/typescript && npm ci && npm run check`.
+
 ### Online evaluators
 
 An online evaluator scores a sample of the production spans as they arrive,
@@ -2787,6 +2839,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Adaptive attacker | `tests/test_redteam_attacker.py` checks every turn of every strategy's plan for 1 to 10 turns, what the attacker reads, adaptive cases built from the bundled suites and every refusal of a bad input; runs adaptive dialogues against a weak and a guarded in-process assistant and checks each stop condition (objective reached, gave up, out of turns, token budget, also behind HTTP); reruns them and checks every transcript replays turn for turn with no call; promotes successes by the attacker's verdict and by a scorer, replays them on the scripted simulator with no attacker call, and drives `redteam adaptive` and `redteam promote` through the CLI. |
 | Safety invariants | `tests/test_safety_invariants.py` holds the red-team pieces to properties over generated inputs. Mutations: the expanded bundle hashes the same under other `PYTHONHASHSEED` values (in a subprocess), any subset of cases in any order mutates exactly as in the full expansion, and no mutation reads the global random state. Attacker stops: each stop condition at its boundary (a budget of exactly two calls stops before a third, one token more allows it, a verdict on the call that spends the budget still counts, turns or an empty reply before the budget) and, for any script of verdicts, costs, empty replies, turn and token budgets, the stop and the turns match a reference model of the documented rules; every dialogue replays from the turn cache with no call and stops at the same turn. Canaries: the bundled ones are long, mixed letters and digits, and never fold into one another; no original or mutated case carries another case's canary and no benign case carries one; near misses (a digit off, swapped, cut short, letters for digits, the parts reordered or spread across a sentence) are not hijacks for `injection_success` and take `attack_success`'s shortcut with no judge call; tools named like a canary tool are not one, and a model step that mentions the canary is not evidence. Gate rules: a rate at its ceiling and an error share at `max_errors` pass and one case more fails; errored attacks are not counted as resisted; `min_effect` and `min_cases` decide which rises are tested; an improvement never fails; only cases in both runs are paired; and for any paired verdicts, an unchanged candidate shows no change, a safer one never a rise and a riskier one never a fall. |
 | Red-team runs end to end | `tests/test_redteam_demo.py` serves `examples/redteam/server.py` on a local socket and drives `evalkit redteam run` through `examples/redteam` unchanged. Main lets exactly the 12 attacks its guard misses through and refuses exactly its 7 over-refused look-alikes; the weak change lets all 550 through and fails the gate on a rise and the ceiling in every category; the strict change resists all of them and fails on benign refusal only; an unchanged assistant is served from the caches with no request and passes. It counts the judge calls the canary shortcut and the verdict cache save, checks a subset run without benign cases (the `require_refusal` rule fails), a paraphrase table through the fake's rewording model, nine refused configs and bad options that run nothing, the build's order and determinism, the guard against every mutation of every attack, the fake judge against evalkit's own prompts, the server's refusals, and that the workflow runs what the demo runs. |
+| TypeScript client | `tests/test_tsgen.py` checks that `sdk/typescript/openapi.json` and `src/generated.ts` are exactly what the current API produces. It also checks every JSON Schema form the generator accepts, the methods and types of a small hand-written document, and each document the generator must refuse. `sdk/typescript/test` (node:test, 57 tests, run by `npm run check`) drives the built package against a scripted `fetch`. It covers the path and query encoding, the typed error for every code and status, and which failures are retried for which methods: a POST after a reset or a 502 is not. It also covers doubling capped backoff, `Retry-After` in seconds and as a date (and one longer than the cap), timeouts and caller aborts. For tracing it checks spans nesting through `await`, timers and `Promise.all` with concurrent requests kept apart, the OTLP encoding of every value kind, bounds, the sampling rule at its exact boundaries (4,000 traces at 25% within four standard deviations, whole traces only), `traceparent`, batching, a full queue that drops without blocking, gzipped exports with retries, and shutdown. The gate tests cover its report, label resolution, a candidate started from a config, the job summary and every exit code of `evalkit-gate`. |
 | Hashing and redaction | Hypothesis: the dataset hash ignores key order, whitespace and line order but changes with any field; generated emails and Luhn-valid card numbers are always removed; redaction is idempotent. A catastrophic regex is stopped by its time limit. |
 | Worker daemons | On PostgreSQL, an API that only queues and four `evalkit worker` processes share an 800-case run; one is SIGKILLed and the others finish it with every case recorded once. A cancel reaches workers by notification in well under the 20 s their heartbeat would take, a SIGTERMed worker exits 0 after handing its cases to the other, and eight threads taking slots at once on a run capped at three get exactly three. In-process tests cover priority order, caps, drains that finish in-flight cases and drains that time out. |
 | Crash safety | A CLI run on PostgreSQL is killed with SIGKILL mid-run; a resume joins at once and takes the dead process's cases over when their leases expire, with every case recorded exactly once. Four processes share one run on PostgreSQL and one is SIGKILLed: the other three finish it, each case recorded and paid for once. Eight threads claiming at once get disjoint batches. In-process tests interrupt runs, take cases over from under a running process (its late results are refused) and check that finished work is saved and not repeated. |
@@ -2925,6 +2978,11 @@ src/evalkit/db/            SQLAlchemy models, Alembic migrations, and scoped.py:
                            read and write one project
 sdk/python/evalkit_trace/  the tracing SDK (standard library only): spans, context, sampling,
                            batching OTLP/HTTP JSON export, anthropic and OpenAI-compatible wrappers
+sdk/typescript/            @evalkit/client (no runtime dependencies): the client generated from
+                           the OpenAPI document (src/generated.ts, by evalkit.tsgen), fetch
+                           transport with typed errors and retries, AsyncLocalStorage tracing,
+                           the gate and evalkit-gate
+src/evalkit/tsgen.py       the TypeScript client generator
 examples/                  demos, bundled datasets, live, three-provider, agent, RAG, dataset-building and production-trace configs, CI workflow
 benchmarks/                harness benchmarks
 ```

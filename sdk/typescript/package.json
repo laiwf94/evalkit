@@ -1,0 +1,37 @@
+{
+  "name": "@evalkit/client",
+  "version": "0.1.0",
+  "description": "A typed client, Node tracing helper and CI gate for the evalkit API, with no runtime dependencies.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.3"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./tracing": {
+      "types": "./dist/tracing.d.ts",
+      "default": "./dist/tracing.js"
+    }
+  },
+  "bin": {
+    "evalkit-gate": "./dist/bin.js"
+  },
+  "files": [
+    "dist",
+    "openapi.json"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test --test-reporter=spec \"test/*.test.mjs\"",
+    "check": "npm run build && node --test \"test/*.test.mjs\""
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "6.0.3"
+  }
+}

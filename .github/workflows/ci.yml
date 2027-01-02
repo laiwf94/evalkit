@@ -30,6 +30,15 @@ jobs:
         run: uv run pytest
       - name: Vulnerabilities
         run: uv run pip-audit --skip-editable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: TypeScript SDK (build, type check, node:test, audit)
+        working-directory: sdk/typescript
+        run: |
+          npm ci
+          npm run check
+          npm audit
       - name: Demo
         run: ./examples/demo.sh
       - name: RAG demo

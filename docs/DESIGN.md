@@ -2758,6 +2758,57 @@ scoring them is what evalkit is for, and the receiver redacts before storing.
 out of spans for services whose data may not leave them at all. Token counts
 and models are still recorded.
 
+### The TypeScript client
+
+`sdk/typescript` is `@evalkit/client`, for services written in Node.
+
+**Generated, not hand-written.** FastAPI already builds an OpenAPI document
+from the pydantic models the API validates with. `evalkit.tsgen` turns that
+document into `src/generated.ts`, in about 400 lines of Python. It writes an
+interface per request schema and one method per operation. The committed
+`openapi.json` and `generated.ts` are checked by a test against what the
+current app produces, so an API change that does not regenerate the client
+fails CI. The app sets each operation id to its handler's name, so methods
+read `getRun` rather than FastAPI's `get_run_v1_runs__run_id__get`. Two
+routes read their bodies directly: dataset upload (JSONL) and the OTLP
+receiver. They now declare those bodies in the document, so the generator and
+anyone reading `/openapi.json` know about them. The API's responses are
+plain dictionaries with no response models. The client types them as
+`JsonObject` rather than invent shapes the server does not promise. The usual
+generators (openapi-generator, orval and the like) would add a runtime
+library or a large generated tree for what is about 1,300 lines here.
+
+**Retries that cannot repeat a write.** Retrying a GET is always safe. A POST
+whose answer was lost may already have started a run, so a POST or PATCH is
+retried only when the server cannot have acted on it. That means a 429, a
+503 (the API's "database unreachable") or a refused connection. A 502, 504,
+reset or timeout on a POST goes to the caller. A call can say it is
+`idempotent` to be retried like a GET. The OTLP exporter does this, because
+the receiver stores a span once however often it arrives. Backoff doubles
+from 250 ms up to 10 s, with full jitter. When `Retry-After` asks for longer
+than the cap, the error goes to the caller at once with `retryAfterMs`,
+instead of the client retrying early and being refused again.
+
+**Tracing.** The Node helper mirrors the Python SDK rather than wrapping
+OpenTelemetry JS, for the same reason: it has no dependencies. It uses
+`AsyncLocalStorage`, which Node itself uses for async context, so the current
+span survives `await`, timers and `Promise.all`. The encoding,
+the per-trace sampling rule and the environment variables match the Python
+SDK. A trace kept by one is kept by the other and by the receiver. JavaScript
+has one number type, so an integral value is sent as `intValue` and any other
+as `doubleValue`. A `bigint` outside int64 is sent as a string, as in Python.
+Export runs on the event loop, not on a thread: one batch at a time, in
+order, gzipped at level 1. The queue has the same bounds as Python's and
+drops and counts spans when it is full. Its timer is `unref`'d, so tracing
+never keeps a process alive. A `beforeExit` hook flushes what is left.
+
+**Toolchain.** The package is compiled by `tsc` to ES2022 modules with
+declarations. Its only development dependencies are `typescript` and
+`@types/node`, pinned exactly in `package-lock.json`, each released at least
+two weeks before it was added, like the Python lock. Tests are `node:test`
+against the built output, so they exercise what would be published. CI runs
+`npm ci`, `npm run check` and `npm audit`.
+
 ### The production-traces demo
 
 `examples/traces/demo.sh` puts the receiver, online evaluators, drift alerts
@@ -3944,6 +3995,7 @@ allowed newer versions because `pip-audit` flagged the older ones.
 | `pyjwt[crypto]` (with `cryptography`) | Verifying OIDC ID tokens: JOSE parsing and RSA, ECDSA and EdDSA signatures are not worth writing ourselves. |
 | `evalkit-trace` (the tracing SDK in `sdk/python`) | Nothing: standard library only, so adding it to a service cannot conflict with that service's pins. |
 | dev: `pytest`, `hypothesis`, `testcontainers`, `ruff`, `mypy`, `pip-audit` | Tests, property tests, real PostgreSQL, S3 and the image itself in tests, lint and format, types, vulnerability audit. |
+| TypeScript SDK, dev only: `typescript` 6.0.3, `@types/node` 22.20.8 | Compiling `sdk/typescript` and its declarations. The package itself has no runtime dependencies. |
 | dev: `playwright` (with `greenlet`, `pyee`) | The console's pages in a real Chromium. axe-core 4.14.1 (MPL-2.0) is vendored in `tests/console/vendor`, not installed: it is one file that runs in the page. |
 
 ## Bigger runs

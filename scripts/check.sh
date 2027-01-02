@@ -7,3 +7,4 @@ uv run ruff check .
 uv run mypy
 uv run pytest "$@"
 uv run pip-audit --skip-editable
+(cd sdk/typescript && npm ci --no-fund && npm run check && npm audit)

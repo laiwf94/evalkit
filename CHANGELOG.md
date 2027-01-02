@@ -10,7 +10,8 @@ The first version: an evaluation and regression-testing harness, the
 scale-out work of week 1 of the roadmap (#22), providers and prompts from
 week 2 (#23), agents and conversations from week 3 (#24), datasets as a
 product from week 5 (#26), production traces from week 7 (#28), red-team suites from week 8 (#29),
-teams from week 9 (#30), and the web console from week 10 (#31).
+teams from week 9 (#30), the web console from week 10 (#31), and the
+developer workflow from week 11 (#32, in progress).
 
 ### Evaluating and gating
 
@@ -879,3 +880,26 @@ teams from week 9 (#30), and the web console from week 10 (#31).
 - Run configs can list cases: `[filter] cases = [...]` (at most 1,000, each
   once) selects only those, together with `split` and `tags`; a listed case
   the dataset version does not have is refused when the run is created.
+
+### Developer workflow (#32, in progress)
+
+- `@evalkit/client` in `sdk/typescript`, with no runtime dependencies:
+  - A client generated from the API's OpenAPI document by
+    `python -m evalkit.tsgen`, with one method per operation and an interface
+    per request body. A test keeps the committed client in step with the API.
+  - A `fetch` transport with a typed error class per API error code, and a
+    timeout per attempt.
+  - Retries with capped, jittered backoff and `Retry-After`. A POST or PATCH
+    is never repeated when it may already have been applied.
+  - `uploadDataset` and `waitForRun`.
+- Node tracing (`@evalkit/client/tracing`). Spans follow `AsyncLocalStorage`
+  through `await` and `Promise.all`, and are sent as batched, gzipped
+  OTLP/JSON with the Python SDK's encoding, sampling rule and environment
+  variables, behind a bounded queue that drops rather than blocks.
+- `gate()` and the `evalkit-gate` command. They compare a candidate (a run
+  id, a label, or a run started from a JSON config) with a baseline on the
+  server and exit 0, 1 or 2. They write a Markdown job summary on GitHub
+  Actions.
+- The API's operation ids are now its handlers' names. Dataset upload and the
+  OTLP receiver declare their request bodies in `/openapi.json`.
+- CI builds, type-checks, tests and audits the TypeScript package.
