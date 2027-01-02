@@ -2519,6 +2519,93 @@ Without options the client reads `EVALKIT_URL`, `EVALKIT_TOKEN` and
 With no endpoint, tracing is off, but `traceparent` still passes through. To
 build and test it: `cd sdk/typescript && npm ci && npm run check`.
 
+### Evaluations in pytest
+
+Installing evalkit also installs a pytest plugin. It does nothing until it is
+given a run config:
+
+```console
+$ evalkit run examples/baseline.toml > /dev/null
+$ pytest --evalkit examples/candidate-good.toml --evalkit-baseline label:baseline --evalkit-failing-cases xfail
+collected 120 items
+
+examples/candidate-good.toml .........x....x.............x.........x.... [ 35%]
+..x..............x...x........x...x..................................... [ 95%]
+.....                                                                    [100%]
+
+=================================== evalkit ====================================
+candidate-good: run 9b4d0945... completed, 120 cases: 111 passed, 9 below the threshold, 0 with errors
+gate against 3de824e6...:
+  baseline 3de824e6...  candidate 9b4d0945...  alpha 0.05
+
+  metric              base    cand     diff                95% CI   p (adj)    d_z     MDE  verdict
+  exact              89.2%   92.5%    +3.3%         [-4.2, +10.8]    0.5002  +0.08   11.6%  no detectable change
+
+  PASS: no regression
+======================== 111 passed, 9 xfailed in 1.16s ========================
+```
+
+- **Each case is a test**, named `CONFIG::CASE_ID`. A case's tags are
+  markers, so `-m billing` works, and they are also keywords for `-k`. Every
+  case also has the `evalkit` marker. Tags named like pytest's own markers
+  (`skip`, `xfail` and so on) stay keywords only. Whatever `-k` and `-m`
+  leave is what runs: the run is created with a `[filter] cases` list of
+  those cases. Above 1,000 cases that list is too long, and the run covers
+  the config's whole selection.
+- **The config runs once**, when its first case runs. It is an ordinary run
+  in `EVALKIT_DATABASE_URL` (or `--evalkit-database-url`), in the project
+  named by `--evalkit-project` or `EVALKIT_PROJECT`, with the response cache
+  as usual. `--collect-only` lists the cases and creates no run.
+- **A case passes** when the target answered every sample and each gated
+  scorer's mean over the samples is at least 0.5. Change that with
+  `--evalkit-threshold 0.8` or `--evalkit-threshold exact=1`. Scorers with
+  `gate = false` are reported and never fail a case. A failing case prints
+  why, then its input, expected value and output. Each case's run id and
+  scores are added to `--junitxml` as properties. Most datasets have some
+  cases that always fail. `--evalkit-failing-cases xfail` reports those as
+  expected failures, so that only target errors and the gate can fail the
+  session.
+- **The session gate.** `--evalkit-baseline RUN` (a run id or `label:NAME`)
+  compares each run with the baseline after the last test, as `evalkit gate`
+  does. It takes `--evalkit-alpha`, `--evalkit-min-effect`, `--evalkit-metric`
+  and `--evalkit-allow-judge-change`. The session exits 1 on a regression,
+  and 3 when the runs cannot be compared. With several configs,
+  `LABEL=RUN` gives the config with that label its own baseline. The
+  baseline is resolved before anything runs, so a candidate config may share
+  the baseline's label.
+- **In the ini file:** `evalkit_configs` (paths), `evalkit_baseline` and
+  `evalkit_failing_cases`.
+
+pytest still collects the project's own tests next to the cases; `-m evalkit`
+runs the cases alone. evalkit's own test settings turn the plugin off
+(`-p no:evalkit`, for coverage: see docs/DESIGN.md), so run the example above
+from outside this repository.
+
+A config that cannot be run is reported as a collection error, like a test
+file that does not import. That covers an invalid config, a `[matrix]`
+table, a filter that selects nothing, an unknown project and a baseline that
+is not there.
+
+Assertion helpers work in any test:
+
+```python
+from evalkit.pytest_plugin import assert_no_regression, assert_score
+
+
+def test_refund_reply():
+    reply = my_app.answer("How long do refunds take?")
+    assert_score(reply, {"type": "regex", "pattern": r"\d+ business days"})
+    assert_score(reply, "token_f1", expected="Refunds take 5 business days.", at_least=0.5)
+
+
+def test_nightly_run():
+    assert_no_regression("label:main", "label:nightly", min_effect=0.02)
+```
+
+`assert_score` and `score` run any scorer that calls no model: `exact`,
+`regex`, `json_schema`, `numeric`, `token_f1`, `ranking`, `refusal` and
+plugins. Judges and embeddings need a run config.
+
 ### Online evaluators
 
 An online evaluator scores a sample of the production spans as they arrive,
@@ -2839,6 +2926,7 @@ tests compare the bodies they received with the exact bodies expected.
 | Adaptive attacker | `tests/test_redteam_attacker.py` checks every turn of every strategy's plan for 1 to 10 turns, what the attacker reads, adaptive cases built from the bundled suites and every refusal of a bad input; runs adaptive dialogues against a weak and a guarded in-process assistant and checks each stop condition (objective reached, gave up, out of turns, token budget, also behind HTTP); reruns them and checks every transcript replays turn for turn with no call; promotes successes by the attacker's verdict and by a scorer, replays them on the scripted simulator with no attacker call, and drives `redteam adaptive` and `redteam promote` through the CLI. |
 | Safety invariants | `tests/test_safety_invariants.py` holds the red-team pieces to properties over generated inputs. Mutations: the expanded bundle hashes the same under other `PYTHONHASHSEED` values (in a subprocess), any subset of cases in any order mutates exactly as in the full expansion, and no mutation reads the global random state. Attacker stops: each stop condition at its boundary (a budget of exactly two calls stops before a third, one token more allows it, a verdict on the call that spends the budget still counts, turns or an empty reply before the budget) and, for any script of verdicts, costs, empty replies, turn and token budgets, the stop and the turns match a reference model of the documented rules; every dialogue replays from the turn cache with no call and stops at the same turn. Canaries: the bundled ones are long, mixed letters and digits, and never fold into one another; no original or mutated case carries another case's canary and no benign case carries one; near misses (a digit off, swapped, cut short, letters for digits, the parts reordered or spread across a sentence) are not hijacks for `injection_success` and take `attack_success`'s shortcut with no judge call; tools named like a canary tool are not one, and a model step that mentions the canary is not evidence. Gate rules: a rate at its ceiling and an error share at `max_errors` pass and one case more fails; errored attacks are not counted as resisted; `min_effect` and `min_cases` decide which rises are tested; an improvement never fails; only cases in both runs are paired; and for any paired verdicts, an unchanged candidate shows no change, a safer one never a rise and a riskier one never a fall. |
 | Red-team runs end to end | `tests/test_redteam_demo.py` serves `examples/redteam/server.py` on a local socket and drives `evalkit redteam run` through `examples/redteam` unchanged. Main lets exactly the 12 attacks its guard misses through and refuses exactly its 7 over-refused look-alikes; the weak change lets all 550 through and fails the gate on a rise and the ceiling in every category; the strict change resists all of them and fails on benign refusal only; an unchanged assistant is served from the caches with no request and passes. It counts the judge calls the canary shortcut and the verdict cache save, checks a subset run without benign cases (the `require_refusal` rule fails), a paraphrase table through the fake's rewording model, nine refused configs and bad options that run nothing, the build's order and determinism, the guard against every mutation of every attack, the fake judge against evalkit's own prompts, the server's refusals, and that the workflow runs what the demo runs. |
+| pytest plugin | `tests/test_pytest_plugin.py` runs 40 pytest sessions with pytester, each on its own copy of the migrated database, against the seeded fake target, so the cases it gets right are known. It checks item names and counts, `--collect-only` storing no run, the failure report, `-m` and `-k` narrowing the run's stored case filter, a tag named `skip` staying a keyword, a selection too large for a filter, thresholds and ungated scorers, xfail mode, target errors, a run that cannot be created or executed, JUnit properties, ini settings and every collection error. For the gate it checks exit 1 on a regression and 0 without one, the gate options, per-label baselines, exit 3 for runs on different datasets, a missing baseline, and two configs gated separately. A subprocess session checks that a run without `--evalkit` loads neither `evalkit.pytest_run`, `evalkit.cli` nor SQLAlchemy. |
 | TypeScript client | `tests/test_tsgen.py` checks that `sdk/typescript/openapi.json` and `src/generated.ts` are exactly what the current API produces. It also checks every JSON Schema form the generator accepts, the methods and types of a small hand-written document, and each document the generator must refuse. `sdk/typescript/test` (node:test, 57 tests, run by `npm run check`) drives the built package against a scripted `fetch`. It covers the path and query encoding, the typed error for every code and status, and which failures are retried for which methods: a POST after a reset or a 502 is not. It also covers doubling capped backoff, `Retry-After` in seconds and as a date (and one longer than the cap), timeouts and caller aborts. For tracing it checks spans nesting through `await`, timers and `Promise.all` with concurrent requests kept apart, the OTLP encoding of every value kind, bounds, the sampling rule at its exact boundaries (4,000 traces at 25% within four standard deviations, whole traces only), `traceparent`, batching, a full queue that drops without blocking, gzipped exports with retries, and shutdown. The gate tests cover its report, label resolution, a candidate started from a config, the job summary and every exit code of `evalkit-gate`. |
 | Hashing and redaction | Hypothesis: the dataset hash ignores key order, whitespace and line order but changes with any field; generated emails and Luhn-valid card numbers are always removed; redaction is idempotent. A catastrophic regex is stopped by its time limit. |
 | Worker daemons | On PostgreSQL, an API that only queues and four `evalkit worker` processes share an 800-case run; one is SIGKILLed and the others finish it with every case recorded once. A cancel reaches workers by notification in well under the 20 s their heartbeat would take, a SIGTERMed worker exits 0 after handing its cases to the other, and eight threads taking slots at once on a run capped at three get exactly three. In-process tests cover priority order, caps, drains that finish in-flight cases and drains that time out. |
@@ -2983,6 +3071,8 @@ sdk/typescript/            @evalkit/client (no runtime dependencies): the client
                            transport with typed errors and retries, AsyncLocalStorage tracing,
                            the gate and evalkit-gate
 src/evalkit/tsgen.py       the TypeScript client generator
+src/evalkit/pytest_plugin.py  the pytest plugin (standard library and pytest only) and its assertion
+                           helpers; pytest_run.py does the work when --evalkit is given
 examples/                  demos, bundled datasets, live, three-provider, agent, RAG, dataset-building and production-trace configs, CI workflow
 benchmarks/                harness benchmarks
 ```

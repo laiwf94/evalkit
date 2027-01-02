@@ -2809,6 +2809,57 @@ two weeks before it was added, like the Python lock. Tests are `node:test`
 against the built output, so they exercise what would be published. CI runs
 `npm ci`, `npm run check` and `npm audit`.
 
+### The pytest plugin
+
+`evalkit.pytest_plugin` is registered through the `pytest11` entry point, so
+every pytest session in an environment with evalkit loads it. That is why it
+imports only the standard library and pytest. Importing `evalkit.cli` would
+bring in SQLAlchemy, FastAPI and numpy: about 1.5 s on every `pytest`
+run, in projects that may never use the plugin. The work is in
+`evalkit.pytest_run`, which is imported only when `--evalkit` or
+`evalkit_configs` names a config. evalkit's own suite loads the plugin with
+`-p no:evalkit` and imports it from its tests. Otherwise the module would
+be imported before coverage starts, and its top-level lines would count as
+missed.
+
+**Cases are added at collection, runs happen at test time.** The config's
+cases are read from the database when pytest collects, so `-k`, `-m` and
+`--collect-only` work without calling a model. A hook adds the cases before
+pytest's own `-k` and `-m` filtering. It passes them through
+`session.genitems`, so collection counts, reports and errors look the same as
+for a Python test file. The first case to run creates the run with a
+`[filter] cases` list of the cases still selected, then executes it on an
+event loop that the session keeps open. The other cases read its results.
+The filter is what keeps a `-m billing` session from paying for every case.
+Past the filter's limit of 1,000 ids, the run covers the config's whole
+selection, and only the selected cases are reported.
+
+**Pinned at collection.** A config without a dataset version would run on
+whatever version is newest when its first case runs. Each config is pinned
+to the version its cases were listed from, and the baseline reference is
+resolved to a run id at the same moment. Otherwise a candidate config that
+shares the baseline's label (what a pull request job usually has) would find
+its own new run as "the newest completed run labelled main", and the gate
+would compare the run with itself.
+
+**What a case's pass means.** A pass needs every sample answered and each
+gated scorer's mean over the scored samples at or above its threshold. A
+sample with a target error fails the case whatever the scores are, and
+`xfail` mode leaves that as a failure. Both are faults in the system, not
+quality findings. The default threshold of 0.5 matches `evalkit report
+samples` and `evalkit report rag`. It is a pass for the 0/1 scorers and a
+middle line for graded ones. Ungated scorers are reported but never fail a
+case, just as the gate never reads them.
+
+**The gate is not a test.** Comparing the run with its baseline could be
+one more test item. But `-m` or `-k` would deselect it, and its place at
+the end of the session would have to be enforced. Instead the comparison runs
+in `pytest_sessionfinish` and raises the session's exit status. It uses 1,
+pytest's "tests failed", for a regression, the same code `evalkit gate`
+uses. It uses 3 when the runs cannot be compared (a different dataset, a
+changed judge, a run that did not complete). Both are in pytest's exit code
+set, and both match evalkit's meaning.
+
 ### The production-traces demo
 
 `examples/traces/demo.sh` puts the receiver, online evaluators, drift alerts

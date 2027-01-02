@@ -903,3 +903,22 @@ developer workflow from week 11 (#32, in progress).
 - The API's operation ids are now its handlers' names. Dataset upload and the
   OTLP receiver declare their request bodies in `/openapi.json`.
 - CI builds, type-checks, tests and audits the TypeScript package.
+- A pytest plugin, registered through the `pytest11` entry point.
+  `pytest --evalkit CONFIG` collects every case a run config selects as a
+  test item (`CONFIG::CASE_ID`). Tags become markers and keywords, so `-m`
+  and `-k` choose the cases that are run, and the run is created for just
+  those. The config runs once, as an ordinary stored run. A case passes when
+  the target answered and each gated scorer's mean over its samples reaches
+  the threshold (0.5, or `--evalkit-threshold [NAME=]V`). A failing case
+  shows its reasons, input, expected value and output.
+  `--evalkit-failing-cases xfail` reports such cases as expected failures.
+  Scores go into JUnit XML as properties.
+  - With `--evalkit-baseline [LABEL=]RUN`, each run is compared with its
+    baseline after the last test, as `evalkit gate` does. The session exits 1
+    on a regression, and 3 when the runs cannot be compared.
+  - Configs and the baseline can also be set in the ini file
+    (`evalkit_configs`, `evalkit_baseline`, `evalkit_failing_cases`).
+  - `assert_score` and `score` grade one output with a model-free scorer
+    inside any test. `assert_no_regression` gates two stored runs.
+  - The plugin module imports only the standard library and pytest, so a
+    session without `--evalkit` does not load the rest of evalkit.

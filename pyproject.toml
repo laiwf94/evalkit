@@ -28,6 +28,9 @@ dependencies = [
 [project.scripts]
 evalkit = "evalkit.cli:main"
 
+[project.entry-points.pytest11]
+evalkit = "evalkit.pytest_plugin"
+
 [dependency-groups]
 dev = [
     "pytest==9.1.1",
@@ -79,7 +82,9 @@ plugins = ["pydantic.mypy"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["sdk/python"]
-addopts = "-q --strict-markers --cov=evalkit --cov=evalkit_trace --cov-report=term-missing:skip-covered --cov-fail-under=90"
+# The pytest plugin is loaded by its tests instead: as an entry point it would be
+# imported before coverage starts (docs/DESIGN.md, "The pytest plugin").
+addopts = "-q -p no:evalkit --strict-markers --cov=evalkit --cov=evalkit_trace --cov-report=term-missing:skip-covered --cov-fail-under=90"
 markers = [
     "live: calls the real Claude API; skipped without ANTHROPIC_API_KEY",
     "e2e: needs Docker for Testcontainers",
